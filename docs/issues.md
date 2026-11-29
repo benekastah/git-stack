@@ -41,6 +41,14 @@ With a stack `a -> b -> c` and an integration branch built from `c` and
 should replace `c` with `b` as a source and rebuild the integration from
 the updated `b` and `d`.
 
+## An integration branch can't have just one input
+
+An integration root is built from several branches, and git-stack refuses to make one from a
+single input. It should be valid: one input is a branch that should be tracked and refreshed as
+an integration (e.g. so work stacked above it follows the integration's own rules), and the
+number of inputs shouldn't decide whether it can exist. Adding a second input later should then
+need no migration.
+
 ## A killed group sync or pull can lose its integration selector
 
 A group sync or pull records that the group should still select an integration

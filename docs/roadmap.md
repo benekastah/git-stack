@@ -134,6 +134,18 @@ What a command runs that isn't its own work comes from a few things that repeat 
 branch, interleaved with merging and pulling each, so it needs to be split into passes (classify,
 restack together through the same code `restack` uses, pull) before it can follow.
 
+## Restack only part of a stack
+
+`restack` moves a branch and everything stacked above it. With a stack `a -> b -> c -> d -> e`,
+there's no good way to restack only `a` and `b` and leave `c`, `d` and `e` where they are (e.g.
+because they're under review, or a conflict above isn't worth resolving yet). There should be one,
+e.g. a way to name the last branch to move (`restack --through b`) or the branches to leave out.
+
+Settle what the branches left behind are: they keep their recorded base, so they stay consistent
+with the old tip of `b` and a later full restack still replays only their own commits. `info`
+should show they're behind their parent, and `push` and `sync` should treat them as they do any
+branch whose parent has moved on.
+
 ## Consider storing stack state in refs
 
 **Cost today:** each stored setting is one `git config` process (git writes one key a process, and the
