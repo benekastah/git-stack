@@ -205,7 +205,7 @@ def git_errors() -> Generator[None]:
     try:
         yield
     except GitError as e:
-        command = " ".join(arg if isinstance(arg, str) else decode(arg) for arg in e.command)
+        command = " ".join(os.fsdecode(arg) for arg in e.command)
         raise StackError(f"git {command} failed:\n{e.stderr.strip()}") from e
     except NoAnswerError as e:
         raise StackError(str(e)) from e
@@ -1632,9 +1632,7 @@ class GitClient:
                 found = merge_base(self._git, parse_revision(a), parse_revision(b))
         except StackError:
             return None
-        if isinstance(found, list):
-            return found[0] if found else None
-        return found if isinstance(found, str) else None
+        return found[0] if found else None
 
     def commits(
         self,
