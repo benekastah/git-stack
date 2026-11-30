@@ -11,6 +11,7 @@ from typing import Literal, NamedTuple, TextIO
 
 import pygit2
 from git_client import (
+    Backend,
     CatFile,
     Changed,
     Commit,
@@ -118,11 +119,10 @@ READ_ONLY_COMMANDS = frozenset(
 )
 # Options to git itself that take a value as the next argument.
 GIT_OPTIONS_WITH_VALUES = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace"})
-# `git switch --quiet`, for switching to a branch, which has to be named by
-# its bare name. git switch only takes branches, so a tag with the same name
-# can't be what's meant, but git still warns that the name is ambiguous, which
-# this turns off. Everywhere else, branches are named as refs/heads/<name>.
-SWITCH = ("-c", "core.warnAmbiguousRefs=false", "switch", "--quiet")
+# git switch only takes branches, so a tag with the name of the one it's given can't be what's meant, but
+# git still warns that the name is ambiguous, which this turns off. Everywhere else, branches are named as
+# refs/heads/<name>.
+AMBIGUOUS_REFS_OFF = {"core.warnAmbiguousRefs": "false"}
 # How long the upstreams' refnames can be, together, for the ref snapshot to
 # name them to git (see GitClient._snapshot_refs).
 MAX_UPSTREAM_PATTERNS_LENGTH = 16384
@@ -205,7 +205,8 @@ def git_errors() -> Generator[None]:
     try:
         yield
     except GitError as e:
-        raise StackError(f"git {' '.join(e.command)} failed:\n{e.stderr.strip()}") from e
+        command = " ".join(arg if isinstance(arg, str) else decode(arg) for arg in e.command)
+        raise StackError(f"git {command} failed:\n{e.stderr.strip()}") from e
     except NoAnswerError as e:
         raise StackError(str(e)) from e
 
@@ -308,6 +309,7 @@ class GitClient:
         object_id_length: int | None = None,
         literal_history: bool = False,
         config: Mapping[str, str] | None = None,
+        backend: Backend = Backend.SMART,
     ) -> Git:
         return Git(
             self.directory,
@@ -317,6 +319,7 @@ class GitClient:
             object_id_length=object_id_length,
             literal_history=literal_history,
             config=config,
+            backend=backend,
         )
 
     def _ran(self, args: tuple[str, ...]) -> None:
@@ -653,6 +656,8 @@ class GitClient:
         remote-tracking branch's full refname, or a local branch's
         <name>@{upstream}, is looked up in the snapshot, if there is one and
         has it (see snapshot)."""
+        if not ref:
+            return None
         if is_object_id(ref):
             return self._object(ref, "commit")
         branch = ref.removesuffix("@{upstream}")
@@ -899,7 +904,7 @@ class GitClient:
             except KeyError, pygit2.GitError, ValueError:
                 pass
         with git_errors():
-            [name] = rev_parse(self._git, "HEAD", symbolic_full_name=True)
+            name = symbolic_ref(self._git, "HEAD")
         return name.removeprefix("refs/heads/") if name is not None and name.startswith("refs/heads/") else None
 
     def local_branch_exists(self, name: str) -> bool:
@@ -917,7 +922,7 @@ class GitClient:
     def switch(self, branch: str) -> None:
         self._ran(("switch",))
         with git_errors():
-            switch(self._git, branch, quiet=True)
+            switch(self._git_with(config=AMBIGUOUS_REFS_OFF), branch, quiet=True)
 
     def operation_in_progress(self) -> bool:
         """Whether a rebase, cherry-pick, revert or merge has stopped and is
@@ -1092,7 +1097,8 @@ class GitClient:
                     self._toplevel = pathlib.Path(repo.workdir)
             if self._toplevel is None:
                 with git_errors():
-                    top = rev_parse(self._git, show_toplevel=True)
+                    # Git itself: libgit2 ignores a worktree's own core.worktree.
+                    top = rev_parse(self._git_with(backend=Backend.GIT), show_toplevel=True)
                 if top is None:
                     raise StackError("git rev-parse --show-toplevel failed:\nthis operation must be run in a work tree")
                 self._toplevel = top
@@ -1456,7 +1462,13 @@ class GitClient:
         self._ran(("switch",))
         try:
             with git_errors():
-                switch(self._git, branch, quiet=True, inherit_output=True, stdout=self.passthrough_stdout)
+                switch(
+                    self._git_with(config=AMBIGUOUS_REFS_OFF),
+                    branch,
+                    quiet=True,
+                    inherit_output=True,
+                    stdout=self.passthrough_stdout,
+                )
         except StackError:
             return False
         return True
@@ -1514,10 +1526,29 @@ class GitClient:
     ) -> bool:
         """Push refspecs atomically, each leased as leases say, with git's output going to the terminal.
         Whether it did."""
+        inherit = self.passthrough_stdout is None
         try:
-            self.push_report(remote, leases, refspecs, no_verify=no_verify, set_upstream=set_upstream)
+            try:
+                with git_errors():
+                    result = push(
+                        self._git,
+                        remote,
+                        self.push_updates(leases, refspecs),
+                        atomic=True,
+                        no_verify=no_verify,
+                        set_upstream=set_upstream,
+                        inherit_output=inherit,
+                    )
+            except PushRejectedError as rejected:
+                result = rejected.result
+                self._print(result)
+                return False
+            if not inherit:
+                self._print(result)
         except StackError:
             return False
+        finally:
+            self._ran(("push",))
         return True
 
     def push_report(
@@ -1601,6 +1632,8 @@ class GitClient:
                 found = merge_base(self._git, parse_revision(a), parse_revision(b))
         except StackError:
             return None
+        if isinstance(found, list):
+            return found[0] if found else None
         return found if isinstance(found, str) else None
 
     def commits(

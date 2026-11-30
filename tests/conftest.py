@@ -16,7 +16,7 @@ from git_stack.adapters import github
 from git_stack.git import GIT_VARIABLE
 from git_stack.stack import StackClient
 from tests import operations
-from tests.git_support import GitCall, isolate_libgit2_config, real_git
+from tests.git_support import GitCall, isolate_libgit2_config, real_git, without_config
 from tests.helpers import FakeGitHub, InProcessGh, Repo, install_command
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -216,11 +216,11 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
     process, popen = git_client.client.start_process, git_client.client.start_popen
 
     def recording(git: Git, args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        calls.append(GitCall(args, git.program))
+        calls.append(GitCall(without_config(args), git.program))
         return process(git, args, *rest, **kwargs)
 
     def recording_popen(git: Git, args: Sequence[str], *rest: Any) -> subprocess.Popen[bytes]:
-        calls.append(GitCall(args, git.program))
+        calls.append(GitCall(without_config(args), git.program))
         return popen(git, args, *rest)
 
     # Where every git process of every client starts (the seam git_client's own git_calls uses).

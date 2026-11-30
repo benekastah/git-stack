@@ -344,7 +344,7 @@ def test_import_dry_run_says_what_it_would_do_for_each_pull_request(
 
 
 def test_import_shows_the_stacks_with_what_it_tracked_in_green(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
 
     def info(name: str, parent: str, number: int) -> BranchInfo:
         url = f"https://github.com/acme/widgets/pull/{number}"
@@ -390,7 +390,7 @@ def test_import_takes_dry_run_or_force_but_not_both(stack: Any) -> None:
 def test_prs_shows_the_stack_with_new_pull_requests_in_green(
     stack: Any, capsys: pytest.CaptureFixture[str], dry_run: bool
 ) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     url = "https://github.com/acme/widgets/pull/1"
     existing = PullRequestLink(7, "https://github.com/acme/widgets/pull/7", PullRequestState.OPEN)
     stack.prs.return_value = PrsResult(
@@ -434,7 +434,7 @@ def test_prs_fits_colored_dry_run_text_by_display_width(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setenv("COLUMNS", "27")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.prs.return_value = PrsResult(
         [PullRequestStep("feature", "main", PullRequestAction.OPEN, "機能")],
         [
@@ -640,7 +640,7 @@ def test_info_integration_heading_does_not_pad_pr_links(stack: Any, capsys: pyte
 
 
 def test_info_colors_each_part(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.info.return_value = [
         BranchInfo("main", None, None, current=False),
         BranchInfo(
@@ -679,7 +679,7 @@ def test_info_colors_each_part(stack: Any, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_info_colors_non_current_branch_needing_restack(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.info.return_value = [
         BranchInfo("main", None, None, current=False),
         BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, current=False),
@@ -813,7 +813,7 @@ def test_push_shows_the_stacks(stack: Any, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_push_highlights_branches_needing_restack(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.push.return_value = PushResult(
         ["pr1"],
         [BranchInfo("main", None, None, current=False), BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, False)],

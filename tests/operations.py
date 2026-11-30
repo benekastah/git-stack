@@ -41,6 +41,7 @@ import pytest
 from git_client import Git
 
 from tests import fake_gh
+from tests.git_support import without_config
 
 TRACE_VARIABLE = "GIT_TRACE2_EVENT"
 """Names the file git writes a JSON event to for each process it starts, and each one they start."""
@@ -107,7 +108,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
     gh_run = fake_gh.run
 
     def record_git(git: Git, args: Sequence[str]) -> None:
-        command = ["-C", str(git.directory), *args]
+        command = ["-C", str(git.directory), *without_config(args)]
         for ran in _running():
             ran.git.append(command)
 

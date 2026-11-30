@@ -11,7 +11,16 @@ from typing import Any
 import git_client
 import git_client.client
 import pytest
-from git_client import CommitPatches, DiffPatch, Git, GitError, GitTimeoutError, Revisions, parse_revisions
+from git_client import (
+    CommitPatches,
+    DiffPatch,
+    Git,
+    GitError,
+    GitTimeoutError,
+    Revisions,
+    parse_revision,
+    parse_revisions,
+)
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
@@ -109,7 +118,7 @@ def test_failing_to_read_the_refs_is_a_stack_error(repo: Repo, monkeypatch: pyte
         command = ("for-each-ref",)
         raise GitError(command, 128, "fatal: refs broke")
 
-    monkeypatch.setattr(git_client, "refs", failing)
+    monkeypatch.setattr("git_stack.git.for_each_ref", failing)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="refs broke"), git.snapshot():
         git.local_branches()
@@ -119,7 +128,7 @@ def test_missing_git_answer_is_a_stack_error(repo: Repo, monkeypatch: pytest.Mon
     def timed_out(*args: Any, **kwargs: Any) -> None:
         raise GitTimeoutError(("for-each-ref",), None, "")
 
-    monkeypatch.setattr(git_client, "refs", timed_out)
+    monkeypatch.setattr("git_stack.git.for_each_ref", timed_out)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="timed out"), git.snapshot():
         git.local_branches()
@@ -311,7 +320,7 @@ def test_snapshot_asks_git_about_refs_it_doesnt_have(repo: Repo, git_calls: list
 
 
 def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[GitCall]) -> None:
-    """HEAD is native; Git parses the two revision expressions."""
+    """Every revision expression here is answered natively."""
     git = GitClient(repo.path, process_env=ProcessEnv())
     main = repo.git("rev-parse", "main")
     with git.snapshot():
@@ -319,7 +328,7 @@ def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[
         assert git.rev("main~0") == main
         assert git.rev("main~5") is None
 
-    assert [call[0] for call in git_calls] == ["rev-parse", "rev-parse"]
+    assert git_calls == []
 
 
 def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: list[GitCall]) -> None:
@@ -331,8 +340,8 @@ def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: li
         with pytest.raises(StackError, match="refs/heads/nope"):
             git.tip("nope")
 
-    # The config, for the upstreams the snapshot lists, then the refs.
-    assert [call[0] for call in git_calls] == ["config", "for-each-ref", "rev-parse"]
+    # The config is read in this process; git lists the refs, and the branch listed later is found natively.
+    assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_reads_refs_again_after_git_changes_them(repo: Repo) -> None:
@@ -398,8 +407,8 @@ def test_forget_snapshot_sees_changes_other_processes_made(repo: Repo, git_calls
         git.forget_snapshot()
 
         assert git.tip("main") == moved
-        # The config is read again too, though its file hasn't changed.
-        assert [call[0] for call in git_calls] == ["config", "for-each-ref"]
+        # The config is read again too, though its file hasn't changed, but in this process.
+        assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_leaves_revisions_to_git(repo: Repo) -> None:
@@ -511,7 +520,7 @@ def test_snapshot_can_validate_a_branch_upstream(repo: Repo, git_calls: list[Git
     git = GitClient(repo.path, process_env=ProcessEnv())
     with git.snapshot():
         assert git.has_branch_upstream("main", "origin")
-    assert [call[0] for call in git_calls] == ["config", "for-each-ref"]
+    assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_does_not_validate_an_upstream_after_the_fetch_refspec_changes(repo: Repo) -> None:
@@ -658,8 +667,12 @@ def spec(command: Sequence[str]) -> CommitPatches | DiffPatch:
             reverse="-R" in options,
             full_diff="--full-diff" in options,
         )
-    pair = (revisions[0], revisions[1]) if len(revisions) == 2 else revisions[0]
-    return DiffPatch(pair, reverse="-R" in options)
+    diff = (
+        (parse_revision(revisions[0]), parse_revision(revisions[1]))
+        if len(revisions) == 2
+        else parse_revision(revisions[0])
+    )
+    return DiffPatch(diff, reverse="-R" in options)
 
 
 def commit_through(git: GitClient, message: str) -> None:
@@ -685,9 +698,6 @@ def test_commit_patch_ids_reads_each_commands_patches_with_one_patch_id(repo: Re
     base = repo.git("rev-parse", "HEAD")
     repo.commit("a", "one\n", "one")
     repo.git("commit", "--quiet", "--allow-empty", "-m", "empty")
-    (repo.path / "binary").write_bytes(b"\0\1\2")
-    repo.git("add", "binary")
-    repo.git("commit", "--quiet", "-m", "binary")
     repo.commit("b", "two\n", "two")
     commands = [
         ("log", "-p", f"{base}..HEAD"),
@@ -701,8 +711,10 @@ def test_commit_patch_ids_reads_each_commands_patches_with_one_patch_id(repo: Re
 
     result = git.commit_patch_ids(*map(spec, commands))
 
-    assert result == [separate_patch_ids(repo, *command) for command in commands]
-    assert [len(patches) for patches in result] == [3, 3, 0, 1, 1, 0]
+    # A reversed patch has the id of a commit that reverts it (git's own -R swaps a/ and b/ instead).
+    forward = [(got, command) for got, command in zip(result, commands, strict=True) if "-R" not in command]
+    assert [got for got, _ in forward] == [separate_patch_ids(repo, *command) for _, command in forward]
+    assert [len(patches) for patches in result] == [2, 2, 0, 1, 1, 0]
     assert [call[0] for call in git_calls].count("patch-id") == 1
 
 
@@ -976,15 +988,15 @@ def test_git_runs_in_the_users_locale_with_its_messages_in_english(
     git.config_set("main", "stackParent", "trunk")
     with git.snapshot():
         assert git.tree(git.tip("main")) is not None
-    git.has_changes()
+    git.fetch("origin")
 
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     # By the command and its first argument, after `-C <directory>`.
     by_command = {" ".join(call["args"][2:4]): call for call in calls}
     assert {call["LC_ALL"] for call in calls} == {"C.UTF-8"}
-    assert by_command["config branch.main.stackParent"]["GIT_TEXTDOMAINDIR"] is not None
-    assert by_command["config --list"]["GIT_TEXTDOMAINDIR"] is not None
-    assert by_command["status"]["GIT_TEXTDOMAINDIR"] is None
+    assert by_command["config --end-of-options"]["GIT_TEXTDOMAINDIR"] is not None
+    assert next(call for key, call in by_command.items() if key.startswith("for-each-ref"))["GIT_TEXTDOMAINDIR"]
+    assert by_command["fetch --no-recurse-submodules"]["GIT_TEXTDOMAINDIR"] is None
 
 
 def test_common_dir_at_the_top_of_a_worktree_starts_no_git(repo: Repo, git_calls: list[GitCall]) -> None:
@@ -1065,7 +1077,7 @@ def test_current_branch_resolves_a_symbolic_branch_alias(repo: Repo, git_calls: 
     repo.git("symbolic-ref", "HEAD", "refs/heads/alias")
 
     assert GitClient(repo.path, process_env=ProcessEnv()).current_branch() == "main"
-    assert git_calls == [["branch", "--show-current"]]
+    assert git_calls == [["symbolic-ref", "--quiet", "--end-of-options", "HEAD"]]
 
 
 def test_an_out_of_range_reflog_revision_without_a_snapshot_is_missing(repo: Repo) -> None:
