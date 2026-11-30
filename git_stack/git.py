@@ -1943,8 +1943,9 @@ class GitClient:
 
     def _print(self, result: PushResult) -> None:
         """Show what a push printed, as it would have if it went to the terminal."""
-        print(result.stdout, end="", file=self.passthrough_stdout or sys.stdout)
-        print(result.stderr, end="", file=sys.stderr)
+        # None where git printed it itself (inherit_output).
+        print(result.stdout or "", end="", file=self.passthrough_stdout or sys.stdout)
+        print(result.stderr or "", end="", file=sys.stderr)
 
 
 def _identity(commit: Commit) -> str:

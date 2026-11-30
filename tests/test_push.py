@@ -124,7 +124,8 @@ def test_push_records_changed_tips_together(repo: Repo, client: StackClient, git
 
     assert not any(call[:2] in (["log", "--walk-reflogs"], ["rev-list", "--parents"]) for call in git_calls)
     publication = next(i for i, call in enumerate(git_calls) if call[0] == "push" and "--set-upstream" in call)
-    assert sum(call[:2] == ["config", "--list"] for call in git_calls[publication + 1 :]) == 2
+    # The refs are read once more, for all three, not for each as it is recorded.
+    assert sum(call[:1] == ["for-each-ref"] for call in git_calls[publication + 1 :]) == 1
     for branch in ("pr1", "pr2", "pr3"):
         assert repo.config(branch, "stackPulled") == repo.git("rev-parse", f"refs/heads/{branch}")
         assert repo.config(branch, "stackPulledUpstream") == f"origin refs/heads/{branch}"

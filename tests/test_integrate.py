@@ -751,7 +751,7 @@ def test_unchanged_integration_verifies_refs_without_reloading_snapshot(repo: Re
     result = repo.stack("restack")
 
     assert sum(call[:1] == ["for-each-ref"] for call in git_calls) == 1
-    assert any(call[:2] == ["update-ref", "--stdin"] for call in git_calls)
+    assert any(call[:1] == ["update-ref"] and "--stdin" in call for call in git_calls)
     assert "rebuilding integration" not in result.stdout
 
 
@@ -923,7 +923,7 @@ def test_sync_pushes_integration_and_work_atomically(repo: Repo, git_calls: list
 
     repo.stack("sync")
 
-    pushes = [call for call in git_calls if call[:2] == ["push", "--atomic"]]
+    pushes = [call for call in git_calls if call[:1] == ["push"] and "--atomic" in call]
     assert len(pushes) == 1
     assert "--force-with-lease=refs/heads/combined:" in pushes[0]
     assert any(arg.startswith("--force-with-lease=refs/heads/work:") for arg in pushes[0])
@@ -2213,7 +2213,7 @@ def test_integration_writes_full_journal_only_at_build_boundaries(repo: Repo, gi
 
     writes = [c for c in git_calls if "branch.combined.stackIntegrationBuild" in c and "--unset" not in c]
     assert len(writes) == 2
-    assert len([c for c in git_calls if c[:1] == ["check-ref-format"]]) == 2
+    assert len([c for c in git_calls if c[:1] == ["check-ref-format"]]) == 1
 
 
 def test_naming_integration_root_does_not_select_cross_root_group_peers(repo: Repo) -> None:
