@@ -72,7 +72,7 @@ Sizes are the `stack.py` lines of the method and its helpers (approximate).
 | 1 | `sync` (and `pull`, which is `sync(push=False)`) | fetches several remotes; finds each branch merged or not (ancestry, patch ids, merge trees, reflogs, reverts); untracks and deletes; restacks; pulls others' commits; pushes | ~800 | the largest; decisions use GitHub; its plans: preflight reads, fetch, per-branch classification reads, restack/pull writes, push |
 | 2 | `restack` | decides what needs restacking (bases, ancestry), rebases a chain with one `rebase --update-refs`, writes bases | ~250 | the chain code (`restack_all`, `restack_chain`) is reused by sync; may land with 1 |
 | 3 | `push` | refspecs, leases, protection checks (GitHub), one atomic `push`, then records tips | ~700 | `Push` nodes; partial-push reporting (`describe_partial_push`) uses `PushRejectedError.result` |
-| 4 | `clean` | finds merged branches, untracks and deletes locally and remotely | ~70 + sync's helpers | mostly sync's classification |
+| 5 | `clean` | finds merged branches, untracks and deletes locally and remotely | ~70 + sync's helpers | mostly sync's classification |
 | 5 | `unrevert` | builds a branch of reverts, cherry-picks/reverts | ~90 | `Revert`/`CherryPick`/`Switch` |
 | 6 | `integrate` | builds an integration branch in a worktree: merges/cherry-picks, ref transaction | ~460 + `integrations.py` | `WorktreeAdd`, `Merge`, `CherryPick`, `VerifyRefs`, `UpdateRef` |
 | 7 | `import` | reads PRs (GitHub), classifies local branches, creates tracking branches | ~200 + `ImportPlanner` | has `-n`: prints the plan |
@@ -93,18 +93,23 @@ The Plan has git's operations only, and custom node classes aren't supported. So
   temporary index, `commit_tree`) is found in the command's PR and reported to py-git-client (kept as a
   list in the PR, sent to its session as found), not worked around by running raw git.
 
-## Questions for the maintainer
+## Decisions
 
-1. **Dry-run content.** `prs -n` and `import -n` mostly preview *GitHub* actions (PRs to open, branches
-   to track), not git operations. "Print the plan" can mean (a) the Plan's schedule only, which has the
-   git steps and omits GitHub's, or (b) the Plan's schedule *and* the existing preview of what it would
-   do on GitHub. Recommendation: (b), with the schedule under the existing preview, since (a) alone
-   would drop information users have now.
-2. **A dry run past a decision.** A plan stops where a decision needs a result (a merged branch decides
-   what to restack), so a dry run can only print the plans before the first such decision. Recommendation:
-   print those, and say where it stops ("then, depending on what these find, …"), rather than run any
-   read-only plans to go further.
-3. **One PR per command**, stacked in the order above, each with its tests passing and its pins lowered,
-   as #147's was. Merge order is the stack's, bottom first, and only after 0.1.0 is released.
-4. **The `reorder=False` run of the whole suite** as a CI job (a second `tests` job with the variable
-   set), or only locally. Recommendation: a CI job, Linux only, since it doubles what it checks.
+1. **Dry-run content (decided).** `prs -n` and `import -n` print the existing preview of what they would
+   do on GitHub, and under it the Plan's schedule (`str(plan)`) for the git steps.
+2. **A dry run past a decision (proposed, not yet confirmed).** A plan stops where a decision needs a
+   result, so a dry run prints the plans before the first such decision, and ends with a line saying
+   what follows depending on what they find. It runs nothing, and starts no fetch, so it changes nothing.
+3. **PRs (decided).** CI is a bottleneck, so few PRs: the complex commands each get one, and the small
+   ones are bundled.
+   - `sync` (with `pull`), `restack`, `push` and `info`: one PR each.
+   - `clean` and `unrevert`: one PR (both use sync's classification and a few cherry-picks/reverts).
+   - `integrate`: one PR (the largest of the rest, with `integrations.py`).
+   - `import` and `prs`: one PR (both have a dry run and mostly talk to GitHub).
+   - The small writers (`branch`, `track`, `untrack`, `rename`, `group …`, `ownership`) and the one-line
+     readers (`next`, `prev`, `parent`, `base`, `show-stack`): one PR.
+   Eight PRs, stacked in that order; each passes its tests with its process-count pins lowered.
+4. **The `reorder=False` pass (proposed, not yet confirmed).** Running the whole suite with
+   `Plan(git, reorder=False)` (each node alone, in program order) checks the commands' declared reads
+   and writes. To save CI, run it locally (a `dev.py` option) for each PR and once more over the finished
+   stack, not as a CI job.
