@@ -33,6 +33,14 @@ because the setting has several values keeps the cache. So if another process
 added a second value to a setting in the file `GIT_CONFIG` names, git-stack
 keeps reading the old one.
 
+## Clean leaves an integration pointing at a removed source
+
+With a stack `a -> b -> c` and an integration branch built from `c` and
+`d`, merge `c` into `b` and push `b`. Running `git stack clean` removes
+`c` from the stack but leaves the integration pointing at `c`. Clean
+should replace `c` with `b` as a source and rebuild the integration from
+the updated `b` and `d`.
+
 ## A killed group sync or pull can lose its integration selector
 
 A group sync or pull records that the group should still select an integration
