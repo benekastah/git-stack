@@ -108,3 +108,60 @@ The Plan has git's operations only, and custom node classes aren't supported. So
    Eight PRs, stacked in that order; each passes its tests with its process-count pins lowered.
 4. **Tests (decided).** Only with the default optimizer (`Plan(git)`, which reorders and batches). There is
    no `reorder=False` pass.
+
+## `sync`: what it runs today, and the plans it would be
+
+Measured with the operation-count test of a 10-branch stack whose bottom pull request merged
+(`tests/test_operations_github.py`, `sync --prs`): **152 git processes** (its pin is 174 and 13 `gh`
+commands: the pin predates stage 1's in-process reads). By command:
+
+| git command | processes | why |
+|---|---|---|
+| `config` | 43 | one write per setting: git writes one key a process, and `sync` records each branch's parent, base, pending restack, pulled tip, group (and unsets the merged branch's four) |
+| `for-each-ref` | 14 | the ref snapshot, re-read after each write that may move a ref |
+| `rev-list` | 12 | the "has merges" check per branch, and commits |
+| `worktree list` | 9 | whether a branch is checked out elsewhere, once per branch |
+| `patch-id`, `log -p`, `diff-tree`, `cat-file` | ~22 | the landed-as-patches and revert checks, per branch |
+| `merge-tree` | 8 | whether the branch's changes are already in its parent, per branch |
+| `rebase` | 9 | one per remaining branch, each onto the one before |
+| `update-ref`, `status`, `rev-parse`, `merge-base`, `ls-remote`, `fetch` | 6 | once each |
+
+Almost all of it is **per-branch work in a loop** (`sync_branch`, `sync_merged`, `sync_unmerged`, and
+`restack_branch` for each), where each iteration reads, decides and writes before the next starts.
+The Plan batches a *round of reads*, so the loop has to be split:
+
+1. **Preflight read plan** (before any write): `Status`, `InProgress`, `WorktreeList`, `ForEachRef`
+   (refs, upstreams, `track`), `ConfigValue`s for every setting and remote, `SymbolicRef` for each
+   remote's HEAD. One `config_list`, one `for-each-ref`, one `worktree list`; the rest in-process.
+2. **Fetch plan**: one `Fetch` of every remote involved (several remotes in one `fetch --multiple`)
+   with `prune`. `ls-remote` for default branches runs in the read plan, since it changes nothing.
+3. **Classification read plan**, for *all* branches at once: for each branch in the stack its
+   `IsAncestor`/`MergeBases`/`ForkPoint`, `RevCount(merges)`, `MergeTree`, `PatchId` specs and `Reflog`.
+   Today each branch's checks run after the previous branch was restacked, against the parent's *new*
+   tip; the batch runs them against the *current* tips, which is what the parent's tip is until the
+   restack moves it. Where a branch's answer depends on its parent's moved tip, the plan has that read
+   after the parent's `Rebase` (a data dependency), and runs in a later round; the Plan orders it.
+4. **Decide** in Python (merged, reverted, blocked, unmerged), with GitHub (`gh`) asked first for
+   merged pull requests, as today.
+5. **Write plan**: the untracks and deletes (`BranchDelete`), one `Rebase` of the chain that survives
+   (`restack_chain`'s single `--update-refs` rebase, instead of one rebase per branch), the pulls
+   (`CherryPick`, `UpdateRef`), `WriteConfig`s ordered after the writes they follow, and the `Push`
+   (one atomic push, with its leases from the read plans).
+
+Expected: the read rounds replace ~60 processes with ~5; the single chain `Rebase` replaces 9; the 43
+`config` writes **stay 43** (the Plan can't merge config writes), which is the floor until git-stack
+writes branch config another way (a separate follow-up, not part of this port).
+
+Two things this changes that the maintainer should know:
+
+- `sync` restacks the surviving branches **as one chain** (as `restack` does), where it rebases each
+  one now. The results are the same commits; a conflict stops at the branch it stops at in both, but
+  the recorded bases of branches above it are written when the chain finishes (the batch record,
+  `stackPendingRestackBatch`) rather than one at a time.
+- A failed or stopped write leaves the repository as the plan got to; `settle` already recovers a
+  restack finished by hand, and the batch record is what it reads.
+
+Before writing code, the first commit of the `sync` PR is the test harness: the operation-count
+tests for `sync` (with the pins left where they are) and a test that runs `sync` through every
+branch of the classification (merged, reverted, landed as patches, blocked by a worktree, pulled,
+pushed), so the port is checked against what it does today.
