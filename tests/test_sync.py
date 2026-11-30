@@ -41,7 +41,7 @@ def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackCli
     assert repo.git("show", "pr1:a", cwd=repo.origin) == "merge resolution"
 
 
-@pytest.mark.parametrize(("local_change", "expected_checks"), [(False, 0), (True, 1)])
+@pytest.mark.parametrize(("local_change", "expected_checks"), [(False, 0), (True, 0)])
 def test_sync_reads_each_branchs_unpulled_commits_once(
     repo: Repo, client: StackClient, git_calls: list[GitCall], local_change: bool, expected_checks: int
 ) -> None:

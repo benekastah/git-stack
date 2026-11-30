@@ -2,6 +2,7 @@
 have too: git takes a bare name for a tag before a branch, warning that it's
 ambiguous. Each test tags every branch name, then fails on that warning."""
 
+import os
 import pathlib
 import subprocess
 from collections.abc import Iterator, Sequence
@@ -28,7 +29,7 @@ def no_ambiguous_names(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFix
         result = process(git, args, *rest, **kwargs)
         # What it captured, and what it let through to the terminal, e.g. a rebase's.
         text = decode(result.stderr or b"") + capfd.readouterr().err
-        command = " ".join(args)
+        command = " ".join(os.fsdecode(arg) for arg in args)
         warnings.extend(f"{line} (git {command})" for line in text.splitlines() if "is ambiguous" in line)
         return result
 

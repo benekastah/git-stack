@@ -8,7 +8,7 @@ import sys
 
 import git_client.performance as git_performance
 import pytest
-from git_client import CatFile, Git, Peel, PerformanceEvent, PerformanceRecorder
+from git_client import Backend, CatFile, Git, Peel, PerformanceEvent, PerformanceRecorder
 
 from git_stack import _version, performance
 from git_stack.cli import build_parser
@@ -424,7 +424,8 @@ def test_cat_file_counts_a_single_launch_and_excludes_idle_time(repo: Repo, monk
     now = 0.0
     monkeypatch.setattr(git_performance, "monotonic", lambda: now)
     timeline = Timeline(clock=lambda: now)
-    git = Git(repo.path, program=real_git(), performance=timeline.git)
+    # Backend.GIT, so that every answer is git's (libgit2 would answer these in this process).
+    git = Git(repo.path, program=real_git(), performance=timeline.git, backend=Backend.GIT)
     now = 1.0
     with CatFile(git) as batch:
         assert batch.resolve("HEAD")

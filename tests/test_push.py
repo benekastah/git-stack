@@ -473,7 +473,7 @@ def test_push_reports_partial_success_when_a_second_attempt_fails(repo: Repo, cl
     tip = repo.git("rev-parse", "feature")
     repo.add_hook(repo.path, "pre-push", "#!/bin/sh\n[ ! -e .git/push-once ] || exit 1\n: > .git/push-once\n")
 
-    with pytest.raises(StackError, match="some destinations may have been updated"):
+    with pytest.raises(StackError, match="Some destinations may have been updated"):
         client.push()
 
     assert repo.git("rev-parse", "refs/heads/feature", cwd=repo.origin) == tip

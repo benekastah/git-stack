@@ -268,7 +268,8 @@ def test_import_asks_for_a_trunks_upstream_once_while_planning(
     client.import_stacks()
 
     # Once while planning, and once more to fast-forward it, which it can't.
-    assert [call[:3] for call in git_calls].count(["rev-parse", "--abbrev-ref", "main@{upstream}"]) == 2
+    asked = [call for call in git_calls if call[0] == "for-each-ref" and "%(upstream:short)" in call[1]]
+    assert len(asked) == 2
 
 
 def test_import_skips_a_pr_built_on_a_trunk_that_diverged(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
