@@ -36,6 +36,7 @@ from git_client import (
     PerformanceRecorder,
     PushRejectedError,
     PushResult,
+    PushStatus,
     PushUpdate,
     Ref,
     ReflogEntry,
@@ -1539,10 +1540,10 @@ class GitClient:
                         inherit_output=inherit,
                     )
                 except PushRejectedError as rejected:
-                    self._print(rejected.result)
+                    self._show_refs(rejected.result)
                     return False
             if not inherit:
-                self._print(result)
+                print(result.stderr or "", end="", file=sys.stderr)
         except StackError:
             return False
         finally:
@@ -1940,6 +1941,26 @@ class GitClient:
                 if index.write_tree() != self.tree(upstream):
                     return False
         return True
+
+    def _show_refs(self, result: PushResult) -> None:
+        """Say what each destination did with each ref, as `git push` does (`To <url>`, then ` * [new branch]
+        a -> a`, `   abc1234..def5678  a -> a` or ` ! [rejected]  a -> a (stale info)`), then what git
+        printed to stderr (None where it went to the terminal)."""
+        for destination in result.destinations:
+            print(f"To {destination.url}", file=sys.stderr)
+            for ref in destination.refs:
+                source = ref.source.removeprefix("refs/heads/") or "(delete)"
+                target = ref.target.removeprefix("refs/heads/")
+                flag = {"unknown": "!"}.get(ref.status, ref.status.value)
+                label, _, reason = ref.summary.partition(" (")
+                if ref.status in (PushStatus.FAST_FORWARD, PushStatus.FORCED) and ref.old_oid and ref.new_oid:
+                    dots = "..." if ref.status is PushStatus.FORCED else ".."
+                    label = f"{ref.old_oid[:7]}{dots}{ref.new_oid[:7]}"
+                print(
+                    f" {flag} {label:<20} {source} -> {target}" + (f" ({reason}" if reason else ""),
+                    file=sys.stderr,
+                )
+        print(result.stderr or "", end="", file=sys.stderr)
 
     def _print(self, result: PushResult) -> None:
         """Show what a push printed, as it would have if it went to the terminal."""

@@ -528,7 +528,7 @@ def test_stale_lease_preserves_remote_refs_and_reports_pre_push_pr_edits(
     result = repo.stack("push", "--prs", expect_success=False)
 
     assert "push failed, so nothing was pushed" in result.stderr
-    assert "refs/heads/pr3:refs/heads/pr3\t[rejected] (stale info)" in result.stdout
+    assert "pr3 -> pr3 (stale info)" in result.stderr
     assert "#1's base was changed from pr1 to main" in result.stderr
     assert "#2's base was changed from main to pr2" in result.stderr
     assert bases(gh) == {1: "main", 2: "pr2"}
