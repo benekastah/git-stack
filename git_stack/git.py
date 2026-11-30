@@ -1342,21 +1342,21 @@ class GitClient:
     def config_text(self, key: str) -> str:
         """key's value, or "" if it's unset or can't be read: git config --get, which fails quietly."""
         try:
-            return config_get(self._git, config_key(key))[config_key(key)] or ""
+            return config_get(self._git, key)[key] or ""
         except GitError, NoAnswerError:
             return ""
 
     def config_int(self, key: str) -> int:
         """key's value as an integer (with git's suffixes, e.g. 1k), or 0 if it's unset or isn't one."""
         try:
-            return config_get(self._git, config_key(key), type="int")[config_key(key)] or 0
+            return config_get(self._git, key, type="int")[key] or 0
         except GitError, NoAnswerError:
             return 0
 
     def config_bool(self, key: str) -> bool | None:
         """key's value as git reads a boolean, or None if it's unset or isn't one."""
         try:
-            return config_get(self._git, config_key(key), type="bool")[config_key(key)]
+            return config_get(self._git, key, type="bool")[key]
         except GitError, NoAnswerError:
             return None
 
@@ -1664,7 +1664,7 @@ class GitClient:
     def config_is_set(self, key: str) -> bool:
         """Whether git has a value for key, whatever it is."""
         with git_errors():
-            return config_get(self._git, config_key(key))[config_key(key)] is not None
+            return config_get(self._git, key)[key] is not None
 
     def tree_paths(self, rev: str) -> list[str]:
         """Every path in rev's tree, files and submodules."""
