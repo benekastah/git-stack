@@ -52,16 +52,12 @@ Each command's own analysis, in the PR that ports it, lists its plans and why ea
 - Each command's tests pass unchanged except where they pin process counts (`expect_operations`), which
   go down; the pins are lowered with the PR (`remeasure_pins.py`'s job).
 
-### Showing the plan, and testing both modes
+### Showing the plan
 
 - `str(plan)` is the plan's schedule: what it would run, then what it ran. A **dry-run** prints it
   (before the run, for the plan that would run, without calling `execute()`): `prs -n` and `import -n`
   are the dry runs that exist today. A plan stops where a decision needs a result, so a dry run shows
   the plans up to the first such decision (see the questions below).
-- The e2e and command tests run **twice**: with the default optimizer, and with `Plan(git,
-  reorder=False)` (every node alone, in program order), selected by an environment variable the tests
-  set. A command whose results differ between them has a missing dependency; this is the check that
-  the declared reads and writes are right.
 
 ## Order, and what each command is
 
@@ -97,9 +93,10 @@ The Plan has git's operations only, and custom node classes aren't supported. So
 
 1. **Dry-run content (decided).** `prs -n` and `import -n` print the existing preview of what they would
    do on GitHub, and under it the Plan's schedule (`str(plan)`) for the git steps.
-2. **A dry run past a decision (proposed, not yet confirmed).** A plan stops where a decision needs a
-   result, so a dry run prints the plans before the first such decision, and ends with a line saying
-   what follows depending on what they find. It runs nothing, and starts no fetch, so it changes nothing.
+2. **A dry run prints the plan (decided).** A plan stops where a decision needs a result, so a dry run
+   prints the plans before the first such decision, and runs nothing. Reading what's needed to say what
+   *would* happen (without a fetch, which changes the remote-tracking refs, so isn't repeatable) is a
+   follow-up, with a way to execute a plan partially (`docs/roadmap.md`).
 3. **PRs (decided).** CI is a bottleneck, so few PRs: the complex commands each get one, and the small
    ones are bundled.
    - `sync` (with `pull`), `restack`, `push` and `info`: one PR each.
@@ -109,7 +106,5 @@ The Plan has git's operations only, and custom node classes aren't supported. So
    - The small writers (`branch`, `track`, `untrack`, `rename`, `group …`, `ownership`) and the one-line
      readers (`next`, `prev`, `parent`, `base`, `show-stack`): one PR.
    Eight PRs, stacked in that order; each passes its tests with its process-count pins lowered.
-4. **The `reorder=False` pass (proposed, not yet confirmed).** Running the whole suite with
-   `Plan(git, reorder=False)` (each node alone, in program order) checks the commands' declared reads
-   and writes. To save CI, run it locally (a `dev.py` option) for each PR and once more over the finished
-   stack, not as a CI job.
+4. **Tests (decided).** Only with the default optimizer (`Plan(git)`, which reorders and batches). There is
+   no `reorder=False` pass.

@@ -11,6 +11,14 @@ in as few git processes as git's batch forms allow, and a dry run prints the pla
 it. `sync` first, then `restack`, `push` and the rest; see [plan-port.md](plan-port.md) for how, the
 order, and the questions that decide it.
 
+## A dry run that reads what it needs
+
+A dry run now prints the plan and runs nothing, which stops at the first decision that needs a result
+(`sync`'s fetch decides what is merged, and so what to restack and push). The spirit of a dry run is to
+read what's needed to say what *would* happen: so it should execute a plan partially, running the reads
+and skipping what changes anything, a fetch included (it moves remote-tracking refs, so a dry run that
+fetched wouldn't be repeatable), and print the plans that follow.
+
 ## Choose which path of a tree-shaped stack is its GitHub stack
 
 A stack on GitHub is a chain, so `prs` links a stack that branches out only
