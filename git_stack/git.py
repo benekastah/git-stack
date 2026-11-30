@@ -1528,8 +1528,8 @@ class GitClient:
         Whether it did."""
         inherit = self.passthrough_stdout is None
         try:
-            try:
-                with git_errors():
+            with git_errors():
+                try:
                     result = push(
                         self._git,
                         remote,
@@ -1539,10 +1539,9 @@ class GitClient:
                         set_upstream=set_upstream,
                         inherit_output=inherit,
                     )
-            except PushRejectedError as rejected:
-                result = rejected.result
-                self._print(result)
-                return False
+                except PushRejectedError as rejected:
+                    self._print(rejected.result)
+                    return False
             if not inherit:
                 self._print(result)
         except StackError:
@@ -1564,8 +1563,8 @@ class GitClient:
         destination. A rejected update is the returned result's (its returncode isn't 0), as for any
         destination that failed after others finished; any other failure is a StackError."""
         try:
-            try:
-                with git_errors():
+            with git_errors():
+                try:
                     result = push(
                         self._git,
                         remote,
@@ -1574,8 +1573,8 @@ class GitClient:
                         no_verify=no_verify,
                         set_upstream=set_upstream,
                     )
-            except PushRejectedError as rejected:
-                result = rejected.result
+                except PushRejectedError as rejected:
+                    result = rejected.result
             self._print(result)
             return result
         finally:

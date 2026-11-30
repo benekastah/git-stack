@@ -804,7 +804,7 @@ def test_first_subject_uses_gits_format_for_unusual_message_separators(repo: Rep
     first = repo.git("commit-tree", tree, "-p", base, "-m", f"title\n{separator}\nbody")
     tip = repo.git("commit-tree", tree, "-p", first, "-m", "later subject")
     repo.git("branch", "feature", tip)
-    expected = repo.git("log", "--reverse", "--format=%s", f"{base}..refs/heads/feature").splitlines()[0]
+    expected = repo.git("log", "--reverse", "--format=%s", f"{base}..refs/heads/feature").split("\n")[0]
 
     assert GitClient(repo.path, process_env=ProcessEnv()).first_subject(base, "feature") == expected
 
