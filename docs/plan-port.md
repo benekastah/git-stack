@@ -150,7 +150,7 @@ The Plan batches a *round of reads*, so the loop has to be split:
 
 Expected: the read rounds replace ~60 processes with ~5; the single chain `Rebase` replaces 9; the 43
 `config` writes **stay 43** (the Plan can't merge config writes), which is the floor until git-stack
-writes branch config another way (a separate follow-up, not part of this port).
+writes branch config another way (a separate follow-up, see "Consider storing stack state in refs" in `roadmap.md`, not part of this port).
 
 Two things this changes that the maintainer should know:
 

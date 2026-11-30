@@ -136,6 +136,25 @@ restack together through the same code `restack` uses, pull) before it can follo
 
 ## Consider storing stack state in refs
 
+**Cost today:** each stored setting is one `git config` process (git writes one key a process, and the
+Plan can't merge them), so `sync` of a 10-branch stack whose bottom branch merged runs 43 of its 152 git
+processes writing config: each branch's parent, base, pending restack, pulled tip and group, and the
+unsets for the merged branch. That is the reason to change how state is stored, not a reason to hurry
+the Plan port. The options, from least to most change:
+
+- **Fewer keys.** Keep config, with fewer settings a branch: for example the parent, base and pulled tip
+  as one value, and the pending-restack record one value for the whole stack (it is already one setting
+  for a chain: `stackPendingRestackBatch`).
+- **Refs, which I think is the strongest option.** A ref update is one `update-ref` transaction for any
+  number of branches (the Plan's `UpdateRef`s are one `git update-ref --stdin`), which also gives the
+  shared, discoverable state described below.
+- **One JSON value in one key.** At the limit, all of the state is a single blob in a single config key:
+  one write however many branches, at the cost of the whole blob being rewritten and read for every
+  change, and of two writers racing (the lock covers git-stack's own).
+
+Config writes through libgit2 (py-git-client doing `write_configs` in-process) would also cut the
+processes without changing the format; that is asked of py-git-client separately.
+
 Offer a repository-level choice between the current config-backed state and a ref-backed strategy.
 Config remains useful when only one person uses git-stack; in ref mode, pushing a stack should
 publish its shape automatically, so a teammate can discover and import it even before it has PRs.
