@@ -23,7 +23,7 @@ def test_github_repo_needs_no_git_process_for_a_configured_url(
     repo: Repo, gh: FakeGitHub, git_calls: list[GitCall]
 ) -> None:
     assert github_repo(GitClient(repo.path, process_env=ProcessEnv()), "origin") == ("github.com", "acme", "widgets")
-    assert [call[0] for call in git_calls] == ["config"]
+    assert git_calls == []
 
 
 @pytest.mark.parametrize("endpoint", ["direct", "rewritten", "pushurl", "push-rewritten", "multiple"])

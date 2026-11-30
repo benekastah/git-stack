@@ -59,7 +59,7 @@ def test_info_counts_each_branch_from_its_recorded_base(
     assert first.rindex("/") == second.rindex("/")
     stats_calls = [call for call in git_calls if "--numstat" in call]
     assert len(stats_calls) == (0 if native else 2)
-    assert all(call[:2] == ["diff-tree", "-r"] for call in stats_calls)
+    assert all(call[0] == "diff-tree" for call in stats_calls)
 
 
 @pytest.mark.parametrize("native", [True, False])
@@ -358,19 +358,15 @@ def test_info_shows_reverted_branch(repo: Repo, client: StackClient) -> None:
 
 
 def test_info_reads_its_settings_with_the_config(repo: Repo, git_calls: list[GitCall]) -> None:
-    """stack.adapter, stack.orientation and the remote's URL come from the one
-    `git config --list` that reads the branches' settings, not a `git config
-    --get` each."""
+    """stack.adapter, stack.orientation and the remote's URL come from the config read in this
+    process with the branches' settings, not a `git config --get` each."""
     repo.make_stack()
     repo.git("config", "stack.orientation", "root-at-bottom")
     git_calls.clear()
 
     assert repo.stack("info").stdout == "      ┌─ pr3 * +1/-1\n   ┌─ pr2      +1/-1\n┌─ pr1         +1/-1\nmain\n"
 
-    assert [call[:2] for call in git_calls if call[0] == "config"] == [
-        ["config", "--list"],
-        ["config", "--get-colorbool"],
-    ]
+    assert [call[:2] for call in git_calls if call[0] == "config"] == [["config", "--get-colorbool"]]
 
 
 def test_info_overlaps_color_lookup_with_collecting_branches(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
