@@ -61,7 +61,9 @@ def stack(autospec_stack: Any) -> Any:
     these return values."""
     stack = autospec_stack
     stack.reset_mock(return_value=True, side_effect=True)
-    stack.git.run.return_value = ""
+    stack.git.config_text.return_value = ""
+    stack.git.config_int.return_value = 0
+    stack.git.color_enabled.return_value = False
     stack.git.config_value.return_value = None  # every setting unset
     stack.branch.return_value = "main"
     stack.integrate.return_value = Integrated("combined", "abc")

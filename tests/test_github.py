@@ -50,12 +50,12 @@ def test_push_reuses_github_default_only_for_a_direct_remote(
         asked.append(remote)
         return "main"
 
-    def unexpected_push(git: GitClient, *args: str) -> bool:
-        pytest.fail(f"default branch should have blocked git {' '.join(args)}")
+    def unexpected_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        pytest.fail(f"default branch should have blocked a push to {args[0]}")
 
     monkeypatch.setattr(GitClient, "_ask_remote_default_branch", transport_default)
     monkeypatch.setattr(GitClient, "_default_at_resolved_url", lambda git, url: "main")
-    monkeypatch.setattr(GitClient, "passthrough", unexpected_push)
+    monkeypatch.setattr(GitClient, "push", unexpected_push)
     before = repo.remote_subject("main")
 
     result = repo.stack("push", "--prs", expect_success=False)
@@ -352,15 +352,14 @@ def record_retargets_and_pushes(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> 
             order.append(f"retarget {event.branch}")
         repo.emitted.append(event)
 
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def recording_passthrough(*args: str) -> bool:
-        if args[0] == "push":
-            order.append("push")
-        return passthrough(*args)
+    def recording_push(*args: Any, **kwargs: Any) -> bool:
+        order.append("push")
+        return push(*args, **kwargs)
 
     monkeypatch.setattr(client, "on_event", on_event)
-    monkeypatch.setattr(client.git, "passthrough", recording_passthrough)
+    monkeypatch.setattr(client.git, "push", recording_push)
     return order
 
 

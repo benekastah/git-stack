@@ -153,16 +153,16 @@ def test_push_does_not_record_a_tracking_ref_changed_after_publication(
     planned = repo.git("rev-parse", "feature")
     tree = repo.git("rev-parse", f"{planned}^{{tree}}")
     unseen = repo.git("commit-tree", tree, "-p", planned, "-m", "another writer's commit")
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish_and_fetch(*args: str) -> bool:
-        result = passthrough(*args)
-        if result and args[0] == "push":
+    def publish_and_fetch(*args: Any, **kwargs: Any) -> bool:
+        result = push(*args, **kwargs)
+        if result:
             repo.git("push", "--quiet", str(repo.origin), f"{unseen}:refs/heads/feature")
             repo.git("fetch", "--quiet", "origin")
         return result
 
-    monkeypatch.setattr(client.git, "passthrough", publish_and_fetch)
+    monkeypatch.setattr(client.git, "push", publish_and_fetch)
 
     client.push()
 
@@ -264,7 +264,9 @@ def test_partial_push_does_not_attribute_a_report_with_a_redacted_url_collision(
     old, new = "a" * 40, "b" * 40
     refs = (PushRef(ref, ref, PushStatus.FAST_FORWARD, "", old, new),)
     independent = "ssh://example.com/independent"
-    result = GitPushResult(1, "", "", (PushDestination(redacted_url, refs), PushDestination(independent, refs)))
+    result = GitPushResult(
+        1, "", "", (PushDestination(redacted_url, refs, True), PushDestination(independent, refs, True))
+    )
 
     details, repairs = StackClient.describe_partial_push(
         result, (configured_url, redacted_url, independent), {redacted_url, independent}, {ref: (old, ref)}
@@ -417,8 +419,8 @@ def test_partial_push_withholds_unsafe_repair_commands(
     report = GitClient.push_report
     protect = StackClient.protect_remote_heads
 
-    def incomplete_report(git: GitClient, *args: str) -> GitPushResult:
-        outcome = report(git, *args)
+    def incomplete_report(git: GitClient, *args: Any, **kwargs: Any) -> GitPushResult:
+        outcome = report(git, *args, **kwargs)
         return replace(outcome, destinations=outcome.destinations[:1])
 
     def protect_heads(client: StackClient, *args: Any, **kwargs: Any) -> None:
@@ -1041,19 +1043,19 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
             mergeCommit=None,
         )
 
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish(*args: str) -> bool:
+    def publish(*args: Any, **kwargs: Any) -> bool:
         assert not gh.calls("pr", "edit")
         assert not any("--input" in call for call in gh.calls("api", "graphql"))
-        succeeded = passthrough(*args)
+        succeeded = push(*args, **kwargs)
         if succeeded and queued:
             state = gh.load()
             state["prs"][1]["isInMergeQueue"] = True
             gh.save(state)
         return succeeded
 
-    monkeypatch.setattr(client.git, "passthrough", publish)
+    monkeypatch.setattr(client.git, "push", publish)
     if not queued:
         gh.fail_editing(1)
 

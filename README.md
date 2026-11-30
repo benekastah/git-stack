@@ -1374,6 +1374,14 @@ delete it yourself with `git branch -D`.
 
 ## Common issues
 
+### A git hook runs `git stack` and nothing happens
+
+Don't run git-stack from a git hook. git runs a repository's hooks while a git-stack
+command is using git (e.g. a restack's `post-checkout` or `post-commit`), and that command
+holds [git-stack's lock](#how-it-works), so a `git stack` command in the hook waits for
+the lock, which is released only once the command that started it finishes, which waits for
+the hook. Do what the hook does from the command that triggers it, or after it.
+
 ### The same line conflicts on every commit during a restack
 
 If a parent branch and several of its child's commits all edit the same line
@@ -1474,14 +1482,9 @@ run, so two of them never interleave their writes: one started while another
 is running (in any worktree of the repository) says on stderr that it's
 waiting, or as a `--json` event, and waits for it to finish. Read-only commands like `info` take it only to record a
 restack or pull you finished by hand (see [Scripting](#scripting)), and only
-while they record it. While a command holds the lock, what it starts (e.g.
-git's hooks) has `GIT_STACK_LOCK_HELD` set (its own environment, and that of a
-program using git-stack as a library, stays as it is), and a command started with it set
-doesn't wait for the lock its caller holds: it takes the lock if it's free,
-but if it's taken, a read-only one leaves such a restack or pull to a later
-command, and one that changes stack metadata (e.g.
-`git stack track` in a post-checkout hook of `git stack branch`) fails with
-exit status 1. The lock is
+while they record it. Don't run git-stack from a git hook: git runs hooks
+while a git-stack command holds the lock, so a `git stack` command there waits for the
+lock until the command that started it finishes, which waits for the hook. The lock is
 released when a command exits, including when a rebase stops on a conflict,
 so resolving it never waits on anything.
 

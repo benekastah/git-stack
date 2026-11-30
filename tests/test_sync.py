@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -1317,14 +1316,11 @@ def test_sync_keeps_tracking_a_merged_branch_it_failed_to_delete(
     repo.make_stack()
     client.push()
     repo.merge_on_forge("pr1", delete_branch=False)
-    run = client.git.run
 
-    def failing_delete(*args: str, **kwargs: Any) -> str:
-        if args[:2] == ("branch", "--quiet") and "--delete" in args:
-            raise StackError("deleting failed")
-        return run(*args, **kwargs)
+    def failing_delete(*args: str) -> None:
+        raise StackError("deleting failed")
 
-    monkeypatch.setattr(client.git, "run", failing_delete)
+    monkeypatch.setattr(client.git, "delete_branch", failing_delete)
 
     with pytest.raises(StackError, match="deleting failed"):
         client.sync(delete=Delete.LOCAL)

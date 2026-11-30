@@ -93,8 +93,7 @@ def use_color(stack: StackClient) -> bool:
     setting says, by default only on a terminal, and never with NO_COLOR set."""
     if os.environ.get("NO_COLOR"):
         return False
-    tty = "true" if sys.stdout.isatty() else "false"
-    return stack.git.run("config", "--get-colorbool", "color.stack", tty, check=False) == "true"
+    return stack.git.color_enabled("color.stack", tty=sys.stdout.isatty())
 
 
 def orientation(stack: StackClient) -> Orientation:

@@ -57,7 +57,7 @@ def performance_log_settings(git: GitClient) -> tuple[pathlib.Path, int] | None:
         has_limit = bool(location) and git.config_value(LOG_LIMIT_SETTING) is not None
     except StackError:
         # Commands such as install-skills can run outside a repository.
-        location = git.run("config", "--get", LOG_PATH_SETTING, check=False)
+        location = git.config_text(LOG_PATH_SETTING)
         has_limit = True
     if not location:
         return None
@@ -66,7 +66,7 @@ def performance_log_settings(git: GitClient) -> tuple[pathlib.Path, int] | None:
 
 
 def _configured_log_limit(git: GitClient) -> int:
-    limit = int(git.run("config", "--type=int", "--get", LOG_LIMIT_SETTING, check=False) or "0")
+    limit = git.config_int(LOG_LIMIT_SETTING)
     return limit if limit > 0 else MAX_PERFORMANCE_LOG_BYTES
 
 

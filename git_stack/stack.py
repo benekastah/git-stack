@@ -44,8 +44,8 @@ from git_stack.core import (
     TrunkUpstream,
     is_glob,
 )
-from git_stack.errors import BrokenStackError, LockHeldByCaller, StackError
-from git_stack.git import DEFAULT_REMOTE, SWITCH, LineCountTrees
+from git_stack.errors import BrokenStackError, StackError
+from git_stack.git import DEFAULT_REMOTE, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
 from git_stack.performance import active_timeline
@@ -481,7 +481,7 @@ class StackClient(StackCore):
                     )
         # Without --no-track, branch.autoSetupMerge=inherit (or always) would give
         # name its parent's upstream, which sync and push take as its own.
-        git.run(*SWITCH, "--no-track", "--create", name, *([f"refs/heads/{from_branch}"] if from_branch else []))
+        git.switch_create(name, f"refs/heads/{from_branch}" if from_branch else None)
         stacks.reparent(name, parent)
         if group is not None:
             if not stacks.bottoms_in(group):
@@ -563,11 +563,7 @@ class StackClient(StackCore):
         git = self.git
         parent_ref = parent if parent.startswith("refs/") else f"refs/heads/{parent}"
         branch_ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
-        return (
-            git.run("merge-base", "--fork-point", parent_ref, branch_ref, check=False)
-            or git.run("merge-base", parent_ref, branch_ref, check=False)
-            or None
-        )
+        return git.fork_point(parent_ref, branch_ref) or git.merge_base(parent_ref, branch_ref)
 
     def ensure_name_free_on_remotes(self, name: str) -> None:
         """Refuse a new branch name that a remote already has a branch of, which
@@ -684,11 +680,7 @@ class StackClient(StackCore):
             if any(previous_ownership.get(b) is Ownership.OWNED for b in members):
                 continue
             base = step.base or git.config_get(step.branch, BASE_KEY)
-            commit_authors = (
-                set(git.run("log", "--format=%ae", f"{base}..refs/heads/{step.branch}").lower().splitlines())
-                if base
-                else set[str]()
-            )
+            commit_authors = git.commit_authors(f"refs/heads/{step.branch}", base) if base else set[str]()
             pr_is_other = isinstance(step, ImportStep) and (not viewer or authors.get(step.number) != viewer)
             if not email or not commit_authors or commit_authors != {email} or pr_is_other:
                 shared.update(members)
@@ -751,13 +743,13 @@ class StackClient(StackCore):
         self.apply_import_without_prs(without_prs, remote, stacks)
         for step in plan:
             if step.action is ImportAction.CREATE:
-                git.run("branch", "--quiet", "--track", step.branch, f"refs/remotes/{remote}/{step.branch}")
+                git.create_tracking_branch(step.branch, f"refs/remotes/{remote}/{step.branch}")
             elif (
                 step.action is ImportAction.TRACK
                 and git.config_get(step.branch, "remote") is None
                 and git.rev(f"refs/remotes/{remote}/{step.branch}") is not None
             ):
-                git.run("branch", "--quiet", f"--set-upstream-to=refs/remotes/{remote}/{step.branch}", step.branch)
+                git.set_upstream(step.branch, f"refs/remotes/{remote}/{step.branch}")
             if step.base is not None:
                 stacks.reparent(step.branch, step.parent)
                 if stacks[step.branch].ownership is None:
@@ -774,10 +766,10 @@ class StackClient(StackCore):
         git = self.git
         for without_pr in without_prs:
             if without_pr.action is ImportAction.CREATE_ROOT:
-                git.run("branch", "--quiet", "--track", without_pr.branch, f"refs/remotes/{remote}/{without_pr.branch}")
+                git.create_tracking_branch(without_pr.branch, f"refs/remotes/{remote}/{without_pr.branch}")
             if without_pr.action is ImportAction.CREATE and without_pr.parent and without_pr.base:
                 branch = without_pr.branch
-                git.run("branch", "--quiet", "--track", branch, f"refs/remotes/{remote}/{branch}")
+                git.create_tracking_branch(branch, f"refs/remotes/{remote}/{branch}")
                 stacks.reparent(branch, without_pr.parent)
                 stacks.share(branch)
                 self.save(stacks)
@@ -928,10 +920,10 @@ class StackClient(StackCore):
         integrations = Integrations(self)
         updated_inputs = integrations.renamed_inputs(old, new)
         self.ensure_name_free_on_remotes(new)
-        upstream = git.run("rev-parse", "--abbrev-ref", f"{old}@{{upstream}}", check=False) or None
+        upstream = git.upstream_name(old, check=False) or None
         if integrations.read(old) is not None and (integrations.path(old) / ".git").is_file():
             integrations.remove_worktree(old, force=False)
-        git.run("branch", "--move", old, new)
+        git.move_branch(old, new)
         for name, config in updated_inputs.items():
             integrations.save(name, config)
         # The move took old's settings, and so its place in its stack, with
@@ -944,7 +936,7 @@ class StackClient(StackCore):
         if upstream:
             # Leaving the old upstream would make sync pull from it, and report it
             # as gone once it's deleted.
-            git.run("branch", "--unset-upstream", new)
+            git.unset_upstream(new)
         return Renamed(old, new, children, upstream)
 
     @exclusive
@@ -1013,7 +1005,7 @@ class StackClient(StackCore):
         bottoms = [] if parent in stacks else [stacks.bottom(b) for b in stack]
         group = next((g for b in bottoms if (g := stacks.group(b))), None)
 
-        git.run("branch", "--quiet", "--no-track", name, f"refs/heads/{parent}")
+        git.create_branch(name, f"refs/heads/{parent}")
         stacks = planned
         if group is not None:
             stacks.set_group(name, group)
@@ -1022,7 +1014,7 @@ class StackClient(StackCore):
         for old in left:
             self.remove_merged(old, stacks, delete=False)
         git.switch(name)
-        if not git.passthrough("revert", "--no-edit", *commits):
+        if not git.revert(commits):
             moved = f" to move {', '.join(stack)} onto {name}" if stack else ""
             raise StackError(
                 f"unreverting stopped; see git's output above. Resolve any conflicts and run "
@@ -1033,7 +1025,7 @@ class StackClient(StackCore):
 
     def default_branch(self, remote: str, *, from_option: bool = True) -> str:
         """remote's default branch, as its HEAD names it (e.g. main)."""
-        head = self.git.run("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD", check=False)
+        head = self.git.remote_head(remote)
         if not head:
             override = "pass --from, or " if from_option else ""
             raise StackError(
@@ -1071,18 +1063,11 @@ class StackClient(StackCore):
         settle_waiting), as there usually isn't. If there is, it takes the
         lock (waiting for another command that has it) only while it
         records it, checking again under the lock, since that command may
-        have recorded it meanwhile. Started by a process that holds the
-        lock (see lock_held_by_caller), it doesn't wait for it: it records it
-        if the lock is free, and otherwise leaves it for a later command,
-        rather than wait for that process, which is waiting for it."""
+        have recorded it meanwhile."""
         if self.settle_waiting():
-            try:
-                with self.exclusive():
-                    if not self.git.operation_in_progress():
-                        self.settle_all(forget_unfinished=False)
-            # Only taking the lock raises it: nothing in the block takes it again.
-            except LockHeldByCaller:
-                pass
+            with self.exclusive():
+                if not self.git.operation_in_progress():
+                    self.settle_all(forget_unfinished=False)
         return self.stacks()
 
     def stacked_branch(self, branch: str | None, stacks: Stacks) -> str:
@@ -1145,7 +1130,7 @@ class StackClient(StackCore):
 
     def switch_to(self, branch: str) -> None:
         """Switch to branch, showing git's output (e.g. why it couldn't)."""
-        if not self.git.passthrough(*SWITCH, branch):
+        if not self.git.switch_visible(branch):
             raise StackError(f"switching to {branch} failed; see git's output above")
 
     @snapshot
@@ -1400,7 +1385,7 @@ class StackClient(StackCore):
         """Create, replace or adopt an integration root, or abort its pending build."""
         git = self.git
         integrations = Integrations(self)
-        if not git.ok("check-ref-format", "--branch", name) or not git.ok("check-ref-format", f"refs/heads/{name}"):
+        if not git.valid_branch_name(name):
             raise StackError(f"{name} isn't a valid integration branch name")
         integrations.restore_pending_checkout()
         if abort:
@@ -3033,10 +3018,9 @@ class StackClient(StackCore):
         missing = {f"refs/heads/{target}": f"refs/remotes/{remote}/{target}" for target in targets}
         missing = {ref: tracking for ref, tracking in missing.items() if git.rev(tracking) is None}
         if missing:
-            found = git.run("ls-remote", "--heads", "--", remote, *missing).splitlines()
-            refspecs = [f"{ref}:{missing[ref]}" for line in found if (ref := line.partition("\t")[2]) in missing]
-            if refspecs:
-                git.run("fetch", "--quiet", "--no-write-fetch-head", remote, *refspecs)
+            found = git.remote_heads(remote, missing)
+            if found:
+                git.fetch_into(remote, {ref: missing[ref] for ref in found})
 
     def push_refspecs(
         self,
@@ -3130,18 +3114,17 @@ class StackClient(StackCore):
         # Publish the entire selection in one Git push, regardless of stack
         # depth. Git checks every lease and applies the refs atomically at each
         # destination. PR changes are separate and reported if the push fails.
-        verify_options = ["--no-verify"] if no_verify else []
-        upstream_options = ["--set-upstream"] if set_upstream else []
         try:
             for integration in integration_pushes:
                 integrations.verify(integration.refs)
             self.remember_atomic_push(integrations, integration_pushes, remote, pinned)
         except StackError as e:
             raise StackError(f"Nothing was pushed.\n{e}{self.changes_left(adapter)}") from e
-        push_args = ("--atomic", *verify_options, *leases, *upstream_options, remote, *refspecs)
         if multiple_destinations:
-            self.publish_to_multiple_destinations(push_args, push_urls, leases, refspecs, remote, adapter, protection)
-        elif not git.passthrough("push", *push_args):
+            self.publish_to_multiple_destinations(
+                push_urls, leases, refspecs, remote, adapter, protection, no_verify=no_verify, set_upstream=set_upstream
+            )
+        elif not git.push(remote, leases, refspecs, no_verify=no_verify, set_upstream=set_upstream):
             raise StackError(
                 "push failed, so nothing was pushed; if the remote has new commits, run `git stack sync` and try "
                 f"again{self.changes_left(adapter)}"
@@ -3156,13 +3139,15 @@ class StackClient(StackCore):
 
     def publish_to_multiple_destinations(
         self,
-        args: tuple[str, ...],
         urls: tuple[str, ...],
         leases: list[str],
         refspecs: list[str],
         remote: str,
         adapter: GitAdapter,
         protection: PRProtection,
+        *,
+        no_verify: bool,
+        set_upstream: bool,
     ) -> None:
         executable = Path(self.git.program)
         program = executable.as_posix()
@@ -3178,7 +3163,7 @@ class StackClient(StackCore):
             raise StackError(f"Nothing was pushed.\n{e}{self.changes_left(adapter)}") from e
 
         try:
-            result = self.git.push_report(*args)
+            result = self.git.push_report(remote, leases, refspecs, no_verify=no_verify, set_upstream=set_upstream)
         except StackError as e:
             raise StackError(
                 f"{e}\nSome destinations may have been updated. {inspection}{self.changes_left(adapter)}"
@@ -3454,7 +3439,7 @@ class StackClient(StackCore):
     ) -> None:
         missing = [(name, target) for name, target, _ in published if self.git.config_get(name, "remote") is None]
         for name, target in missing:
-            self.git.run("branch", f"--set-upstream-to=refs/remotes/{remote}/{target}", "--", name)
+            self.git.set_upstream(name, f"refs/remotes/{remote}/{target}")
         self.record_pulled_tips((name, tip) for name, _, tip in published)
         for name, _, _ in published:
             integrations.forget_first_push(name)
@@ -3661,10 +3646,7 @@ class StackClient(StackCore):
         if not refs:
             return
         # A cached remote-tracking ref can be stale or missing.
-        found = {
-            line.partition("\t")[2]
-            for line in git.run("ls-remote", "--heads", "--", remote, *refs.values()).splitlines()
-        }
+        found = git.remote_heads(remote, refs.values())
         for root, ref in refs.items():
             if ref not in found:
                 upstream = f"{remote}/{ref.removeprefix('refs/heads/')}"
@@ -3912,7 +3894,7 @@ class ImportPlanner:
             return local
         if target is not None:
             return target
-        built_on = git.run("merge-base", upstream.new, built, check=False)
+        built_on = git.merge_base(upstream.new, built)
         if not built_on or git.is_ancestor(built_on, local):
             return local
         if not git.is_ancestor(upstream.old, upstream.new):
@@ -3932,7 +3914,7 @@ class ImportPlanner:
         no such commits."""
         git = self.git
         email = (git.author_email() or "").lower()
-        authors = set(git.run("log", "--format=%ae", f"{parent_ref}..{remote_ref}").lower().splitlines())
+        authors = git.commit_authors(remote_ref, parent_ref)
         if not authors:
             raise StackError(f"it has no commits that {parent} doesn't")
         return sorted(authors - {email})
@@ -3989,20 +3971,13 @@ class ImportPlanner:
         prefix = f"refs/remotes/{remote}/"
         tip = git.rev(prefix + branch)
         below: dict[str, list[str]] = {}
-        listing = git.run(
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            f"--merged={prefix}{branch}",
-            f"--no-merged={prefix}{self.default_branch}",
-            prefix,
-        )
-        for line in listing.splitlines():
-            oid, ref = line.split(" ", 1)
+        listing = git.refs_between(prefix, f"{prefix}{branch}", f"{prefix}{self.default_branch}")
+        for ref, oid in listing.items():
             if oid != tip:
                 below.setdefault(oid, []).append(ref.removeprefix(prefix))
         if not below:
             return self.default_branch
-        nearest = git.run("merge-base", "--independent", *below).split()
+        nearest = git.independent(list(below))
         candidates = sorted(name for oid in nearest for name in below[oid])
         if len(candidates) > 1:
             raise StackError(f"it could be built on any of {', '.join(candidates)}")

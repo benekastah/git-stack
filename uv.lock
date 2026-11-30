@@ -123,7 +123,7 @@ wheels = [
 name = "git-stack"
 source = { editable = "." }
 dependencies = [
-    { name = "py-git-client", extra = ["pygit2"] },
+    { name = "py-git-client" },
 ]
 
 [package.dev-dependencies]
@@ -144,7 +144,7 @@ template-dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "py-git-client", extras = ["pygit2"], git = "https://github.com/benekastah/py-git-client?rev=e599be1f140bfa26b35b4eb6ca0a14f0b1ac429c" }]
+requires-dist = [{ name = "py-git-client", git = "https://github.com/benekastah/py-git-client?rev=f70967b07fa55b6de3ce616d68c459e3ad9bfb3a" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -208,11 +208,9 @@ wheels = [
 
 [[package]]
 name = "py-git-client"
-version = "0.0.3"
-source = { git = "https://github.com/benekastah/py-git-client?rev=e599be1f140bfa26b35b4eb6ca0a14f0b1ac429c#e599be1f140bfa26b35b4eb6ca0a14f0b1ac429c" }
-
-[package.optional-dependencies]
-pygit2 = [
+version = "0.1.0"
+source = { git = "https://github.com/benekastah/py-git-client?rev=f70967b07fa55b6de3ce616d68c459e3ad9bfb3a#f70967b07fa55b6de3ce616d68c459e3ad9bfb3a" }
+dependencies = [
     { name = "pygit2" },
 ]
 

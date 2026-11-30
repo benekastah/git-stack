@@ -92,14 +92,11 @@ def test_failed_import_leaves_created_branches_shared(
     repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_pr(repo, gh, 1, "pr1", "main", author="alice")
-    run = client.git.run
 
-    def fail_author_lookup(*args: str, check: bool = True, input: str | None = None) -> str:
-        if args[:2] == ("log", "--format=%ae"):
-            raise StackError("author lookup failed")
-        return run(*args, check=check, input=input)
+    def fail_author_lookup(*args: str) -> set[str]:
+        raise StackError("author lookup failed")
 
-    monkeypatch.setattr(client.git, "run", fail_author_lookup)
+    monkeypatch.setattr(client.git, "commit_authors", fail_author_lookup)
     with pytest.raises(StackError, match="author lookup failed"):
         client.import_stacks(force=True, author="alice")
 

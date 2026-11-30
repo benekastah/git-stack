@@ -6,7 +6,7 @@ import pathlib
 import time
 import unicodedata
 from collections.abc import Iterable, Sequence
-from typing import NotRequired, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from git_stack import events
 from git_stack.adapters import make_adapter
@@ -314,11 +314,9 @@ class Integrations:
     def remove_worktree(self, name: str, *, force: bool = True) -> None:
         path = self.path(name)
         # Git can remove a registered worktree even if its files are gone.
-        registered = self.git.run("worktree", "list", "--porcelain", "-z").split("\0")
-        if any(path == pathlib.Path(entry[9:]) for entry in registered if entry.startswith("worktree ")):
+        if any(path == registered for registered in self.git.worktree_paths()):
             self.core.emit(events.RemovingIntegrationWorktree(name))
-            flags = ["--force"] if force else []
-            self.git.run("worktree", "remove", *flags, str(path))
+            self.git.remove_worktree(path, force=force)
 
     def restore_pending_checkout(self) -> None:
         """Restore the integration if an interruption left this worktree detached."""
@@ -459,7 +457,14 @@ class Integrations:
         recorded = integration["tip"]
         current = self.git.tip(name)
         if current != recorded and not force:
-            extra = self.git.run("log", "--format=%h %s", f"{recorded}..{current}") if self.git.rev(recorded) else ""
+            extra = (
+                "\n".join(
+                    f"{commit.short_id} {commit.subject}"
+                    for commit in self.git.commits(current, [recorded], short_ids=True)
+                )
+                if self.git.rev(recorded)
+                else ""
+            )
             detail = extra or f"Recorded tip: {recorded}\nCurrent tip:  {current}"
             raise StackError(
                 f"{name} differs from its last generated tip:\n{detail}\n"
@@ -757,7 +762,7 @@ class Integrations:
             return root, None
         path = self.path(name)
         # Respect the merge policy as seen by the detached build worktree.
-        if not (path / ".git").is_file() or self.git.at(path).ok("config", "--get", "merge.verifySignatures"):
+        if not (path / ".git").is_file() or self.git.at(path).config_is_set("merge.verifySignatures"):
             return root, None
         if not self.disjoint_source_paths(root, inputs):
             return root, None
@@ -765,7 +770,7 @@ class Integrations:
             (name, commit)
             for (_, old_tip), (name, tip) in zip(old, inputs, strict=True)
             if old_tip != tip
-            for commit in self.git.run("rev-list", "--reverse", f"{old_tip}..{tip}").splitlines()
+            for commit in (c.id for c in self.git.commits(tip, [old_tip], reverse=True))
         ]
         return previous["tip"], picks
 
@@ -774,21 +779,9 @@ class Integrations:
         claimed: set[str] = set()
         spellings: dict[str, str] = {}
         for _, tip in inputs:
-            history = f"{root}..{tip}"
-            if not self.git.is_ancestor(root, tip) or self.git.run("rev-list", "--max-count=1", "--merges", history):
+            if not self.git.is_ancestor(root, tip) or self.git.has_merges(tip, root):
                 return False
-            paths = self.git.run(
-                "log",
-                "--format=",
-                "--no-show-signature",
-                "--no-relative",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "--name-status",
-                "-z",
-                history,
-                "--",
-            ).split("\0")[1::2]
+            paths = self.git.changed_in(tip, root)
             if any(path.rsplit("/", 1)[-1].casefold() == ".gitattributes" for path in paths):
                 return False
             # Treat a directory and all its descendants as one unit so a
@@ -798,8 +791,7 @@ class Integrations:
                 return False
             claimed.update(top_level)
         # Git objects distinguish spellings that may name the same file on disk.
-        entries = self.git.run("ls-tree", "-r", "-z", root).split("\0")
-        root_paths = (entry.partition("\t")[2] for entry in entries if entry)
+        root_paths = self.git.tree_paths(root)
         return self.record_path_spellings(
             spellings, (path for path in root_paths if self.portable_path(path.split("/", 1)[0]) in claimed)
         )
@@ -856,20 +848,19 @@ class Integrations:
                 self.pick_step(name, worktree, source, tip)
             elif not worktree.is_ancestor(tip, before):
                 self.merge_step(name, worktree, source, tip)
-            build["head"] = worktree.run("rev-parse", "HEAD")
+            build["head"] = worktree.head()
             build["step"] = index + 1
             self.write_progress(name, build)
-        if worktree.rev("HEAD") != build["head"] or worktree.run("status", "--porcelain"):
+        if worktree.rev("HEAD") != build["head"] or worktree.has_changes():
             raise StackError(f"integration worktree changed unexpectedly; run `git stack integrate --abort {name}`")
         return build["head"]
 
     def verify_completed_step(self, name: str, worktree: GitClient, before: str, tip: str, cherry_pick: bool) -> None:
         """An interrupted command may have committed before recording its checkpoint."""
-        parents = worktree.run("show", "-s", "--format=%P", "HEAD").split()
+        head = worktree.commit("HEAD")
+        parents = list(head.parents)
         if cherry_pick:
-            valid = parents == [before] and worktree.run("show", "-s", "--format=%B", "HEAD").endswith(
-                f"(cherry picked from commit {tip})"
-            )
+            valid = parents == [before] and (head.message or "").rstrip().endswith(f"(cherry picked from commit {tip})")
         else:
             valid = parents == [before, tip]
         if not valid:
@@ -879,9 +870,9 @@ class Integrations:
 
     def merge_step(self, name: str, worktree: GitClient, source: str, tip: str) -> None:
         try:
-            worktree.run("merge", "--no-ff", "--no-edit", "-m", f"Merge {source} into {name}", tip)
+            worktree.merge_no_ff(tip, f"Merge {source} into {name}")
         except StackError as error:
-            if worktree.run("ls-files", "-u"):
+            if worktree.has_conflicts():
                 raise self.conflict(name, source) from None
             raise StackError(
                 f"merging {source} into {name} failed; run `git stack integrate --abort {name}`: {error}"
@@ -889,13 +880,13 @@ class Integrations:
 
     def pick_step(self, name: str, worktree: GitClient, source: str, commit: str) -> None:
         try:
-            worktree.run("cherry-pick", "-x", "--allow-empty", commit)
+            worktree.pick(commit)
         except StackError as error:
-            if worktree.run("ls-files", "-u"):
+            if worktree.has_conflicts():
                 raise self.conflict(name, source) from None
             # Git 2.38 stops when a patch's changes are already present.
-            if worktree.operation_in_progress() and worktree.ok("diff", "--cached", "--quiet", "HEAD", "--"):
-                worktree.run("cherry-pick", "--skip")
+            if worktree.operation_in_progress() and not worktree.has_staged_changes():
+                worktree.skip_pick()
                 return
             raise StackError(
                 f"applying {source} to {name} failed; run `git stack integrate --abort {name}`: {error}"
@@ -911,7 +902,7 @@ class Integrations:
         if not cached:
             if build["step"]:
                 raise StackError(f"integration worktree is missing; run `git stack integrate --abort {name}`")
-            self.git.run("worktree", "add", "--quiet", "--detach", str(path), build["head"])
+            self.git.add_detached_worktree(path, build["head"])
         if worktree.current_branch() is not None:
             raise StackError(f"integration worktree is no longer detached; run `git stack integrate --abort {name}`")
         if worktree.operation_in_progress():
@@ -924,10 +915,10 @@ class Integrations:
                 f"or discard it with `git stack integrate --abort {name}`."
             )
         if "replay" in build and not self.progress_path(name).exists():
-            if cached and worktree.run("status", "--porcelain"):
+            if cached and worktree.has_changes():
                 raise StackError(f"integration worktree changed unexpectedly in {path}")
             if worktree.rev("HEAD") != build["head"]:
-                worktree.run("switch", "--quiet", "--detach", build["head"])
+                worktree.detach(build["head"])
             self.write_progress(name, build)
         return worktree
 
@@ -963,14 +954,14 @@ class Integrations:
     def abort_conflicting_step(self, name: str, build: Build) -> bool:
         """Keep the registered integration's worktree only after a clean abort."""
         worktree = self.git.at(self.path(name))
-        command = "cherry-pick" if build.get("replay") else "merge"
+        command: Literal["cherry-pick", "merge"] = "cherry-pick" if build.get("replay") else "merge"
         try:
             return (
-                worktree.ok(command, "--abort")
+                worktree.abort(command)
                 and worktree.rev("HEAD") == build["head"]
                 and worktree.current_branch() is None
                 and not worktree.operation_in_progress()
-                and not worktree.run("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+                and not worktree.has_changes(untracked="all", ignore_submodules=True)
             )
         except StackError:
             return False
@@ -989,7 +980,7 @@ class Integrations:
         if checked_out:
             # Check out the result before moving the ref. Git can then refuse
             # an untracked-file collision while the integration is still intact.
-            self.git.run("switch", "--quiet", "--detach", result)
+            self.git.detach(result)
         try:
             self.ensure_available_worktree(name)
             self.verify({**build["observed"], name: expected}, update=(name, result))
@@ -1002,18 +993,11 @@ class Integrations:
 
     def verify(self, refs: dict[str, str | None], update: tuple[str, str] | None = None) -> None:
         """Verify inputs together, with the update in the same ref transaction."""
-        # NUL-delimited fields let Git validate the names in the same
-        # transaction. An empty old value for verify requires an absent ref.
-        commands: list[str] = []
+        # An empty old value for verify requires an absent ref.
         for branch, tip in refs.items():
             if "\0" in branch or (tip and not is_object_id(tip)):
                 raise StackError(f"invalid integration input ref or tip for {branch}")
-            commands.append("option no-deref")
-            if update and branch == update[0]:
-                commands.extend((f"update refs/heads/{branch}", update[1], tip or "0" * len(update[1])))
-            else:
-                commands.extend((f"verify refs/heads/{branch}", tip or ""))
         try:
-            self.git.ref_transaction(commands, publish=update is not None)
+            self.git.ref_transaction(refs, update)
         except StackError as e:
             raise StackError(f"integration refs changed or could not be locked; retry or abort the build:\n{e}") from e

@@ -4,9 +4,10 @@ ambiguous. Each test tags every branch name, then fails on that warning."""
 
 import pathlib
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
+import git_client.client
 import pytest
 from git_client import Git, decode
 
@@ -21,17 +22,17 @@ def no_ambiguous_names(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFix
     ambiguous, in the output it captures or in what it lets through to the
     terminal (e.g. a rebase's)."""
     warnings: list[str] = []
-    process = Git.process
+    process = git_client.client.start_process
 
-    def checked(self: Git, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        result = process(self, *args, **kwargs)
+    def checked(git: Git, args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        result = process(git, args, *rest, **kwargs)
         # What it captured, and what it let through to the terminal, e.g. a rebase's.
         text = decode(result.stderr or b"") + capfd.readouterr().err
         command = " ".join(args)
         warnings.extend(f"{line} (git {command})" for line in text.splitlines() if "is ambiguous" in line)
         return result
 
-    monkeypatch.setattr(Git, "process", checked)
+    monkeypatch.setattr(git_client.client, "start_process", checked)
     yield
     assert warnings == []
 

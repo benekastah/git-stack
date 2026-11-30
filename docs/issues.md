@@ -67,15 +67,6 @@ py-git-client e599be1, which only documents it. git-stack never passes
 `--quiet` to `git push`, so the related problem the library also documents
 (Git leaving successful destinations out of the report) doesn't apply.
 
-## A hook's long-lived descendant inherits GIT_STACK_LOCK_HELD
-
-A process a hook starts that outlives the command (e.g. a daemon) keeps the
-variable, so a git-stack it starts later doesn't wait if it finds the lock
-taken, by another command that would have finished: a reading command skips
-settling, and one that changes metadata fails. With the lock free, it takes
-it as usual. Telling a stale value from a live one would need more than the
-holder's process ID (e.g. a token the lock file holds).
-
 ## Commands start processes for every branch, many of them one at a time
 
 The operation tests exercise stacks of 1, 3 and 10 branches. On the largest,
