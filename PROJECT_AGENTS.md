@@ -258,7 +258,8 @@ On top of `AGENTS.md`'s rules:
   resolving a path doesn't fix its case.
 - Name a branch to git as `refs/heads/<name>` (or `refs/remotes/<remote>/<name>`),
   never by its bare name, which git takes for a tag of the same name first. Only
-  `git switch` takes a bare name, through `git.SWITCH`.
+  `git switch` takes a bare name, through `GitClient.switch` (which turns off git's
+  ambiguity warning, as a branch can't be meant by a tag's name).
   `tests/test_branch_names.py` runs commands with a tag named like every branch
   and fails on git's "ambiguous" warning; add a case there for a new command.
 - Run git through `GitClient`.
