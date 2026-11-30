@@ -4,6 +4,13 @@ What's left to build in git-stack. Only what's still to do lives here: when some
 is done, remove it in the same change. What's wrong with what's built is in
 [issues.md](issues.md).
 
+## Run every command as a py-git-client Plan
+
+Each command collects its git operations into a `git_client.plan.Plan` and runs them with `execute()`,
+in as few git processes as git's batch forms allow, and a dry run prints the plan instead of running
+it. `sync` first, then `restack`, `push` and the rest; see [plan-port.md](plan-port.md) for how, the
+order, and the questions that decide it.
+
 ## Choose which path of a tree-shaped stack is its GitHub stack
 
 A stack on GitHub is a chain, so `prs` links a stack that branches out only
