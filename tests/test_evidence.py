@@ -1,0 +1,141 @@
+"""git_stack.evidence: the reads of many checks, answered together by one Plan."""
+
+import functools
+from collections.abc import Callable
+
+import pytest
+from git_client import Revisions
+from git_client.plan import RevCount
+
+from git_stack.adapters.git import GitAdapter
+from git_stack.adapters.merge_state import MergeState
+from git_stack.evidence import Evidence, NeedsEvidence, ask
+from git_stack.stack import StackClient
+from tests.git_support import GitCall
+from tests.helpers import Repo
+
+
+def merge_states(client: StackClient, pairs: list[tuple[str, str]], batched: bool) -> dict[tuple[str, str], object]:
+    adapter = GitAdapter(client)
+    checks: dict[tuple[str, str], Callable[[], MergeState]] = {
+        pair: functools.partial(adapter.merge_state, *pair) for pair in pairs
+    }
+    # As a command runs them: within a snapshot, which a merge's commits are resolved in.
+    with client.git.snapshot():
+        if not batched:
+            return {pair: check() for pair, check in checks.items()}
+        evidence = Evidence(client.git.plan)
+        client.git.evidence = evidence
+        try:
+            return dict(ask(evidence, checks))
+        finally:
+            client.git.evidence = None
+
+
+def landed_stack(repo: Repo) -> list[tuple[str, str]]:
+    """main <- pr1 <- pr2 <- pr3, with pr1 squash-merged into main, and the local main brought up to it."""
+    repo.make_stack()
+    repo.client.push()
+    repo.squash_merge_on_forge("pr1")
+    repo.git("fetch", "--quiet")
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--ff-only", "origin/main")
+    return [("pr1", "main"), ("pr2", "pr1"), ("pr3", "pr2")]
+
+
+def test_a_batch_of_checks_decides_what_each_decides_alone(repo: Repo, client: StackClient) -> None:
+    pairs = landed_stack(repo)
+
+    assert merge_states(client, pairs, batched=True) == merge_states(client, pairs, batched=False)
+
+
+def test_a_batch_starts_fewer_git_processes_than_one_check_at_a_time(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """Six branches, each squash-merged into main on its own: each one's check reads the patches of
+    what landed, which takes a process a branch one at a time, and a few together."""
+    names = [f"s{n}" for n in range(6)]
+    for name in names:
+        client.branch(name, from_branch="main")
+        repo.write(f"file-{name}", f"{name}\n")
+        repo.git("add", f"file-{name}")
+        repo.git("commit", "--quiet", "-m", f"{name} c1")
+        client.push([name])
+    for name in names:
+        repo.squash_merge_on_forge(name)
+    repo.git("fetch", "--quiet")
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--ff-only", "origin/main")
+    pairs = [(name, "main") for name in names]
+    git_calls.clear()
+
+    alone = merge_states(client, pairs, batched=False)
+    alone_processes = len(git_calls)
+    # The answers are remembered between runs, which would leave nothing to ask.
+    for name in names:
+        for key in ("stackLandedCheck2", "stackRevertedCheck"):
+            client.checks.set(name, key, "", set(names))
+    client.git.forget_snapshot()
+    git_calls.clear()
+
+    together = merge_states(client, pairs, batched=True)
+
+    assert together == alone
+    assert len(git_calls) < alone_processes
+
+
+def test_a_check_that_fails_has_no_answer_for_its_caller_to_ask_again(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+
+    def fails() -> str:
+        raise RuntimeError("boom")
+
+    assert ask(evidence, {"fails": fails, "works": lambda: "yes"}) == {"works": "yes"}
+
+
+def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/nonexistent")
+    asked: list[str] = []
+
+    def check() -> str:
+        if not evidence.disabled:
+            evidence.read(("count", walk), lambda: RevCount(walk), int)
+        asked.append("asked")
+        return "answered"
+
+    assert ask(evidence, {"check": check}) == {"check": "answered"}
+    assert evidence.disabled
+    assert asked == ["asked"]
+
+
+def test_reads_wanted_together_are_asked_in_one_round(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    walks = [Revisions("refs/heads/main"), Revisions("HEAD")]
+    rounds: list[int] = []
+    settle = evidence.settle
+
+    def counting() -> bool:
+        rounds.append(len(evidence._wanted))  # pyright: ignore[reportPrivateUsage]
+        return settle()
+
+    evidence.settle = counting  # type: ignore[method-assign]
+
+    def check(walk: Revisions) -> Callable[[], int]:
+        return lambda: evidence.read(("count", walk), lambda: RevCount(walk), int)
+
+    results = ask(evidence, {i: check(walk) for i, walk in enumerate(walks)})
+
+    assert results == {0: int(repo.git("rev-list", "--count", "main")), 1: int(repo.git("rev-list", "--count", "HEAD"))}
+    assert rounds == [2]
+
+
+def test_a_read_that_isnt_answered_stops_its_check(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/main")
+
+    with pytest.raises(NeedsEvidence):
+        evidence.read(("count", walk), lambda: RevCount(walk), int)
+
+    assert evidence.settle()
+    assert evidence.read(("count", walk), lambda: RevCount(walk), int) > 0

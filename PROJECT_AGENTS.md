@@ -131,6 +131,16 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
   its commit IDs describe an unmodified history graph.
+- `git_stack/evidence.py` answers the reads many checks need together with one `GitClient.plan()`
+  (a py-git-client `Plan`). `sync` (`StackClient.classify`) asks the adapter whether every branch has
+  landed in its parent before the first is synced: while `GitClient.evidence` is set, a read that
+  takes a git process (a merge tree, patch ids, the files changed, a walk) looks for its answer there,
+  and if it isn't, notes the read and raises `NeedsEvidence`, which ends that one check; `ask` runs the
+  checks that stopped again once a Plan has answered what they all wanted (a round's reads of one kind
+  are one process). A check is the same function of the same reads, so what it decides doesn't change,
+  only the processes it starts. A branch is judged against the commits it has when `sync` starts: one
+  whose parent took commits from its upstream (`SyncState.changed`) or was untracked is asked again
+  when its turn comes. A read added to `GitClient` that starts a process asks `self.evidence` first.
 - Progress and warnings are events (`git_stack/events.py`), passed to the
   client's `on_event`. `git_stack/output.py` turns them into text, or into JSON
   lines.

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("separate_processes")
 # of where each was (a write before and one after, and the config read again after the first, which
 # the refs read after the rebase need), and the checks and reads of any restack (20 + the branches
 # above the one that changed). A stack of one only checks its base.
-RESTACK_BEHIND = {1: 3, 3: 22, 10: 29}
+RESTACK_BEHIND = {1: 2, 3: 20, 10: 27}
 # The ancestry of an up-to-date stack is checked in process.
 RESTACK_UP_TO_DATE = {1: 3, 3: 3, 10: 3}
 # Pull and clean end by printing the stack, asking `git config --get-colorbool` whether to color it.
@@ -33,7 +33,7 @@ RENAME_BOTTOM = {1: 7, 3: 8, 10: 8}
 RENAME_TOP = {1: 7, 3: 7, 10: 7}
 UNTRACK_TOP = {1: 4, 3: 4, 10: 4}
 # Untracking every branch: 1 + 3 * branches.
-UNTRACK_ALL = {1: 4, 3: 10, 10: 31}
+UNTRACK_ALL = {1: 3, 3: 7, 10: 21}
 
 
 def commit_to_bottom(repo: Repo) -> None:

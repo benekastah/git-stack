@@ -4,7 +4,7 @@ import sys
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from typing import Literal, NamedTuple, TextIO
@@ -45,6 +45,7 @@ from git_client import (
     Revisions,
     SetUpstream,
     TemporaryIndex,
+    TreeChange,
     TreePath,
     Unmerged,
     Upstream,
@@ -84,9 +85,14 @@ from git_client import (
 from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
+from git_client.plan import DiffTree as DiffTreeNode
+from git_client.plan import MergeTree as MergeTreeNode
+from git_client.plan import PatchId as PatchIdNode
+from git_client.plan import Plan, RevCount, RevList
 
 from git_stack import git_read
 from git_stack.errors import StackError
+from git_stack.evidence import Evidence
 from git_stack.git_command import ProcessEnv, find_git
 from git_stack.git_read import config_key
 from git_stack.performance import active_timeline, measure_native
@@ -287,6 +293,12 @@ class GitClient:
         # Where passthrough sends git's stdout (default: ours), e.g. stderr when
         # our stdout is for --json output.
         self.passthrough_stdout: TextIO | None = None
+        # While checks are asked together (see git_stack.evidence), the batch their reads are made in.
+        self.evidence: Evidence | None = None
+
+    def plan(self) -> Plan:
+        """A Plan that runs git as this client does."""
+        return Plan(self._git)
 
     @contextmanager
     def record_performance(self, recorder: PerformanceRecorder) -> Generator[None]:
@@ -1334,6 +1346,12 @@ class GitClient:
         return self._merged_trees[a, b]
 
     def _merge_tree(self, ours: str, theirs: str) -> str | None:
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            return evidence.read(
+                ("merge-tree", ours, theirs),
+                lambda: MergeTreeNode((ours, theirs)),
+                lambda result: result.tree if result.clean else None,
+            )
         [result] = merge_tree(self._git, [(ours, theirs)])
         return result.tree if result.clean else None
 
@@ -1578,17 +1596,23 @@ class GitClient:
         finally:
             self._ran(("push",))
 
-    def differs(self, a: str, b: str) -> bool:
-        """Whether the trees of a and b differ, every file counting, even with diff.relative set."""
+    def _changes(self, a: str, b: str) -> list[TreeChange]:
+        """What differs between the trees of a and b, as git's raw diff lists it."""
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            return evidence.read(
+                ("diff-tree", a, b), lambda: DiffTreeNode((parse_revision(a), parse_revision(b))), list
+            )
         with git_errors():
             [changes] = diff_tree(self._git, [(parse_revision(a), parse_revision(b))])
-        return bool(changes)
+        return changes
+
+    def differs(self, a: str, b: str) -> bool:
+        """Whether the trees of a and b differ, every file counting, even with diff.relative set."""
+        return bool(self._changes(a, b))
 
     def changed_paths(self, a: str, b: str) -> list[str]:
         """The files b changes since a, from the top of the worktree, as git lists them (a renamed one by its new path)."""
-        with git_errors():
-            [changes] = diff_tree(self._git, [(parse_revision(a), parse_revision(b))])
-        return [change.path for change in changes]
+        return [change.path for change in self._changes(a, b)]
 
     def head(self) -> str:
         """The commit HEAD names."""
@@ -1605,16 +1629,12 @@ class GitClient:
 
     def has_merges(self, tip: str, exclude: str, *, literal_history: bool = False) -> bool:
         """Whether a merge commit is reachable from tip but not from exclude."""
+        walk = Revisions(parse_revision(tip), exclude=parse_revision(exclude), merges=True)
+        if not literal_history and (evidence := self.evidence) is not None and not evidence.disabled:
+            return evidence.read(("has-merges", walk), lambda: RevCount(walk, max_count=1), bool)
         git = self._git_with(literal_history=True) if literal_history else self._git
         with git_errors():
-            return bool(
-                rev_list(
-                    git,
-                    Revisions(parse_revision(tip), exclude=parse_revision(exclude), merges=True),
-                    count=True,
-                    max_count=1,
-                )
-            )
+            return bool(rev_list(git, walk, count=True, max_count=1))
 
     def merge_bases(self, a: str, b: str, *, literal_history: bool = False) -> list[str]:
         """Every best common ancestor of a and b."""
@@ -1641,13 +1661,15 @@ class GitClient:
         short_ids: bool = False,
     ) -> list[Commit]:
         """The commits reachable from tip but not from any of exclude, newest first."""
-        with git_errors():
-            return rev_list(
-                self._git,
-                Revisions(parse_revision(tip), exclude=[parse_revision(x) for x in exclude], merges=merges),
-                reverse=reverse,
-                short_ids=short_ids,
+        walk = Revisions(parse_revision(tip), exclude=[parse_revision(x) for x in exclude], merges=merges)
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            return evidence.read(
+                ("rev-list", walk, reverse, short_ids),
+                lambda: RevList(walk, reverse=reverse, short_ids=short_ids),
+                list,
             )
+        with git_errors():
+            return rev_list(self._git, walk, reverse=reverse, short_ids=short_ids)
 
     def commit_authors(self, tip: str, exclude: str) -> set[str]:
         """The email addresses, in lower case, of the authors of the commits reachable from tip but not from exclude."""
@@ -1741,16 +1763,15 @@ class GitClient:
 
     def new_patches(self, tip: str, upstream: str) -> list[str]:
         """The commits upstream has, oldest first, with no patch-equivalent commit in tip's history."""
+        walk = Revisions(parse_revision(upstream), exclude=parse_revision(tip), cherry_pick=True, merges=False)
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            return evidence.read(
+                ("new-patches", walk),
+                lambda: RevList(walk, reverse=True, topo_order=True),
+                lambda commits: [commit.id for commit in commits],
+            )
         with git_errors():
-            return [
-                commit.id
-                for commit in rev_list(
-                    self._git,
-                    Revisions(parse_revision(upstream), exclude=parse_revision(tip), cherry_pick=True, merges=False),
-                    reverse=True,
-                    topo_order=True,
-                )
-            ]
+            return [commit.id for commit in rev_list(self._git, walk, reverse=True, topo_order=True)]
 
     def refs_containing(self, commit: str, *, merged: str, pattern: str) -> dict[str, str]:
         """{ref: its commit} for each ref under pattern that has commit in its history and is merged into merged."""
@@ -1881,11 +1902,12 @@ class GitClient:
         Their own changes are in neither parent, so commits alone don't
         account for them.
         """
-        with git_errors():
-            merges = rev_list(
-                self._git,
-                Revisions(parse_revision(tip), exclude=[parse_revision(name) for name in not_in], merges=True),
-            )
+        walk = Revisions(parse_revision(tip), exclude=[parse_revision(name) for name in not_in], merges=True)
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            merges = evidence.read(("merges", walk), lambda: RevList(walk), list)
+        else:
+            with git_errors():
+                merges = rev_list(self._git, walk)
         return [
             commit.id
             for commit in merges
@@ -1899,8 +1921,15 @@ class GitClient:
         --name-only`): from the top of the worktree, and taken literally."""
         if not specs:
             return []
+        if (evidence := self.evidence) is not None and not evidence.disabled:
+            # Each spec is one read, so a spec several branches share is asked once.
+            return evidence.read_all([(("patch-id", spec), self._patch_id_node(spec), list) for spec in specs])
         with git_errors():
             return patch_id(self._git, list(specs))
+
+    @staticmethod
+    def _patch_id_node(spec: CommitPatches | DiffPatch) -> Callable[[], PatchIdNode]:
+        return lambda: PatchIdNode(spec)
 
     def identity_counts(self, revisions: Revisions) -> Counter[str]:
         """Count commit identities, including repeated author, date and subject."""

@@ -19,9 +19,9 @@ pytestmark = [pytest.mark.usefixtures("separate_processes", "gh")]
 # Each is (git processes, gh commands) at 1, 3 and 10 branches. A command that ends by printing
 # the stack runs one `git config --get-colorbool` to decide whether to color it.
 # Publishing records two config keys for each new branch.
-PUSH = {1: (9, 0), 3: (13, 0), 10: (27, 0)}
+PUSH = {1: (6, 0), 3: (10, 0), 10: (24, 0)}
 # ...and opening a pull request for each costs more of both.
-PUSH_OPENING_PRS = {1: (9, 3), 3: (13, 7), 10: (27, 7)}
+PUSH_OPENING_PRS = {1: (6, 3), 3: (10, 7), 10: (24, 7)}
 # With every pull request open, git and gh no longer grow with the stack, and gh stays at 4
 # (2 for a stack of 1).
 PUSH_WITH_PRS_OPEN = {1: (7, 3), 3: (7, 5), 10: (7, 5)}
@@ -31,9 +31,9 @@ SYNC_NOTHING = {1: (7, 1), 3: (7, 1), 10: (7, 1)}
 # The bottom merged, as GitHub reports it (the merge commit and the head it had): the rest are
 # restacked onto main and pushed again. The fake supplies the GitHub merge evidence.
 # With --prs, sync also updates descriptions and links the surviving PRs.
-SYNC_BOTTOM_MERGED = {1: (30, 1), 3: (62, 13), 10: (174, 13)}
+SYNC_BOTTOM_MERGED = {1: (28, 1), 3: (52, 13), 10: (108, 13)}
 # gh is asked twice, however many pull requests there are.
-IMPORT = {1: (14, 2), 3: (28, 2), 10: (77, 2)}
+IMPORT = {1: (12, 2), 3: (24, 2), 10: (66, 2)}
 # info asks GitHub about all the branches in one request.
 INFO = {1: (3, 1), 3: (3, 1), 10: (3, 1)}
 
