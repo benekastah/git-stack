@@ -1328,3 +1328,57 @@ def test_sync_keeps_tracking_a_merged_branch_it_failed_to_delete(
     # So the next sync finds it merged, and deletes it, again.
     assert repo.config("pr1", "stackParent") == "main"
     assert repo.config("pr2", "stackParent") == "pr1"
+
+
+def rebases(git_calls: list[GitCall]) -> list[GitCall]:
+    return [call for call in git_calls if call[:1] == ["rebase"]]
+
+
+def test_sync_restacks_branches_that_follow_one_another_with_one_rebase(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    git_calls.clear()
+
+    client.sync(latest=True)
+
+    assert len(rebases(git_calls)) == 1
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    repo.assert_stacked("pr2", "pr1", ["pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
+
+
+def test_sync_restacks_one_at_a_time_around_a_branch_with_commits_to_pull(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """pr2's upstream has a commit of someone else's, which is pulled into pr2 before pr3, which is
+    stacked on it, is restacked: so the chain is split where the pull is."""
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    repo.commit_on_forge("pr2", "e", "collab\n", "collab")
+    git_calls.clear()
+
+    client.sync(latest=True)
+
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    repo.assert_stacked("pr2", "pr1", ["collab", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert len(rebases(git_calls)) >= 2
+
+
+def test_sync_leaves_a_branch_blocked_by_another_worktree_and_what_is_on_it(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    repo.git("worktree", "add", "--quiet", str(repo.tmp / "elsewhere"), "pr2")
+
+    with pytest.raises(StackError, match="didn't push pr2, pr3"):
+        client.sync(latest=True)
+
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    assert repo.config("pr2", "stackParent") == "pr1"
+    assert repo.config("pr2", "stackBase") != repo.git("rev-parse", "pr1")

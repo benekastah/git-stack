@@ -141,6 +141,10 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   only the processes it starts. A branch is judged against the commits it has when `sync` starts: one
   whose parent took commits from its upstream (`SyncState.changed`) or was untracked is asked again
   when its turn comes. A read added to `GitClient` that starts a process asks `self.evidence` first.
+  `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
+  (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
+  (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't
+  unmerged, flushes the ones before it, so each such branch still sees its parent restacked.
 - Progress and warnings are events (`git_stack/events.py`), passed to the
   client's `on_event`. `git_stack/output.py` turns them into text, or into JSON
   lines.
