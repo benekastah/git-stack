@@ -961,7 +961,7 @@ class Integrations:
                 and worktree.rev("HEAD") == build["head"]
                 and worktree.current_branch() is None
                 and not worktree.operation_in_progress()
-                and not worktree.has_changes(untracked="all", ignore_submodules=True)
+                and not worktree.has_changes(untracked="all", all_submodules=True)
             )
         except StackError:
             return False

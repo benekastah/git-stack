@@ -1270,3 +1270,28 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
     assert len(checks) == 1
     assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
+
+
+def hook_pushing(repo: Repo, stdout: str, stderr: str, status: int = 0) -> None:
+    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\necho {stdout}\necho {stderr} >&2\nexit {status}\n")
+
+
+def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    hook_pushing(repo, "HOOK-STDOUT", "HOOK-STDERR")
+
+    result = repo.stack("push")
+
+    assert "HOOK-STDOUT" in result.stdout
+    assert "HOOK-STDERR" in result.stderr
+    assert "\t" not in result.stdout
+    assert "Done" not in result.stdout.splitlines()
+
+
+def test_push_shows_a_failing_hooks_output_in_json_mode(repo: Repo) -> None:
+    repo.make_stack()
+    hook_pushing(repo, "HOOK-STDOUT", "REFUSED-BY-HOOK", status=1)
+
+    result = repo.stack("push", "--json", expect_success=False)
+
+    assert "REFUSED-BY-HOOK" in result.stderr

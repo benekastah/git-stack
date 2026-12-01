@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import sys
 import threading
 import uuid
@@ -237,9 +238,9 @@ class GitClient:
 
     def __init__(self, directory: str | os.PathLike[str] = ".", *, process_env: ProcessEnv) -> None:
         self.directory = pathlib.Path(directory)
-        # What the processes this client starts get on top of os.environ:
-        # a new one for a new command, and the command's own for a client it
-        # makes (see at), so a hook its git runs is told the lock is held.
+        # What the processes this client starts besides git get on top of os.environ
+        # (see ProcessEnv): a new one for a new command, and the command's own for a
+        # client it makes (see at).
         self.process_env = process_env
         try:
             timeline = active_timeline.get()
@@ -284,8 +285,8 @@ class GitClient:
         self._remote_defaults: dict[str, str | None] = {}
         self._push_defaults: dict[str, frozenset[str] | None] = {}
         self._refs_lock = threading.Lock()
-        # Where passthrough sends git's stdout (default: ours), e.g. stderr when
-        # our stdout is for --json output.
+        # Where the stdout of git commands that print to the terminal goes (default:
+        # ours), e.g. stderr when our stdout is for --json output.
         self.passthrough_stdout: TextIO | None = None
 
     @contextmanager
@@ -299,8 +300,8 @@ class GitClient:
             self._git.performance = original
 
     def at(self, directory: str | os.PathLike[str]) -> GitClient:
-        """A client for directory (e.g. another worktree) for the same command: its processes
-        get this one's process_env."""
+        """A client for directory (e.g. another worktree) for the same command: it shares this
+        one's process_env."""
         return GitClient(directory, process_env=self.process_env)
 
     def _git_with(
@@ -1245,7 +1246,11 @@ class GitClient:
         """Delete ref on remote, failing if it no longer points at tip."""
         try:
             with git_errors():
-                self._print(push(self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify))
+                self._print_hook_output(
+                    push(
+                        self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify, inherit_output=True
+                    )
+                )
         except StackError:
             return False
         finally:
@@ -1474,7 +1479,7 @@ class GitClient:
     def valid_branch_name(self, name: str) -> bool:
         """Whether name can name a branch."""
         with git_errors():
-            return not name.startswith("-") and check_ref_format(self._git, f"refs/heads/{name}")
+            return check_ref_format(self._git, name)
 
     def remote_heads(self, remote: str, refs: Iterable[str]) -> set[str]:
         """Which of refs (full names of branches) remote has."""
@@ -1524,7 +1529,6 @@ class GitClient:
     ) -> bool:
         """Push refspecs atomically, each leased as leases say, with git's output going to the terminal.
         Whether it did."""
-        inherit = self.passthrough_stdout is None
         try:
             with git_errors():
                 try:
@@ -1535,13 +1539,13 @@ class GitClient:
                         atomic=True,
                         no_verify=no_verify,
                         set_upstream=set_upstream,
-                        inherit_output=inherit,
+                        inherit_output=True,
                     )
                 except PushRejectedError as rejected:
+                    self._print_hook_output(rejected.result)
                     self._show_refs(rejected.result)
                     return False
-            if not inherit:
-                print(result.stderr or "", end="", file=sys.stderr)
+            self._print_hook_output(result)
         except StackError:
             return False
         finally:
@@ -1678,11 +1682,11 @@ class GitClient:
             )
         return [change.path for found in changes.values() for change in found]
 
-    def has_changes(self, *, untracked: Literal["normal", "all"] = "normal", ignore_submodules: bool = False) -> bool:
+    def has_changes(self, *, untracked: Literal["normal", "all"] = "normal", all_submodules: bool = False) -> bool:
         """Whether the worktree or index differs from HEAD, or has untracked files."""
         with git_errors():
             return bool(
-                status(self._git, untracked=untracked, ignore_submodules="none" if ignore_submodules else None).entries
+                status(self._git, untracked=untracked, ignore_submodules="none" if all_submodules else None).entries
             )
 
     def has_staged_changes(self) -> bool:
@@ -1955,6 +1959,17 @@ class GitClient:
                     file=sys.stderr,
                 )
         print(result.stderr or "", end="", file=sys.stderr)
+
+    def _print_hook_output(self, result: PushResult) -> None:
+        """Show what the pre-push hook printed to stdout, which git's own report (--porcelain, which the
+        library parses) is mixed into: the report isn't shown, only the refs a rejection names are."""
+        report = re.compile(r"[ +\-*=!]\t|Done$")
+        lines = (result.stdout or "").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            text = line.rstrip("\n")
+            is_destination = text.startswith("To ") and i + 1 < len(lines) and report.match(lines[i + 1].rstrip("\n"))
+            if not (report.match(text) or is_destination):
+                print(line, end="", file=self.passthrough_stdout or sys.stdout)
 
     def _print(self, result: PushResult) -> None:
         """Show what a push printed, as it would have if it went to the terminal."""

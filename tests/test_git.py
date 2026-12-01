@@ -1122,3 +1122,11 @@ def test_toplevel_respects_a_linked_worktree_config(repo: Repo) -> None:
 def test_toplevel_requires_a_working_tree(repo: Repo) -> None:
     with pytest.raises(StackError, match="must be run in a work tree"):
         GitClient(repo.path / ".git", process_env=ProcessEnv()).toplevel()
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [("feature/a", True), ("HEAD", False), ("-x", False), ("@{-1}", False), ("a b", False), ("a..b", False)],
+)
+def test_valid_branch_name_is_gits_check_of_a_branchs_name(repo: Repo, name: str, valid: bool) -> None:
+    assert GitClient(repo.path, process_env=ProcessEnv()).valid_branch_name(name) is valid

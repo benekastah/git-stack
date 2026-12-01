@@ -149,7 +149,7 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   the code compares members rather than strings, and adding a value happens in
   one place. Give it the values the outside world uses, so JSON output, which
   prints an enum as its value, doesn't change.
-- The runtime dependency on py-git-client enables its pygit2 extra. Integration
+- py-git-client is pinned in `pyproject.toml` and brings pygit2 itself, with no extra. Integration
   fixtures use the installed Git.
 
 - `git_stack/skills/<name>/SKILL.md` are agent skills for people's agents, kept short and pointing at
