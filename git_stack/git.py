@@ -86,7 +86,7 @@ from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import DiffTree as DiffTreeNode
-from git_client.plan import ExecutionException, Fetch, Plan, Push, RevCount, RevList
+from git_client.plan import ExecutionException, Fetch, Merge, OperationStopped, Plan, Push, RevCount, RevList, UpdateRef
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 
@@ -334,6 +334,22 @@ class GitClient:
             if worktrees:
                 self._git.forget()
             self._forget_refs(worktrees=worktrees)
+
+    def execute_write_plan(self, plan: Plan, *commands: tuple[str, ...]) -> None:
+        """Execute a write plan, translating Git failures and invalidating the snapshots its commands affect."""
+        try:
+            plan.execute()
+        except ExecutionException as failed:
+            cause = failed.__cause__
+            if isinstance(cause, OperationStopped):
+                cause = cause.error
+            if isinstance(cause, Exception):
+                with git_errors():
+                    raise cause from None
+            raise
+        finally:
+            for args in commands:
+                self._ran(args)
 
     def _forget_refs(self, worktrees: bool = True) -> None:
         """Forget the ref snapshot and the reflogs, and unless worktrees is
@@ -1703,11 +1719,16 @@ class GitClient:
                 [RefUpdate(f"refs/heads/{branch}", parse_revision(new), parse_revision(old) if old else None)],
             )
 
-    def merge_ff_only(self, commit: str) -> None:
-        """Fast-forward the current branch to commit."""
-        self._ran(("merge",))
-        with git_errors():
-            merge(self._git, parse_revision(commit), ff="only", quiet=True)
+    def fast_forward_trunk(self, branch: str, old: str, new: str, *, checked_out: bool) -> None:
+        """Fast-forward a local trunk, updating its worktree when checked out here."""
+        plan = self.plan()
+        target = parse_revision(new)
+        if checked_out:
+            plan.add(Merge(target, ff="only"))
+            self.execute_write_plan(plan, ("merge",))
+        else:
+            plan.add(UpdateRef(RefUpdate(f"refs/heads/{branch}", target, parse_revision(old))))
+            self.execute_write_plan(plan, ("update-ref",))
 
     def detach(self, rev: str) -> None:
         """Detach HEAD at rev."""

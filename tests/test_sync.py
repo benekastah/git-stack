@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from git_client.plan import Merge, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -99,6 +100,51 @@ def test_sync_latest_preserves_remote_changes_and_updates_root(repo: Repo, clien
     assert repo.git("show", "pr1:c", cwd=repo.origin) == "remote"
     assert repo.git("show", "pr1:d", cwd=repo.origin) == "root"
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
+
+
+@pytest.mark.parametrize("checked_out", [True, False])
+def test_fast_forward_trunk_runs_the_write_in_a_plan(
+    repo: Repo, client: StackClient, emitted: list[events.Event], monkeypatch: pytest.MonkeyPatch, checked_out: bool
+) -> None:
+    if not checked_out:
+        client.branch("topic")
+    repo.commit_on_forge("main", "a", "upstream\n", "main moved")
+    repo.git("fetch", "--quiet", "origin")
+    upstream = repo.git("rev-parse", "refs/remotes/origin/main")
+    before = (repo.path / "a").read_text(encoding="utf-8")
+    git = client.git
+    plan = git.plan()
+    monkeypatch.setattr(git, "plan", lambda: plan)
+
+    with git.snapshot():
+        assert git.tip("main") != upstream
+        client.fast_forward_trunks(["main"])
+        assert git.tip("main") == upstream
+
+    [write] = plan.state().ran
+    assert isinstance(write, Merge if checked_out else UpdateRef)
+    assert (repo.path / "a").read_text(encoding="utf-8") == ("upstream\n" if checked_out else before)
+    assert emitted[-1] == events.FastForwarded("main", "origin/main")
+
+
+def test_failed_trunk_fast_forward_preserves_the_earlier_update(
+    repo: Repo, client: StackClient, emitted: list[events.Event]
+) -> None:
+    repo.git("branch", "--track", "first", "origin/main")
+    repo.commit_on_forge("main", "added", "upstream\n", "main moved")
+    repo.git("fetch", "--quiet", "origin")
+    repo.write("added", "untracked\n")
+    local = repo.git("rev-parse", "main")
+    upstream = repo.git("rev-parse", "refs/remotes/origin/main")
+
+    with client.git.snapshot():
+        with pytest.raises(StackError, match="would be overwritten by merge"):
+            client.fast_forward_trunks(["first", "main"])
+        assert client.git.tip("first") == upstream
+        assert client.git.tip("main") == local
+
+    assert (repo.path / "added").read_text(encoding="utf-8") == "untracked\n"
+    assert emitted == [events.FastForwarded("first", "origin/main")]
 
 
 def test_pull_accepts_a_fast_forward_without_a_recorded_upstream_tip(repo: Repo, client: StackClient) -> None:

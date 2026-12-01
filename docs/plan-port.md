@@ -148,6 +148,10 @@ The Plan batches a *round of reads*, so the loop has to be split:
    (`CherryPick`, `UpdateRef`), `WriteConfig`s ordered after the writes they follow, and the `Push`
    (one atomic push, with its leases from the read plans).
 
+After fetching, trunk fast-forwards use `Merge(ff="only")` for the current checkout and `UpdateRef`
+with the old tip for a trunk with no checkout. Each trunk's write plan runs before checking the next
+trunk, so a failure stops there and earlier successes have already been reported.
+
 Expected: the read rounds replace ~60 processes with ~5; the single chain `Rebase` replaces 9; the 43
 `config` writes **stay 43** (the Plan can't merge config writes), which is the floor until git-stack
 writes branch config another way (a separate follow-up, see "Consider storing stack state in refs" in `roadmap.md`, not part of this port).
