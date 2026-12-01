@@ -1122,9 +1122,17 @@ class GitClient:
         self._print(result)
         return result.returncode == 0
 
-    def fetch(self, remote: str) -> None:
-        plan = self.plan()
-        plan.add(Fetch(remote, prune=True, write_fetch_head=True, inherit_output=True, stdout=self.passthrough_stdout))
+    def fetch_plan(self, remotes: Iterable[str], *, plan: Plan | None = None) -> Plan:
+        if plan is None:
+            plan = self.plan()
+        for remote in remotes:
+            plan.add(
+                Fetch(remote, prune=True, write_fetch_head=True, inherit_output=True, stdout=self.passthrough_stdout)
+            )
+        return plan
+
+    def fetch(self, remote: str, *, plan: Plan | None = None) -> None:
+        plan = self.fetch_plan([remote], plan=plan)
         try:
             self.execute_plan(plan, ("fetch",))
         except StackError as e:

@@ -11,7 +11,7 @@ from git_stack.commands import (
 from git_stack.commands.info import print_tree
 from git_stack.core import Delete
 from git_stack.git import DEFAULT_REMOTE
-from git_stack.stack import StackClient, SyncResult
+from git_stack.stack import StackClient, SyncPreview, SyncResult
 
 
 class Args(PRProtectionArgs):
@@ -28,6 +28,7 @@ class Args(PRProtectionArgs):
     rewritten_upstream: bool
     prs: bool
     no_verify: bool
+    dry_run: bool
 
 
 def register(subparsers: Subparsers) -> None:
@@ -37,6 +38,7 @@ def register(subparsers: Subparsers) -> None:
         "it, pull in commits others pushed, and push the branches that already have a remote branch",
     )
     add_stack_arguments(p, "sync", optional_group=True)
+    p.add_argument("-n", "--dry-run", action="store_true", help="show the initial fetch plan without running it")
     p.add_argument("--remote", help="only sync branches tracking this remote")
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
     p.add_argument(
@@ -60,7 +62,15 @@ def register(subparsers: Subparsers) -> None:
     p.set_defaults(run=run, show=show)
 
 
-def run(stack: StackClient, args: Args) -> SyncResult:
+def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
+    if args.dry_run:
+        return stack.preview_sync(
+            args.branches,
+            args.groups,
+            remote=args.remote or DEFAULT_REMOTE,
+            only_remote=args.remote is not None,
+            allow_shared=args.allow_shared,
+        )
     return stack.sync(
         args.branches,
         args.groups,
@@ -81,7 +91,11 @@ def run(stack: StackClient, args: Args) -> SyncResult:
     )
 
 
-def show(stack: StackClient, args: Args, result: SyncResult) -> None:
+def show(stack: StackClient, args: Args, result: SyncResult | SyncPreview) -> None:
+    if isinstance(result, SyncPreview):
+        print(result.plan)
+        print(result.stop_reason)
+        return
     if result.branches:
         print_tree(stack, result.branches)
     if result.unpushed:

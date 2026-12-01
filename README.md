@@ -716,7 +716,7 @@ git stack restack --latest              # also move the stack onto main's latest
 - A branch checked out in another worktree is skipped, with a warning; see
   [Branches checked out in other worktrees](#branches-checked-out-in-other-worktrees).
 
-### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs]`
+### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [-n]`
 
 Bring the current stack (or the ones named, see [Groups](#groups)) up to date
 with the remote:
@@ -731,6 +731,10 @@ with the remote:
      [Pulling commits others pushed](#pulling-commits-others-pushed)).
 4. Push the branches that differ from the remote branch they already have,
    like `push` does.
+
+Use `git stack sync -n` (or `--dry-run`) to print the initial fetch plan. The preview uses
+local stack metadata and stops before fetching, since the remaining steps depend on the
+fetched refs. It makes no repository changes or GitHub requests.
 
 Pass `--no-verify` to skip the local pre-push hook.
 
@@ -1313,6 +1317,7 @@ What each command's result has, besides `type` and `events`:
 | `next`, `prev` | the `branch` it switched to |
 | `integrate` | `name` and `tip` (null after abort) |
 | `restack` | nothing; what it did is in its events |
+| `sync --dry-run` | `plan` and `stop_reason` |
 | `sync`, `pull` | `stacks`, and `unpushed`, the branches whose remote branch is out of date because they weren't pushed |
 | `clean` | `stacks`: every stack |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |

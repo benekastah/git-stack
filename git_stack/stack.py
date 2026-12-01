@@ -342,6 +342,14 @@ class SyncResult:
 
 
 @dataclass(frozen=True)
+class SyncPreview:
+    """The initial Git plan and the decision that needs a real fetch."""
+
+    plan: str
+    stop_reason: str
+
+
+@dataclass(frozen=True)
 class PushResult:
     """What push did: the branches it pushed, and the stacks it pushed, as
     info() lists them. With prs, steps is what opening pull requests did, as
@@ -2071,6 +2079,39 @@ class StackClient(StackCore):
                 f"rerun `git stack {command} --force` to allow pushing to it"
             )
 
+    def sync_roots_to_update(
+        self, selection: RefreshSelection, roots: set[str], remote: str, only_remote: bool
+    ) -> set[str]:
+        return {config["root"] for config in selection.integrations.values()} | {
+            root
+            for root in roots - selection.integrations.keys()
+            if not only_remote or self.git.config_get(root, "remote") == remote
+        }
+
+    @snapshot
+    def preview_sync(
+        self,
+        branches: Sequence[str] = (),
+        groups: Sequence[str] = (),
+        *,
+        remote: str = DEFAULT_REMOTE,
+        only_remote: bool = False,
+        allow_shared: bool = False,
+    ) -> SyncPreview:
+        """Show the initial fetches using local stack metadata."""
+        stacks = self.stacks()
+        selection = self.refresh_selection(branches, groups, stacks, "sync")
+        self.ensure_owned(selection.branches, stacks, allow_shared, "sync")
+        selection, upstream_remotes = self.sync_selection(selection, stacks, remote, only_remote, SyncCommand.SYNC)
+        roots = {stacks.root(branch) for branch in selection.branches} | selection.integrations.keys()
+        root_remotes = self.upstream_remotes(self.sync_roots_to_update(selection, roots, remote, only_remote))
+        push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
+        remotes = sorted({push_remote} | upstream_remotes | root_remotes, key=lambda name: (name != remote, name))
+        return SyncPreview(
+            str(self.git.fetch_plan(remotes)),
+            "The rest of sync depends on the fetch results. No fetch was run.",
+        )
+
     @exclusive
     def sync(
         self,
@@ -2138,11 +2179,7 @@ class StackClient(StackCore):
         self.ensure_ignorable_reverts(ignore_reverts, [*stack, *retired], "the stacks being synced")
         roots = {stacks.root(b) for b in stack} | selection.integrations.keys()
         ordinary_roots = {config["root"] for config in selection.integrations.values()}
-        roots_to_update = ordinary_roots | {
-            root
-            for root in roots - selection.integrations.keys()
-            if not only_remote or self.git.config_get(root, "remote") == remote
-        }
+        roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
         root_remotes = self.upstream_remotes(roots_to_update)
         push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
         adapter = self.checked_adapter(push_remote, lookup_branches=stack)
@@ -2160,8 +2197,9 @@ class StackClient(StackCore):
         )
         original = self.current_checkout()
         remotes = {push_remote} | upstream_remotes | root_remotes
+        fetch_plan = self.git.plan()
         for name in sorted(remotes, key=lambda name: (name != remote, name)):
-            self.fetch(name)
+            self.fetch(name, plan=fetch_plan)
         # Fetch may reveal a newer fork before the local trunk moves.
         self.check_sync_trunk_bases(stack, adapter, roots_to_update)
         if self.move_off_deleted_parents(stack, stacks, adapter, push_remote, selection, expected):
@@ -2169,13 +2207,9 @@ class StackClient(StackCore):
             ordinary_roots = {config["root"] for config in selection.integrations.values()}
             protected_roots = roots | ordinary_roots
             destinations = [*stack, *selection.integrations]
-            roots_to_update = ordinary_roots | {
-                r
-                for r in roots - selection.integrations.keys()
-                if not only_remote or self.git.config_get(r, "remote") == remote
-            }
+            roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
             for name in sorted(self.upstream_remotes(roots_to_update) - remotes):
-                self.fetch(name)
+                self.fetch(name, plan=fetch_plan)
             if push and not force:
                 protected = self.protected_sync_destinations(
                     destinations, protected_roots, push_remote, known_default=known_default
