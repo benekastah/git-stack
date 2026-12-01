@@ -9,7 +9,7 @@ from typing import Any
 
 import git_client.client
 import pytest
-from git_client import ConfigSet, ConfigUnset, Git
+from git_client import ConfigSet, ConfigUnset, Git, config_get
 
 from git_stack import events
 from git_stack.adapters import github
@@ -127,6 +127,12 @@ def git_environment(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathli
         patch.setenv("GIT_ALLOW_PROTOCOL", "file")
         patch.setenv("GIT_TERMINAL_PROMPT", "0")
         patch.setenv("GIT_EDITOR", "true")
+        # py-git-client notes HOME and XDG_CONFIG_HOME at its first in-process read and then
+        # answers by git when they differ, so a worker whose first read is in a test that sets
+        # HOME would start a process for every read after it.
+        warm = directory / "warm"
+        subprocess.run([real_git(), "init", "--quiet", str(warm)], check=True)
+        config_get(Git(str(warm)), "user.name")
 
         yield global_config
 
