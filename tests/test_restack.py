@@ -1,8 +1,10 @@
 """git stack restack."""
 
 import subprocess
+from typing import Any
 
 import pytest
+from git_client import ConfigSet, ConfigUnset
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -303,14 +305,13 @@ def test_restack_survives_scripting_command_run_before_each_rebase(
     # As a shell prompt would, while restack has written a branch's pending
     # parent and base but its rebase hasn't started yet.
     prompt = StackClient(GitClient(repo.path, process_env=ProcessEnv()))
-    passthrough = client.git.passthrough
+    rebase = client.git.rebase
 
-    def run_prompt_first(*args: str) -> bool:
-        if args[0] == "rebase":
-            prompt.parent(args[-1])
-        return passthrough(*args)
+    def run_prompt_first(base: str, branch: str, **kwargs: Any) -> bool:
+        prompt.parent(branch)
+        return rebase(base, branch, **kwargs)
 
-    monkeypatch.setattr(client.git, "passthrough", run_prompt_first)
+    monkeypatch.setattr(client.git, "rebase", run_prompt_first)
 
     client.restack()
 
@@ -704,18 +705,18 @@ def test_restack_of_a_chain_says_it_is_restacking_each_branch(
 
 
 def test_a_chain_records_where_it_was_in_one_setting_for_all_of_it_and_removes_it(
-    repo: Repo, client: StackClient, git_calls: list[GitCall]
+    repo: Repo, client: StackClient, config_writes: list[ConfigSet | ConfigUnset]
 ) -> None:
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "pr1 review fix\n", "pr1 review fix")
-    git_calls.clear()
+    config_writes.clear()
 
     client.restack()
 
     # Written before the rebase, so a process that dies during it leaves it to be finished, and removed
     # once the bases are recorded: two writes for the whole chain, not for each branch.
-    writes = [call for call in git_calls if "stackPendingRestackBatch" in " ".join(call)]
+    writes = [change for change in config_writes if "stackPendingRestackBatch" in change.key]
     assert len(writes) == 2
     assert pending_batch_keys(repo) == []
     assert repo.config("pr3", "stackBase") == repo.git("rev-parse", "pr2")
@@ -818,14 +819,14 @@ def test_a_chain_rebase_interrupted_while_stopped_can_be_finished_by_hand(
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("c", "pr1 change\n", "pr1 touches c")
-    passthrough = GitClient.passthrough
+    rebase = GitClient.rebase
 
-    def interrupted(self: GitClient, *args: str, **kwargs: object) -> bool:
+    def interrupted(self: GitClient, *args: Any, **kwargs: Any) -> bool:
         """As if the user pressed Ctrl-C once the rebase had stopped on its conflict."""
-        passthrough(self, *args, **kwargs)  # type: ignore[arg-type]
+        rebase(self, *args, **kwargs)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(GitClient, "passthrough", interrupted)
+    monkeypatch.setattr(GitClient, "rebase", interrupted)
     with pytest.raises(KeyboardInterrupt):
         client.restack()
     monkeypatch.undo()
@@ -843,15 +844,15 @@ def test_a_chain_is_recorded_before_its_rebase_starts(
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "pr1 review fix\n", "pr1 review fix")
-    passthrough = GitClient.passthrough
+    rebase = GitClient.rebase
     recorded: list[bool] = []
 
-    def checking(self: GitClient, *args: str, **kwargs: object) -> bool:
+    def checking(self: GitClient, *args: Any, **kwargs: Any) -> bool:
         """What a process killed by a signal that raises nothing in Python leaves behind."""
         recorded.append(repo.config_exists("pr2", "stackPendingRestackBatch"))
-        return passthrough(self, *args, **kwargs)  # type: ignore[arg-type]
+        return rebase(self, *args, **kwargs)
 
-    monkeypatch.setattr(GitClient, "passthrough", checking)
+    monkeypatch.setattr(GitClient, "rebase", checking)
 
     client.restack()
 

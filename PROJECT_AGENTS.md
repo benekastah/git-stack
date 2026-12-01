@@ -124,18 +124,10 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   A `@snapshot` command writes only to record a restack or pull finished by
   hand (see `StackClient.settled_stacks`): it checks for one without the lock
   or a write, and takes the lock only while it records one, which forgets
-  what the snapshot read before (see `StackCore.exclusive`). Under the lock,
-  `GIT_STACK_LOCK_HELD` (`LOCK_HELD_ENV`) tells the processes a command starts,
-  e.g. a hook running git-stack, not to wait for it. It reaches them through
-  the `GitClient`'s `process_env` (`git_stack/git_command.py`), never
-  `os.environ`. `GitClient` requires one: a new `ProcessEnv()` only for a new
-  command (as `cli.py` makes), and otherwise the command's own, which
-  `GitClient.at` gives a client for another worktree. gh starts through
-  `GitHubAdapter.run_gh`, which passes it `process_env.environ()`; pass that
-  to any other process started without git that could run git-stack. `ssh -G`
-  (`ssh_hostname`) only prints ssh's configuration, so it goes without. `StackCore.exclusive`
-  then raises `LockHeldByCaller` when the lock is taken, which a reading
-  command takes as a reason to leave settling for later. Run git through `GitClient` so the snapshot is forgotten when a git command
+  what the snapshot read before (see `StackCore.exclusive`). Nothing git-stack
+  starts, git's hooks included, runs git-stack: a command that holds the lock
+  makes a hook's `git stack` wait for it forever, and running git-stack from a
+  hook is not supported. Run git through `GitClient` so the snapshot is forgotten when a git command
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
   its commit IDs describe an unmodified history graph.
@@ -157,7 +149,7 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   the code compares members rather than strings, and adding a value happens in
   one place. Give it the values the outside world uses, so JSON output, which
   prints an enum as its value, doesn't change.
-- The runtime dependency on py-git-client enables its pygit2 extra. Integration
+- py-git-client is pinned in `pyproject.toml` and brings pygit2 itself, with no extra. Integration
   fixtures use the installed Git.
 
 - `git_stack/skills/<name>/SKILL.md` are agent skills for people's agents, kept short and pointing at
@@ -266,7 +258,8 @@ On top of `AGENTS.md`'s rules:
   resolving a path doesn't fix its case.
 - Name a branch to git as `refs/heads/<name>` (or `refs/remotes/<remote>/<name>`),
   never by its bare name, which git takes for a tag of the same name first. Only
-  `git switch` takes a bare name, through `git.SWITCH`.
+  `git switch` takes a bare name, through `GitClient.switch` (which turns off git's
+  ambiguity warning, as a branch can't be meant by a tag's name).
   `tests/test_branch_names.py` runs commands with a tag named like every branch
   and fails on git's "ambiguous" warning; add a case there for a new command.
 - Run git through `GitClient`.

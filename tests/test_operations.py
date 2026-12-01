@@ -18,8 +18,14 @@ from tests.operations import (
 )
 
 
-def run_git(repo: Repo, *args: str) -> None:
-    repo.client.git.run(*args)
+def list_worktrees(repo: Repo) -> None:
+    """A git process: `git worktree list`, which libgit2 can't answer."""
+    repo.client.git.worktree_paths()
+
+
+def check_status(repo: Repo) -> None:
+    """A git process: `git status`."""
+    repo.client.git.has_changes()
 
 
 LOOKUP = ["api", "graphql", "-f", "query=pullRequests(baseRefName: $base, states: MERGED", "-f", "base=main"]
@@ -32,13 +38,13 @@ def run_gh() -> None:
 
 def test_a_with_block_counts_the_git_processes_it_starts(repo: Repo) -> None:
     with expect_operations(git=2) as operations:
-        run_git(repo, "rev-parse", "HEAD")
-        run_git(repo, "status", "--porcelain")
+        list_worktrees(repo)
+        check_status(repo)
 
     # Whole commands, with the directory git is run in, so a test can say which command ran.
     assert operations.git == [
-        ["-C", str(repo.path), "rev-parse", "HEAD"],
-        ["-C", str(repo.path), "status", "--porcelain"],
+        ["-C", str(repo.path), "worktree", "list", "--porcelain", "-z"],
+        ["-C", str(repo.path), "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=normal"],
     ]
     assert operations.gh == []
 
@@ -53,10 +59,10 @@ def test_a_with_block_counts_the_gh_commands_it_runs(repo: Repo, gh: FakeGitHub)
 
 
 def test_a_with_block_counts_nothing_before_or_after_it(repo: Repo) -> None:
-    run_git(repo, "rev-parse", "HEAD")
+    list_worktrees(repo)
     with expect_operations(git=1):
-        run_git(repo, "rev-parse", "HEAD")
-    run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
+    list_worktrees(repo)
 
 
 def test_gh_defaults_to_none(repo: Repo, gh: FakeGitHub) -> None:
@@ -67,20 +73,20 @@ def test_gh_defaults_to_none(repo: Repo, gh: FakeGitHub) -> None:
 @pytest.mark.parametrize("allotted", [1, 0])
 def test_more_git_processes_than_allotted_fails_and_lists_them(repo: Repo, allotted: int) -> None:
     with pytest.raises(AssertionError) as failure, expect_operations(git=allotted):
-        run_git(repo, "rev-parse", "HEAD")
-        run_git(repo, "status", "--porcelain")
+        list_worktrees(repo)
+        check_status(repo)
 
     message = str(failure.value)
     assert f"ran 2 git processes, {allotted} allotted" in message
-    assert "git rev-parse HEAD" in message
-    assert "git status --porcelain" in message
+    assert "git worktree list --porcelain -z" in message
+    assert "git --no-optional-locks status --porcelain=v2 -z --untracked-files=normal" in message
 
 
 def test_fewer_git_processes_than_allotted_warns_to_lower_the_number(repo: Repo) -> None:
     @expect_operations(git=3)
     def two() -> None:
-        run_git(repo, "rev-parse", "HEAD")
-        run_git(repo, "status", "--porcelain")
+        list_worktrees(repo)
+        check_status(repo)
 
     with pytest.warns(UnderBudget, match="ran 2 of the 3 git processes allotted: lower the number to 2"):
         two()
@@ -90,7 +96,7 @@ def test_exactly_the_allotted_number_is_silent(repo: Repo, gh: FakeGitHub) -> No
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with expect_operations(git=1, gh=1):
-            run_git(repo, "rev-parse", "HEAD")
+            list_worktrees(repo)
             run_gh()
 
 
@@ -120,16 +126,16 @@ def test_it_does_not_hide_an_error_in_the_block(repo: Repo) -> None:
 
 def test_nested_blocks_each_count_what_ran_inside_them(repo: Repo) -> None:
     with expect_operations(git=3):
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
         with expect_operations(git=2):
-            run_git(repo, "status", "--porcelain")
-            run_git(repo, "rev-parse", "HEAD")
+            check_status(repo)
+            list_worktrees(repo)
 
 
 def test_it_counts_git_processes_started_in_other_threads(repo: Repo) -> None:
     # git-stack checks each branch's status from worker threads.
     with expect_operations(git=2):
-        threads = [threading.Thread(target=run_git, args=(repo, "rev-parse", "HEAD")) for _ in range(2)]
+        threads = [threading.Thread(target=list_worktrees, args=(repo,)) for _ in range(2)]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -141,14 +147,14 @@ def test_it_counts_git_processes_started_in_other_threads(repo: Repo) -> None:
 @pytest.mark.parametrize("name", ["first", "second"])
 @expect_operations(git=1)
 def test_the_decorator_leaves_a_tests_fixtures_and_parameters_alone(repo: Repo, name: str) -> None:
-    run_git(repo, "rev-parse", "HEAD")
+    list_worktrees(repo)
 
 
 def test_the_decorator_checks_each_call_afresh(repo: Repo) -> None:
     # Calling it twice must count one each time, not two the second time.
     @expect_operations(git=1)
     def once() -> None:
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
 
     once()
     once()
@@ -157,8 +163,8 @@ def test_the_decorator_checks_each_call_afresh(repo: Repo) -> None:
 def test_the_decorator_fails_the_test_that_runs_a_different_number(repo: Repo) -> None:
     @expect_operations(git=1)
     def twice() -> None:
-        run_git(repo, "rev-parse", "HEAD")
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
+        list_worktrees(repo)
 
     with pytest.raises(AssertionError, match="ran 2 git processes, 1 allotted"):
         twice()
@@ -168,10 +174,10 @@ def test_a_with_block_counts_the_git_processes_of_a_git_stack_process(repo: Repo
     # The stack is made before the block, so that what it takes isn't counted.
     repo.make_stack()
 
-    with expect_operations(git=2) as operations:
+    with expect_operations(git=1) as operations:
         repo.stack_process("parent")
 
-    assert [subcommand(command)[0] for command in operations.git] == ["config", "for-each-ref"]
+    assert [subcommand(command)[0] for command in operations.git] == ["for-each-ref"]
     assert all(command[0] == "-C" for command in operations.git)
 
 
@@ -179,10 +185,10 @@ def test_a_git_stack_process_runs_the_same_git_processes_as_one_in_this_process(
     # The two ways of counting must agree, or the counts in tests that use one mean nothing for
     # the others.
     repo.make_stack()
-    with expect_operations(git=2) as here:
+    with expect_operations(git=1) as here:
         repo.stack("parent")
 
-    with expect_operations(git=2) as separate:
+    with expect_operations(git=1) as separate:
         repo.stack_process("parent")
 
     # The same commands, whole: both are given the repository as the same `-C <path>`.
@@ -246,7 +252,7 @@ def test_a_block_that_ends_first_doesnt_end_an_equal_one_around_it(repo: Repo) -
     with expect_operations(git=1):
         with expect_operations(git=0):
             pass
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
 
 
 def test_only_the_git_stack_process_gets_the_trace_variable(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,16 +289,16 @@ def test_a_trace_session_inherited_from_the_test_run_doesnt_hide_git_stacks_proc
     monkeypatch.setenv(TRACE_PARENT_VARIABLE, "20260101T000000Z-H0-P0")
 
     # Counted, not just allotted: counting none would only warn.
-    with expect_operations(git=2) as ran:
+    with expect_operations(git=1) as ran:
         repo.stack_process("parent")
-    assert len(ran.git) == 2
+    assert len(ran.git) == 1
 
 
 def test_a_block_records_how_long_it_took_and_is_reported_once_it_finishes(repo: Repo) -> None:
     operations.FINISHED.clear()
 
     with expect_operations(git=1) as ran:
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
 
     assert ran.seconds > 0
     assert [ran] == operations.FINISHED
@@ -303,7 +309,7 @@ def test_a_block_that_failed_is_not_reported(repo: Repo) -> None:
 
     # One more process than allotted.
     with pytest.raises(AssertionError), expect_operations(git=0):
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
 
     assert operations.FINISHED == []
 
@@ -312,6 +318,6 @@ def test_a_block_that_ran_fewer_than_allotted_is_reported(repo: Repo) -> None:
     operations.FINISHED.clear()
 
     with pytest.warns(operations.UnderBudget), expect_operations(git=2) as ran:
-        run_git(repo, "rev-parse", "HEAD")
+        list_worktrees(repo)
 
     assert [ran] == operations.FINISHED

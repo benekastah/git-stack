@@ -8,7 +8,7 @@ import sys
 
 import git_client.performance as git_performance
 import pytest
-from git_client import CatFile, Git, PerformanceEvent, PerformanceRecorder
+from git_client import Backend, CatFile, Git, Peel, PerformanceEvent, PerformanceRecorder
 
 from git_stack import _version, performance
 from git_stack.cli import build_parser
@@ -16,7 +16,7 @@ from git_stack.git import GitClient
 from git_stack.git_command import ProcessEnv
 from git_stack.performance import Timeline
 from tests.conftest import ROOT
-from tests.git_support import GitCall, real_git
+from tests.git_support import GitCall, real_git, without_config
 from tests.helpers import FakeGitHub, Repo
 from tests.test_integrate import source
 
@@ -322,10 +322,8 @@ def timed_commands(report: str) -> list[list[str]]:
 
 
 def assert_git_processes_recorded(report: str, git_calls: list[GitCall]) -> None:
-    calls = [call[1:] for call in timed_commands(report) if call[0] == "git"]
-    # The initial config read decides whether to start the recorder.
-    assert git_calls[0][:2] == ["config", "--list"]
-    assert sorted(calls) == sorted(git_calls[1:])
+    calls = [without_config(call[1:]) for call in timed_commands(report) if call[0] == "git"]
+    assert sorted(calls) == sorted(git_calls)
 
 
 @pytest.mark.usefixtures("performance_enabled")
@@ -405,7 +403,7 @@ def test_failed_git_call_keeps_the_command_error(repo: Repo, performance_log: pa
     assert result.returncode == 1
     assert json.loads(result.stdout)["type"] == "error"
     assert "git stack:" in result.stderr and "Performance timeline" not in result.stderr
-    assert any(call[:2] == ["git", "push"] for call in timed_commands(report))
+    assert any(call[:1] == ["git"] and without_config(call[1:])[:1] == ["push"] for call in timed_commands(report))
 
 
 def test_native_reads_are_timed_without_counting_cache_hits(repo: Repo) -> None:
@@ -426,12 +424,13 @@ def test_cat_file_counts_a_single_launch_and_excludes_idle_time(repo: Repo, monk
     now = 0.0
     monkeypatch.setattr(git_performance, "monotonic", lambda: now)
     timeline = Timeline(clock=lambda: now)
-    git = Git(repo.path, program=real_git(), performance=timeline.git)
+    # Backend.GIT, so that every answer is git's (libgit2 would answer these in this process).
+    git = Git(repo.path, program=real_git(), performance=timeline.git, backend=Backend.GIT)
     now = 1.0
     with CatFile(git) as batch:
         assert batch.resolve("HEAD")
         now = 8.0
-        assert batch.resolve("HEAD^{tree}")
+        assert batch.resolve(Peel("HEAD", "tree"))
     now = 10.0
 
     report = timeline.render()

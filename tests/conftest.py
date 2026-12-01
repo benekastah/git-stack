@@ -4,18 +4,19 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
+import git_client.client
 import pytest
-from git_client import Git
+from git_client import ConfigSet, ConfigUnset, Git, config_get
 
 from git_stack import events
 from git_stack.adapters import github
-from git_stack.git import GIT_VARIABLE
+from git_stack.git import GIT_VARIABLE, GitClient
 from git_stack.stack import StackClient
 from tests import operations
-from tests.git_support import GitCall, isolate_libgit2_config, real_git
+from tests.git_support import GitCall, isolate_libgit2_config, real_git, without_config
 from tests.helpers import FakeGitHub, InProcessGh, Repo, install_command
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -126,6 +127,12 @@ def git_environment(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathli
         patch.setenv("GIT_ALLOW_PROTOCOL", "file")
         patch.setenv("GIT_TERMINAL_PROMPT", "0")
         patch.setenv("GIT_EDITOR", "true")
+        # py-git-client notes HOME and XDG_CONFIG_HOME at its first in-process read and then
+        # answers by git when they differ, so a worker whose first read is in a test that sets
+        # HOME would start a process for every read after it.
+        warm = directory / "warm"
+        subprocess.run([real_git(), "init", "--quiet", str(warm)], check=True)
+        config_get(Git(str(warm)), "user.name")
 
         yield global_config
 
@@ -212,20 +219,34 @@ def count_operations(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
     calls: list[GitCall] = []
-    process = Git.process
-    popen = Git.popen
+    process, popen = git_client.client.start_process, git_client.client.start_popen
 
-    def recording(self: Git, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        calls.append(GitCall(args, self.program))
-        return process(self, *args, **kwargs)
+    def recording(git: Git, args: Sequence[str], *rest: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(GitCall(without_config(args), git.program))
+        return process(git, args, *rest, **kwargs)
 
-    def recording_popen(self: Git, *args: str, **kwargs: Any) -> subprocess.Popen[bytes]:
-        calls.append(GitCall(args, self.program))
-        return popen(self, *args, **kwargs)
+    def recording_popen(git: Git, args: Sequence[str], *rest: Any) -> subprocess.Popen[bytes]:
+        calls.append(GitCall(without_config(args), git.program))
+        return popen(git, args, *rest)
 
-    monkeypatch.setattr(Git, "process", recording)
-    monkeypatch.setattr(Git, "popen", recording_popen)
+    # Where every git process of every client starts (the seam git_client's own git_calls uses).
+    monkeypatch.setattr(git_client.client, "start_process", recording)
+    monkeypatch.setattr(git_client.client, "start_popen", recording_popen)
     return calls
+
+
+@pytest.fixture
+def config_writes(monkeypatch: pytest.MonkeyPatch) -> list[ConfigSet | ConfigUnset]:
+    """Each setting git-stack writes, in order (a write is in this process, so no git process shows it)."""
+    changes: list[ConfigSet | ConfigUnset] = []
+    write = GitClient._write_config  # pyright: ignore[reportPrivateUsage]
+
+    def recording(self: GitClient, change: ConfigSet | ConfigUnset) -> None:
+        changes.append(change)
+        write(self, change)
+
+    monkeypatch.setattr(GitClient, "_write_config", recording)
+    return changes
 
 
 @pytest.fixture

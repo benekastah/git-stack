@@ -124,7 +124,8 @@ def test_push_records_changed_tips_together(repo: Repo, client: StackClient, git
 
     assert not any(call[:2] in (["log", "--walk-reflogs"], ["rev-list", "--parents"]) for call in git_calls)
     publication = next(i for i, call in enumerate(git_calls) if call[0] == "push" and "--set-upstream" in call)
-    assert sum(call[:2] == ["config", "--list"] for call in git_calls[publication + 1 :]) == 2
+    # The refs are read once more, for all three, not for each as it is recorded.
+    assert sum(call[:1] == ["for-each-ref"] for call in git_calls[publication + 1 :]) == 1
     for branch in ("pr1", "pr2", "pr3"):
         assert repo.config(branch, "stackPulled") == repo.git("rev-parse", f"refs/heads/{branch}")
         assert repo.config(branch, "stackPulledUpstream") == f"origin refs/heads/{branch}"
@@ -153,16 +154,16 @@ def test_push_does_not_record_a_tracking_ref_changed_after_publication(
     planned = repo.git("rev-parse", "feature")
     tree = repo.git("rev-parse", f"{planned}^{{tree}}")
     unseen = repo.git("commit-tree", tree, "-p", planned, "-m", "another writer's commit")
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish_and_fetch(*args: str) -> bool:
-        result = passthrough(*args)
-        if result and args[0] == "push":
+    def publish_and_fetch(*args: Any, **kwargs: Any) -> bool:
+        result = push(*args, **kwargs)
+        if result:
             repo.git("push", "--quiet", str(repo.origin), f"{unseen}:refs/heads/feature")
             repo.git("fetch", "--quiet", "origin")
         return result
 
-    monkeypatch.setattr(client.git, "passthrough", publish_and_fetch)
+    monkeypatch.setattr(client.git, "push", publish_and_fetch)
 
     client.push()
 
@@ -264,7 +265,9 @@ def test_partial_push_does_not_attribute_a_report_with_a_redacted_url_collision(
     old, new = "a" * 40, "b" * 40
     refs = (PushRef(ref, ref, PushStatus.FAST_FORWARD, "", old, new),)
     independent = "ssh://example.com/independent"
-    result = GitPushResult(1, "", "", (PushDestination(redacted_url, refs), PushDestination(independent, refs)))
+    result = GitPushResult(
+        1, "", "", (PushDestination(redacted_url, refs, True), PushDestination(independent, refs, True))
+    )
 
     details, repairs = StackClient.describe_partial_push(
         result, (configured_url, redacted_url, independent), {redacted_url, independent}, {ref: (old, ref)}
@@ -417,8 +420,8 @@ def test_partial_push_withholds_unsafe_repair_commands(
     report = GitClient.push_report
     protect = StackClient.protect_remote_heads
 
-    def incomplete_report(git: GitClient, *args: str) -> GitPushResult:
-        outcome = report(git, *args)
+    def incomplete_report(git: GitClient, *args: Any, **kwargs: Any) -> GitPushResult:
+        outcome = report(git, *args, **kwargs)
         return replace(outcome, destinations=outcome.destinations[:1])
 
     def protect_heads(client: StackClient, *args: Any, **kwargs: Any) -> None:
@@ -471,7 +474,7 @@ def test_push_reports_partial_success_when_a_second_attempt_fails(repo: Repo, cl
     tip = repo.git("rev-parse", "feature")
     repo.add_hook(repo.path, "pre-push", "#!/bin/sh\n[ ! -e .git/push-once ] || exit 1\n: > .git/push-once\n")
 
-    with pytest.raises(StackError, match="some destinations may have been updated"):
+    with pytest.raises(StackError, match="Some destinations may have been updated"):
         client.push()
 
     assert repo.git("rev-parse", "refs/heads/feature", cwd=repo.origin) == tip
@@ -1041,19 +1044,19 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
             mergeCommit=None,
         )
 
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish(*args: str) -> bool:
+    def publish(*args: Any, **kwargs: Any) -> bool:
         assert not gh.calls("pr", "edit")
         assert not any("--input" in call for call in gh.calls("api", "graphql"))
-        succeeded = passthrough(*args)
+        succeeded = push(*args, **kwargs)
         if succeeded and queued:
             state = gh.load()
             state["prs"][1]["isInMergeQueue"] = True
             gh.save(state)
         return succeeded
 
-    monkeypatch.setattr(client.git, "passthrough", publish)
+    monkeypatch.setattr(client.git, "push", publish)
     if not queued:
         gh.fail_editing(1)
 
@@ -1267,3 +1270,83 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
     assert len(checks) == 1
     assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
+
+
+def hook(repo: Repo, script: str) -> None:
+    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\n{script}\n")
+
+
+def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo HOOK-STDERR >&2")
+
+    result = repo.stack("push")
+
+    assert "HOOK-STDOUT" in result.stdout
+    assert "HOOK-STDERR" in result.stderr
+    assert "\t" not in result.stdout
+    assert "Done" not in result.stdout.splitlines()
+    assert "To " not in result.stdout
+
+
+def test_push_keeps_hook_output_that_looks_like_gits_report(repo: Repo) -> None:
+    repo.make_stack()
+    url = repo.origin.as_posix()
+    hook(repo, f"printf 'Done\\nTo {url}\\nDone\\n \\tindented\\n'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith(f"Done\nTo {url}\nDone\n \tindented\n")
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_hides_gits_report_after_hook_output_with_no_final_newline(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "printf 'no newline'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith("no newline")
+    assert "To " not in result.stdout
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_to_two_urls_shows_the_hooks_output_once_each_and_no_report(repo: Repo, tmp_path: pathlib.Path) -> None:
+    repo.make_stack()
+    second = tmp_path / "second.git"
+    repo.git("init", "--bare", "--quiet", str(second))
+    repo.git("config", "remote.origin.pushurl", str(repo.origin))
+    repo.git("config", "--add", "remote.origin.pushurl", str(second))
+    hook(repo, 'echo "hook for $2"; case "$2" in *second.git) echo REFUSED >&2; exit 1;; esac')
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count(f"hook for {repo.origin}") == 1
+    assert result.stdout.count("hook for ") == 2
+    assert "refs/heads" not in result.stdout
+    assert "REFUSED" in result.stderr
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo REFUSED-BY-HOOK >&2; exit 1")
+
+    result = repo.stack("push", *(["--json"] if json_mode else []), expect_success=False)
+
+    assert "REFUSED-BY-HOOK" in result.stderr
+    assert (result.stderr if json_mode else result.stdout).count("HOOK-STDOUT") == 1
+
+
+def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_the_ref(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit_on_forge("pr3", "d", "theirs\n", "theirs")
+    repo.commit("c", "mine\n", "mine")
+    hook(repo, "echo HOOK-STDOUT")
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert "refs/heads" not in result.stdout
+    assert "pr3 -> pr3 (stale info)" in result.stderr

@@ -577,7 +577,7 @@ class GitHubAdapter(GitAdapter):
             return
         refs = [f"refs/pull/{number}/head" for number, oid in heads if not self.git.rev(oid)]
         if refs:
-            self.git.run("fetch", "--quiet", "--no-write-fetch-head", self.remote, *refs, check=False)
+            self.git.fetch_refs(self.remote, refs)
 
     @property
     def default_branch(self) -> str | None:
@@ -937,11 +937,9 @@ class GitHubAdapter(GitAdapter):
         on merged_head, and merges on ref, in neither, with changes of their own
         (see GitClient.merges_with_own_changes)."""
         git = self.git
-        unmatched = git.run("rev-list", "--cherry-pick", "--right-only", "--no-merges", f"{merged_head}...{ref}")
-        commits = set(unmatched.split()) & set(
-            git.run("rev-list", "--no-merges", ref, "--not", f"refs/heads/{parent}").split()
-        )
-        return commits | set(git.merges_with_own_changes(ref, "--not", merged_head, f"refs/heads/{parent}"))
+        unmatched = git.new_patches(merged_head, ref)
+        commits = set(unmatched) & {commit.id for commit in git.commits(ref, [f"refs/heads/{parent}"], merges=False)}
+        return commits | set(git.merges_with_own_changes(ref, [merged_head, f"refs/heads/{parent}"]))
 
     def ensure_pr_parent_remote(self, branch: str, parent: str) -> None:
         base_remote = self.git.config_get(parent, "remote")
@@ -1892,8 +1890,7 @@ class GitHubAdapter(GitAdapter):
             return True
         if value.lower() in ("true", "false"):
             return value.lower() == "true"
-        setting = self.git.run("config", "--type=bool", "--get", GITHUB_STACKS_SETTING, check=False)
-        return setting != "false"
+        return self.git.config_bool(GITHUB_STACKS_SETTING) is not False
 
     def stacks_api(self, path: str, numbers: list[int], existing: Iterable[int] = ()) -> bool:
         """POST numbers to path in the repository's stacks API. Returns
@@ -1978,7 +1975,7 @@ def github_stack_paths(
 def github_repo(git: GitClient, remote: str) -> tuple[str, str, str] | None:
     """The configured repository, or the fetch URL after applying insteadOf."""
     return github_repo_from_url(git.config_value(f"remote.{remote}.url") or "") or github_repo_from_url(
-        git.run("remote", "get-url", remote, check=False)
+        git.fetch_url(remote)
     )
 
 

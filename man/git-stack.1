@@ -1970,6 +1970,15 @@ pull what it skipped.
 A merged branch it didn\(aqt delete is no longer tracked, so delete it
 yourself with \f[CR]git branch \-D\f[R].
 .SH COMMON ISSUES
+.SS A git hook runs \f[CR]git stack\f[R] and nothing happens
+Don\(aqt run git\-stack from a git hook.
+git runs a repository\(aqs hooks while a git\-stack command is using git
+(e.g.
+a restack\(aqs \f[CR]post\-checkout\f[R] or \f[CR]post\-commit\f[R]),
+and that command holds git\-stack\(aqs lock, so a \f[CR]git stack\f[R]
+command in the hook waits for the lock, which is released only once the
+command that started it finishes, which waits for the hook.
+Do what the hook does from the command that triggers it, or after it.
 .SS The same line conflicts on every commit during a restack
 If a parent branch and several of its child\(aqs commits all edit the
 same line (say, a function\(aqs argument list), restacking replays the
@@ -2095,15 +2104,10 @@ and waits for it to finish.
 Read\-only commands like \f[CR]info\f[R] take it only to record a
 restack or pull you finished by hand (see Scripting), and only while
 they record it.
-While a command holds the lock, what it starts (e.g.
-git\(aqs hooks) has \f[CR]GIT_STACK_LOCK_HELD\f[R] set (its own
-environment, and that of a program using git\-stack as a library, stays
-as it is), and a command started with it set doesn\(aqt wait for the
-lock its caller holds: it takes the lock if it\(aqs free, but if it\(aqs
-taken, a read\-only one leaves such a restack or pull to a later
-command, and one that changes stack metadata (e.g.
-\f[CR]git stack track\f[R] in a post\-checkout hook of
-\f[CR]git stack branch\f[R]) fails with exit status 1.
+Don\(aqt run git\-stack from a git hook: git runs hooks while a
+git\-stack command holds the lock, so a \f[CR]git stack\f[R] command
+there waits for the lock until the command that started it finishes,
+which waits for the hook.
 The lock is released when a command exits, including when a rebase stops
 on a conflict, so resolving it never waits on anything.
 .SH GITHUB

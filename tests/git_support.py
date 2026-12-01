@@ -22,6 +22,15 @@ def real_git() -> str:
     return str(candidate) if candidate.is_file() else program
 
 
+def without_config(args: Sequence[object]) -> list[str]:
+    """git's arguments without the `-c <setting>` options before its command, which the library adds
+    (e.g. `-c core.abbrev=no` for a push), so a test names a command by its first argument."""
+    arguments = [os.fsdecode(arg) if isinstance(arg, bytes) else str(arg) for arg in args]
+    while arguments[:1] == ["-c"]:
+        arguments = arguments[2:]
+    return arguments
+
+
 class GitCall(list[str]):
     """Arguments and executable recorded by git_calls."""
 

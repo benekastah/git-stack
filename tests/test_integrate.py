@@ -1,13 +1,13 @@
 """Integration roots and the ordinary stacks that use them."""
 
 import json
-import os
 import pathlib
 import shutil
 import threading
-from typing import Any
+from typing import Any, Literal
 
 import pytest
+from git_client import ConfigSet, ConfigUnset
 
 from git_stack import cli
 from git_stack import integrations as integration_module
@@ -317,13 +317,12 @@ def test_group_integration_sync_can_retry_after_its_last_leaf_lands(
     repo.git("push", "-q", "origin", "main")
 
     command = ("sync", "combined", "-g", "topic", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
     assert not repo.git("branch", "--list", "only")
 
@@ -652,18 +651,18 @@ def test_integration_preserves_source_merge_edits_and_aborts_native_merge_confli
     if abort_result == "untracked":
         repo.git("config", "status.showUntrackedFiles", "no")
     if abort_result != "clean":
-        git_ok = GitClient.ok
+        abort = GitClient.abort
 
-        def abort_with_failure_or_artifact(git: GitClient, *args: str) -> bool:
-            if args != ("merge", "--abort"):
-                return git_ok(git, *args)
+        def abort_with_failure_or_artifact(git: GitClient, command: Literal["merge", "cherry-pick"]) -> bool:
+            if command != "merge":
+                return abort(git, command)
             if abort_result == "failed":
                 return False
-            result = git_ok(git, *args)
+            result = abort(git, command)
             (git.directory / "merge-artifact").write_text("untracked\n", encoding="utf-8")
             return result
 
-        monkeypatch.setattr(GitClient, "ok", abort_with_failure_or_artifact)
+        monkeypatch.setattr(GitClient, "abort", abort_with_failure_or_artifact)
     result = repo.stack("restack", "combined", expect_success=False)
 
     assert "git stack restack two" in result.stderr
@@ -753,7 +752,7 @@ def test_unchanged_integration_verifies_refs_without_reloading_snapshot(repo: Re
     result = repo.stack("restack")
 
     assert sum(call[:1] == ["for-each-ref"] for call in git_calls) == 1
-    assert any(call[:2] == ["update-ref", "--stdin"] for call in git_calls)
+    assert any(call[:1] == ["update-ref"] and "--stdin" in call for call in git_calls)
     assert "rebuilding integration" not in result.stdout
 
 
@@ -925,7 +924,7 @@ def test_sync_pushes_integration_and_work_atomically(repo: Repo, git_calls: list
 
     repo.stack("sync")
 
-    pushes = [call for call in git_calls if call[:2] == ["push", "--atomic"]]
+    pushes = [call for call in git_calls if call[:1] == ["push"] and "--atomic" in call]
     assert len(pushes) == 1
     assert "--force-with-lease=refs/heads/combined:" in pushes[0]
     assert any(arg.startswith("--force-with-lease=refs/heads/work:") for arg in pushes[0])
@@ -1068,16 +1067,15 @@ def test_input_moving_during_replay_prevents_publish(repo: Repo, monkeypatch: py
     old_one = tip(repo, "one")
     repo.git("switch", "--quiet", "two")
     repo.commit("b", "changed\n", "changed")
-    run = GitClient.run
+    pick = GitClient.pick
 
-    def move_input(git: GitClient, *args: str, check: bool = True, input: str | None = None) -> str:
-        result = run(git, *args, check=check, input=input)
-        if args[:1] == ("cherry-pick",) and tip(repo, "one") == old_one:
+    def move_input(git: GitClient, commit: str) -> None:
+        pick(git, commit)
+        if tip(repo, "one") == old_one:
             repo.git("update-ref", "refs/heads/one", tip(repo, "main"), old_one)
-        return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "run", move_input)
+        patch.setattr(GitClient, "pick", move_input)
         result = repo.stack("restack", "combined", expect_success=False)
 
     assert "integration refs changed" in result.stderr
@@ -1124,15 +1122,14 @@ def test_sync_lease_rejection_keeps_work_and_integration_remote_refs_atomic(
     repo.git("switch", "--quiet", "two")
     repo.commit("b", "changed\n", "changed")
     repo.git("switch", "--quiet", "work")
-    passthrough = GitClient.passthrough
+    push = GitClient.push
 
-    def move_remote(git: GitClient, *args: str) -> bool:
-        if args[:2] == ("push", "--atomic"):
-            repo.git("update-ref", "refs/heads/combined", tip(repo, "main", remote=True), cwd=repo.origin)
-        return passthrough(git, *args)
+    def move_remote(git: GitClient, *args: Any, **kwargs: Any) -> bool:
+        repo.git("update-ref", "refs/heads/combined", tip(repo, "main", remote=True), cwd=repo.origin)
+        return push(git, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", move_remote)
+        patch.setattr(GitClient, "push", move_remote)
         result = repo.stack("sync", expect_success=False)
 
     assert "push failed" in result.stderr
@@ -1319,13 +1316,12 @@ def test_retry_selects_recorded_integration_after_its_last_work_lands(
     repo.git("cherry-pick", landed)
     repo.git("switch", "peer")
     command = ("sync", *group_args, "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
     assert not {"one", "work"}.intersection(repo.client.stacks())
 
@@ -1350,13 +1346,12 @@ def test_group_retry_selects_integration_after_its_last_work_lands_without_a_ret
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
     command = ("sync", "-g", "both", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
         assert "work" not in repo.client.stacks()
         # A retry that fails too keeps the integration selected.
@@ -1398,15 +1393,14 @@ def test_failing_to_record_a_retry_group_keeps_the_push_error(repo: Repo, monkey
     repo.stack("group", "add", "both", "work")
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     def locked(integrations: Integrations, retry_groups: dict[str, dict[str, str]]) -> None:
         raise StackError("config is locked")
 
-    monkeypatch.setattr(GitClient, "passthrough", reject_push)
+    monkeypatch.setattr(GitClient, "push", reject_push)
     monkeypatch.setattr(Integrations, "add_retry_groups", locked)
     failure = repo.stack("sync", "-g", "both", "--delete", "local", expect_success=False)
 
@@ -1436,13 +1430,12 @@ def test_group_retry_does_not_publish_integration_on_another_remote(
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
     command = ("sync", "-g", "both", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, "--remote", "origin", expect_success=False).stderr
     assert "work" not in repo.client.stacks()
     assert ("one" in repo.client.stacks()) is not retire_source
@@ -1478,13 +1471,12 @@ def test_reused_group_name_does_not_inherit_integration_retry(
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
     command = ("sync", "-g", "both", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
     if method == "create":
         repo.stack("create", "peer", "--from", "main", "--group", "both")
@@ -1526,13 +1518,12 @@ def test_successful_group_retry_consumes_integration_selection(repo: Repo, monke
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
     command = ("sync", "-g", "both", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
     repo.stack("group", "remove", "child")
     repo.stack(*command)
@@ -1554,13 +1545,12 @@ def test_retry_accepts_legacy_retired_group_metadata(repo: Repo, monkeypatch: py
     repo.git("switch", "two")
     repo.git("cherry-pick", landed)
     command = ("sync", "one", "-g", "both", "--delete", "local")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         assert "push failed" in repo.stack(*command, expect_success=False).stderr
     integrations = Integrations(repo.client)
     config = integrations.read("combined")
@@ -1788,13 +1778,12 @@ def test_queued_alias_deletions_keep_both_child_dependencies(repo: Repo, monkeyp
     repo.git("branch", "--set-upstream-to=origin/one", "alias")
     repo.git("switch", "main")
     repo.git("merge", "--ff-only", "one")
-    passthrough = GitClient.passthrough
 
-    def reject_push(git: GitClient, *args: str) -> bool:
-        return False if args[:2] == ("push", "--atomic") else passthrough(git, *args)
+    def reject_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        return False
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "passthrough", reject_push)
+        patch.setattr(GitClient, "push", reject_push)
         failed = repo.stack("sync", "combined", "one", "alias", "--delete", "both", expect_success=False)
         assert "push failed" in failed.stderr
     assert repo.git("branch", "--list", "one", "alias") == ""
@@ -1840,16 +1829,14 @@ def test_resume_from_detached_checkout_after_publication_is_interrupted(
     repo.git("switch", "--quiet", "one")
     repo.commit("a", "changed\n", "changed")
     repo.git("switch", "--quiet", "combined")
-    run = GitClient.run
+    detach = GitClient.detach
 
-    def stop_after_detach(git: GitClient, *args: str, check: bool = True, input: str | None = None) -> str:
-        output = run(git, *args, check=check, input=input)
-        if args[:3] == ("switch", "--quiet", "--detach"):
-            raise StackError("interrupted after detaching")
-        return output
+    def stop_after_detach(git: GitClient, rev: str) -> None:
+        detach(git, rev)
+        raise StackError("interrupted after detaching")
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "run", stop_after_detach)
+        patch.setattr(GitClient, "detach", stop_after_detach)
         result = repo.stack("restack", expect_success=False)
     assert "interrupted after detaching" in result.stderr
     assert repo.git("branch", "--show-current") == ""
@@ -1999,14 +1986,13 @@ def test_sync_publishes_validated_work_when_local_ref_moves(repo: Repo, monkeypa
     repo.stack("push")
     repo.commit("c", "local work\n", "local work")
     work_tip = tip(repo, "work")
-    passthrough = GitClient.passthrough
+    push = GitClient.push
 
-    def move_work(git: GitClient, *args: str) -> bool:
-        if args[:2] == ("push", "--atomic"):
-            repo.git("update-ref", "refs/heads/work", tip(repo, "main"), work_tip)
-        return passthrough(git, *args)
+    def move_work(git: GitClient, *args: Any, **kwargs: Any) -> bool:
+        repo.git("update-ref", "refs/heads/work", tip(repo, "main"), work_tip)
+        return push(git, *args, **kwargs)
 
-    monkeypatch.setattr(GitClient, "passthrough", move_work)
+    monkeypatch.setattr(GitClient, "push", move_work)
     repo.stack("sync")
 
     assert tip(repo, "work", remote=True) == work_tip
@@ -2016,15 +2002,15 @@ def test_sync_publishes_validated_work_when_local_ref_moves(repo: Repo, monkeypa
 def test_first_sync_retries_after_tracking_write_fails(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     integration(repo)
     work(repo)
-    run = GitClient.run
+    set_upstream = GitClient.set_upstream
 
-    def fail_tracking(git: GitClient, *args: str, check: bool = True, input: str | None = None) -> str:
-        if args[:2] == ("branch", "--set-upstream-to=refs/remotes/origin/combined"):
+    def fail_tracking(git: GitClient, name: str, upstream: str) -> None:
+        if upstream == "refs/remotes/origin/combined":
             raise StackError("failed to write upstream")
-        return run(git, *args, check=check, input=input)
+        set_upstream(git, name, upstream)
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "run", fail_tracking)
+        patch.setattr(GitClient, "set_upstream", fail_tracking)
         assert "failed to write upstream" in repo.stack("sync", expect_success=False).stderr
     assert tip(repo, "combined", remote=True) == tip(repo, "combined")
 
@@ -2223,12 +2209,14 @@ def test_selecting_grouped_integration_traverses_group_once(repo: Repo, monkeypa
     assert len(expanded) == count + 1
 
 
-def test_integration_writes_full_journal_only_at_build_boundaries(repo: Repo, git_calls: list[GitCall]) -> None:
+def test_integration_writes_full_journal_only_at_build_boundaries(
+    repo: Repo, git_calls: list[GitCall], config_writes: list[ConfigSet | ConfigUnset]
+) -> None:
     integration(repo)
 
-    writes = [c for c in git_calls if "branch.combined.stackIntegrationBuild" in c and "--unset" not in c]
+    writes = [c for c in config_writes if isinstance(c, ConfigSet) and "stackIntegrationBuild" in c.key]
     assert len(writes) == 2
-    assert len([c for c in git_calls if c[:1] == ["check-ref-format"]]) == 2
+    assert len([c for c in git_calls if c[:1] == ["check-ref-format"]]) == 1
 
 
 def test_naming_integration_root_does_not_select_cross_root_group_peers(repo: Repo) -> None:
@@ -2618,36 +2606,18 @@ def test_push_conflict_leaves_remote_integration_and_work_untouched(repo: Repo) 
 def test_push_recovers_new_work_upstream_after_publication(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     integration(repo)
     work(repo)
-    run = GitClient.run
+    set_upstream = GitClient.set_upstream
 
-    def fail_tracking(git: GitClient, *args: str, check: bool = True, input: str | None = None) -> str:
-        if args[:2] == ("branch", "--set-upstream-to=refs/remotes/origin/work"):
+    def fail_tracking(git: GitClient, name: str, upstream: str) -> None:
+        if upstream == "refs/remotes/origin/work":
             raise StackError("failed to set work's upstream")
-        return run(git, *args, check=check, input=input)
+        set_upstream(git, name, upstream)
 
     with monkeypatch.context() as patch:
-        patch.setattr(GitClient, "run", fail_tracking)
+        patch.setattr(GitClient, "set_upstream", fail_tracking)
         assert "failed to set work's upstream" in repo.stack("push", expect_success=False).stderr
     assert tip(repo, "work", remote=True) == tip(repo, "work")
 
     repo.stack("push")
 
     assert repo.config("work", "remote") == "origin"
-
-
-def test_integration_builds_tell_their_hooks_the_lock_is_held(repo: Repo) -> None:
-    """So a hook running git-stack doesn't wait for the command building it."""
-    integration(repo)
-    repo.git("switch", "--quiet", "one")
-    repo.commit("a", "later change\n", "later change")
-    seen = repo.tmp / "hooks-seen"
-    for hook in ("post-merge", "post-commit"):
-        repo.add_hook(repo.path, hook, f"#!/bin/sh\necho \"{hook} $GIT_STACK_LOCK_HELD\" >> '{seen.as_posix()}'\n")
-
-    # A new commit on one, cherry-picked onto the build; then a new build, merged.
-    repo.stack("restack", "combined")
-    repo.stack("integrate", "fresh", "one", "two")
-
-    lines = seen.read_text(encoding="utf-8").splitlines()
-    assert {line.split(" ")[0] for line in lines} == {"post-merge", "post-commit"}
-    assert all(line.split(" ")[1:] == [str(os.getpid())] for line in lines), lines

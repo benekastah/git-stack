@@ -210,3 +210,26 @@ def test_clean_says_how_to_move_a_branch_off_a_deleted_parent(
     client.track("main", ["pr2"], base=base[:12])
     client.sync()
     repo.assert_stacked("pr2", "main", ["pr2 c1"])
+
+
+def test_clean_delete_remote_prints_no_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.merge_on_forge("pr1", delete_branch=False)
+
+    result = repo.stack("clean", "--delete", "remote")
+
+    assert "\t" not in result.stdout
+    assert "[deleted]" not in result.stdout
+
+
+def test_clean_delete_remote_with_a_failing_hook_shows_its_output_once(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.merge_on_forge("pr1", delete_branch=False)
+    repo.add_hook(repo.path, "pre-push", "#!/bin/sh\necho HOOK-STDOUT\nexit 1\n")
+
+    result = repo.stack("clean", "--delete", "remote")
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert repo.git("branch", "--list", "pr1", cwd=repo.origin).strip() == "pr1"

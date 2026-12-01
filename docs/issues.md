@@ -67,15 +67,6 @@ py-git-client e599be1, which only documents it. git-stack never passes
 `--quiet` to `git push`, so the related problem the library also documents
 (Git leaving successful destinations out of the report) doesn't apply.
 
-## A hook's long-lived descendant inherits GIT_STACK_LOCK_HELD
-
-A process a hook starts that outlives the command (e.g. a daemon) keeps the
-variable, so a git-stack it starts later doesn't wait if it finds the lock
-taken, by another command that would have finished: a reading command skips
-settling, and one that changes metadata fails. With the lock free, it takes
-it as usual. Telling a stale value from a live one would need more than the
-holder's process ID (e.g. a token the lock file holds).
-
 ## Commands start processes for every branch, many of them one at a time
 
 The operation tests exercise stacks of 1, 3 and 10 branches. On the largest,
@@ -105,3 +96,19 @@ that record behind, and the next run of a newer one may then apply it over
 what the older one did since (e.g. a `track` onto another parent, which a
 batch record would put back). Finish a stopped restack with the version
 that started it, or a newer one.
+
+## The operation-count tests allow more than commands run
+
+After the move to py-git-client's typed calls, many commands run fewer git processes than the
+`expect_operations` budgets allot (72 `UnderBudget` warnings at the time), so a regression that
+adds a process, up to the slack, still passes the `performance-tests` job. The budgets should be
+lowered to what runs (`UnderBudget` lists the numbers), once the commands moved to Plans settle.
+
+## GitClient decides what to forget with git command lines it no longer has
+
+`GitClient._ran` takes the arguments of a command that "just ran" (`("worktree", "add")`,
+`("update-ref",)`), and `split_command`, `READ_ONLY_COMMANDS` and `changes_refs` read them as git
+command lines, though every call is a typed function now; the typed methods also call `_ran` before
+the command where `rebase`, `push` and `fetch` call it after. A typed `_forgets(refs=..., worktrees=...)`
+called the same way everywhere would be simpler. `ProcessEnv` likewise has no production caller of
+`adding`, so it adds nothing to what gh starts with.
