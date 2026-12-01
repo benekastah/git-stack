@@ -30,8 +30,6 @@ from git_client import (
     IsAncestor,
     MoveBranch,
     NoAnswerError,
-    Patch,
-    PatchFailedError,
     Peel,
     PerformanceRecorder,
     PushRejectedError,
@@ -45,13 +43,11 @@ from git_client import (
     Revisions,
     SetUpstream,
     Status,
-    TemporaryIndex,
     TreeChange,
     TreePath,
     Unmerged,
     Upstream,
     Worktree,
-    apply,
     check_ref_format,
     config_get,
     config_get_colorbool,
@@ -79,6 +75,7 @@ from git_client.plan import (
     BranchDelete,
     BranchSetUpstream,
     CherryPick,
+    CompareReplayedTrees,
     ExecutionException,
     Fetch,
     Merge,
@@ -1819,30 +1816,20 @@ class GitClient:
     def is_rebased_copy(self, base: str, tip: str, new_base: str, new_tip: str) -> bool:
         """Compare an upstream history with replaying our commits into an isolated index."""
 
-        def commits(upstream: str, head: str) -> list[tuple[str, str]]:
-            with git_errors():
-                walked = rev_list(
-                    self._git, Revisions(parse_revision(head), exclude=parse_revision(upstream)), reverse=True
-                )
-            return [(commit.id, _identity(commit)) for commit in walked]
-
-        ours, theirs = commits(base, tip), commits(new_base, new_tip)
-        if len(ours) != len(theirs) or [i for _, i in ours] != [i for _, i in theirs]:
+        plan = self.plan()
+        histories = [
+            plan.add(RevList(Revisions(parse_revision(head), exclude=parse_revision(upstream)), reverse=True))
+            for upstream, head in ((base, tip), (new_base, new_tip))
+        ]
+        self.execute_plan(plan)
+        ours, theirs = (history.get() for history in histories)
+        if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
             return False
-        with git_errors(), TemporaryIndex(self._git) as index:
-            index.read_tree(new_base)
-            for (commit, _), (upstream, _) in zip(ours, theirs, strict=True):
-                # Every file's changes, even with diff.relative set.
-                [files] = diff_tree(self._git, [parse_revision(commit)], output=Patch(binary=True))
-                patch = b"".join(file.patch for file in files)
-                if patch:
-                    try:
-                        apply(self._git, patch, cached=True, three_way=True, index=index)
-                    except PatchFailedError:
-                        return False
-                if index.write_tree() != self.tree(upstream):
-                    return False
-        return True
+        plan = self.plan()
+        pairs = ((source.id, expected.id) for source, expected in zip(ours, theirs, strict=True))
+        matches = plan.add(CompareReplayedTrees(parse_revision(new_base), pairs))
+        self.execute_plan(plan)
+        return matches.get()
 
     @staticmethod
     def _show_push_error(error: StackError) -> None:

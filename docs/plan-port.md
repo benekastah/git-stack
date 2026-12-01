@@ -179,6 +179,9 @@ In JSON mode, subprocess stdout goes to stderr so each stdout line stays machine
 
 Integration worktree writes follow the existing recovery checkpoints. The final
 `RefTransaction` holds source verification locks through the leased destination update.
+`CompareReplayedTrees` stops on a mismatched tree before reading the next patch.
+The command still assembles its preflight snapshots and some follow-up reads through typed
+GitClient calls. GitHub calls and recovery decisions stay between plans.
 
 ## After the port: less performance testing
 
