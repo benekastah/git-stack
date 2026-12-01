@@ -1186,12 +1186,11 @@ class StackCore:
                 ),
                 None,
             )
-            if target is not None:
-                git.switch(target)
-            else:
-                git.detach(f"refs/heads/{new_parent}")
-        tip = git.tip(branch)
-        git.delete_branch(branch)
+            tip = git.delete_branch(
+                branch, switch_to=target, detach_at=f"refs/heads/{new_parent}" if target is None else None
+            )
+        else:
+            tip = git.delete_branch(branch)
         self.save(stacks)
         self.emit(events.Untracked(branch, new_parent, children, deleted_tip=tip))
 

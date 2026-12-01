@@ -152,6 +152,9 @@ After fetching, trunk fast-forwards use `Merge(ff="only")` for the current check
 with the old tip for a trunk with no checkout. Each trunk's write plan runs before checking the next
 trunk, so a failure stops there and earlier successes have already been reported.
 
+Local retirement runs one `BranchDelete` per plan, after a `Switch` when the branch is checked out
+here. Save the stack changes and report the untrack only after Git confirms the deletion.
+
 Expected: the read rounds replace ~60 processes with ~5; the single chain `Rebase` replaces 9; the 43
 `config` writes **stay 43** (the Plan can't merge config writes), which is the floor until git-stack
 writes branch config another way (a separate follow-up, see "Consider storing stack state in refs" in `roadmap.md`, not part of this port).

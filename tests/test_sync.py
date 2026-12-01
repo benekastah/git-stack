@@ -561,16 +561,26 @@ def test_sync_delete_local_deletes_merged_branch(repo: Repo, client: StackClient
     assert repo.git("branch", "--show-current") == "pr2"
 
 
-def test_sync_delete_local_lands_on_parent_of_childless_branch(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("parent_in_other_worktree", [False, True])
+def test_sync_delete_local_lands_on_parent_of_childless_branch(
+    repo: Repo, client: StackClient, emitted: list[events.Event], parent_in_other_worktree: bool
+) -> None:
     client.branch("pr1")
     repo.commit("a", "pr1\n", "pr1 c1")
     client.push()
     repo.squash_merge_on_forge("pr1")
+    deleted_tip = repo.git("rev-parse", "refs/heads/pr1")
+    if parent_in_other_worktree:
+        repo.git("fetch", "--quiet", "origin")
+        repo.git("branch", "--force", "main", "refs/remotes/origin/main")
+        repo.git("worktree", "add", "--quiet", str(repo.tmp / "main-worktree"), "main")
 
     client.sync(delete=Delete.LOCAL)
 
     assert repo.git("branch", "--list", "pr1") == ""
-    assert repo.git("branch", "--show-current") == "main"
+    assert repo.git("branch", "--show-current") == ("" if parent_in_other_worktree else "main")
+    assert repo.git("rev-parse", "HEAD") == repo.git("rev-parse", "refs/heads/main")
+    assert events.Untracked("pr1", "main", (), deleted_tip=deleted_tip) in emitted
 
 
 @pytest.mark.parametrize("command", ["sync", "clean"])
@@ -1364,23 +1374,29 @@ def test_sync_ignore_revert_refuses_branch_outside_the_stacks_it_syncs(repo: Rep
 
 
 def test_sync_keeps_tracking_a_merged_branch_it_failed_to_delete(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+    repo: Repo, client: StackClient, emitted: list[events.Event]
 ) -> None:
     repo.make_stack()
     client.push()
     repo.merge_on_forge("pr1", delete_branch=False)
 
-    def failing_delete(*args: str) -> None:
-        raise StackError("deleting failed")
+    lock = repo.path / ".git" / "refs" / "heads" / "pr1.lock"
+    lock.touch()
+    try:
+        with pytest.raises(StackError, match="cannot lock ref 'refs/heads/pr1'"):
+            client.sync(delete=Delete.LOCAL)
+    finally:
+        lock.unlink()
 
-    monkeypatch.setattr(client.git, "delete_branch", failing_delete)
-
-    with pytest.raises(StackError, match="deleting failed"):
-        client.sync(delete=Delete.LOCAL)
-
-    # So the next sync finds it merged, and deletes it, again.
+    assert "pr1" in client.git.local_branches()
     assert repo.config("pr1", "stackParent") == "main"
     assert repo.config("pr2", "stackParent") == "pr1"
+    assert not any(isinstance(event, events.Untracked) for event in emitted)
+
+    client.sync(delete=Delete.LOCAL)
+
+    assert "pr1" not in client.git.local_branches()
+    assert repo.config("pr2", "stackParent") == "main"
 
 
 def rebases(git_calls: list[GitCall]) -> list[GitCall]:

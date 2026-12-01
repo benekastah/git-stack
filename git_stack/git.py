@@ -20,7 +20,6 @@ from git_client import (
     ConfigSet,
     ConfigUnset,
     CreateBranch,
-    DeleteBranches,
     DiffPatch,
     FetchRefspec,
     ForkPoint,
@@ -83,6 +82,7 @@ from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import (
+    BranchDelete,
     CherryPick,
     ExecutionException,
     Fetch,
@@ -94,6 +94,7 @@ from git_client.plan import (
     Reset,
     RevCount,
     RevList,
+    Switch,
     UpdateRef,
     WriteConfig,
 )
@@ -1747,11 +1748,19 @@ class GitClient:
         with git_errors():
             switch(self._git, parse_revision(rev), detach=True, quiet=True)
 
-    def delete_branch(self, branch: str) -> None:
-        """Delete branch, whether or not it's merged."""
-        self._ran(("branch",))
-        with git_errors():
-            git_branch(self._git, delete=DeleteBranches(branch, force=True))
+    def delete_branch(self, branch: str, *, switch_to: str | None = None, detach_at: str | None = None) -> str:
+        """Return the tip of the deleted branch, optionally moving its checkout first."""
+        plan = self.plan()
+        if switch_to is not None:
+            checkout = plan.add(Switch(switch_to, warn_ambiguous_refs=False))
+        elif detach_at is not None:
+            checkout = plan.add(Switch(parse_revision(detach_at), detach=True))
+        else:
+            checkout = None
+        delete = plan.add(BranchDelete(branch, force=True, after=() if checkout is None else (checkout,)))
+        commands = (("branch",),) if checkout is None else (("switch",), ("branch",))
+        self.execute_write_plan(plan, *commands)
+        return delete.get()
 
     def ref_transaction(self, refs: Mapping[str, str | None], update: tuple[str, str] | None) -> None:
         """Check, in one ref transaction, that each branch of refs is at its commit (None: it
