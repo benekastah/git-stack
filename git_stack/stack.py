@@ -1168,7 +1168,13 @@ class StackClient(StackCore):
             else make_adapter(self, self.default_remote(stacks, stacks), fetch=False, lookup_branches=stacks)
         )
         return self.branch_infos(
-            stacks, adapter, integration_roots, show_single_groups=True, overlap_root_info=True, count_lines=True
+            stacks,
+            adapter,
+            integration_roots,
+            show_single_groups=True,
+            overlap_root_info=True,
+            count_lines=True,
+            batch_checks=True,
         )
 
     def branch_infos(
@@ -1180,6 +1186,7 @@ class StackClient(StackCore):
         show_single_groups: bool = False,
         overlap_root_info: bool = False,
         count_lines: bool = False,
+        batch_checks: bool = False,
     ) -> list[BranchInfo]:
         """The branches in stacks, as info() lists them, checked with adapter,
         so a command that already has one (and its pull requests) can show
@@ -1209,7 +1216,13 @@ class StackClient(StackCore):
             prefetched = pool.submit(adapter.prefetch)
             root_results = pool.submit(root_infos) if overlap_root_info else None
             branches = list(stacks)
-            details = dict(zip(branches, pool.map(branch_details, branches), strict=True))
+            details = (
+                ask(Evidence(git.plan), git, {branch: functools.partial(branch_details, branch) for branch in branches})
+                if batch_checks and len(branches) > 1
+                else {}
+            )
+            remaining = [branch for branch in branches if branch not in details]
+            details.update(zip(remaining, pool.map(branch_details, remaining), strict=True))
             prefetched.result()
         fallback_counts = git.batch_line_changes(
             count for _, count in details.values() if isinstance(count, LineCountTrees)

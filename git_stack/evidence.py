@@ -44,7 +44,11 @@ class Failed:
 class Client(Protocol):
     """Where checks find their Evidence: a GitClient."""
 
-    evidence: Evidence | None
+    @property
+    def evidence(self) -> Evidence | None: ...
+
+    @evidence.setter
+    def evidence(self, current: Evidence | None) -> None: ...
 
 
 class Evidence:

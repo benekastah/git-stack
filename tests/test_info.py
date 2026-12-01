@@ -5,6 +5,7 @@ import re
 from threading import Event, get_ident
 
 import pytest
+from git_client.plan import PatchId, Plan
 
 from git_stack import events
 from git_stack.adapters.github import GitHubAdapter
@@ -407,3 +408,26 @@ def test_info_keeps_patch_path_filter_when_the_command_exceeds_argv(
     full_diffs = [call for call in git_calls if "log" in call and "--full-diff" in call]
     assert full_diffs
     assert all(":(top,literal)a" not in call for call in full_diffs)
+
+
+def test_info_batches_patch_checks_from_multiple_branches(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    for branch, path in [("main", "b"), ("pr1", "d"), ("pr2", "e")]:
+        repo.git("switch", "--quiet", branch)
+        (repo.path / path).write_text("parent change\n", encoding="utf-8")
+        repo.git("add", path)
+        repo.git("commit", "--quiet", "-m", f"advance {branch}")
+    execute = Plan.execute
+    patch_plans: list[Plan] = []
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, PatchId) for node in plan.state().ran):
+            patch_plans.append(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
+    client.info()
+
+    assert len(patch_plans) == 1

@@ -238,6 +238,10 @@ class LineCountTrees(NamedTuple):
     after: str
 
 
+class _EvidenceContext(threading.local):
+    current: Evidence | None = None
+
+
 class GitClient:
     """Runs git in directory, as `git -C <directory>` does: $GIT_STACK_GIT if
     set, otherwise the git on PATH. Local object and graph lookups use pygit2
@@ -294,7 +298,15 @@ class GitClient:
         # ours), e.g. stderr when our stdout is for --json output.
         self.passthrough_stdout: TextIO | None = None
         # While checks are asked together (see git_stack.evidence), the batch their reads are made in.
-        self.evidence: Evidence | None = None
+        self._evidence = _EvidenceContext()
+
+    @property
+    def evidence(self) -> Evidence | None:
+        return self._evidence.current
+
+    @evidence.setter
+    def evidence(self, current: Evidence | None) -> None:
+        self._evidence.current = current
 
     def plan(self) -> Plan:
         """A Plan that runs git as this client does."""
