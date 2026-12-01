@@ -90,9 +90,11 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   The merge checkpoint stores only the step and HEAD so it can advance without rewriting those
   inputs. A build that cherry-picks pins its plan on disk. Fast-forward changes to
   independent, linear sources can extend a previous build, and successful builds
-  reuse a detached worktree. A conflict in an existing integration keeps the
-  cache only if the failed step aborts and leaves a clean detached worktree. Existing stopped operations are recoverable. Sync records merged
-  source tips and stack selectors before untracking
+  reuse a detached worktree. Worktree creation and removal, cherry-picks, skips, and
+  aborts each run in their own Plan through the GitClient for that operation.
+  A conflict in an existing integration keeps the cache only if the failed step
+  aborts and leaves a clean detached worktree. Existing stopped operations are recoverable.
+  Sync records merged source tips and stack selectors before untracking
   them so a retry can recover the inputs, group scope and remote. A sync or pull that untracks a selected group's
   work above an integration keeps the group and remote in memory, and records them
   (`retry_groups`) only for the integrations it didn't publish: at its end, or as an error

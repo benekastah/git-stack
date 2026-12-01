@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import pytest
 from git_client import ConfigSet, ConfigUnset
+from git_client.plan import CherryPick, Plan, WorktreeAdd, WorktreeRemove
+from git_client.plan import Sequence as SequenceNode
 
 from git_stack import cli
 from git_stack import integrations as integration_module
@@ -21,6 +23,27 @@ from git_stack.stacks import StackNode, Stacks
 from tests import fake_gh
 from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo, captured_output
+
+
+@pytest.fixture
+def integration_write_nodes(monkeypatch: pytest.MonkeyPatch) -> list[type]:
+    """Record integration write nodes as their plans run against real Git."""
+    found: list[type] = []
+    execute = GitClient.execute_write_plan
+
+    def record(git: GitClient, plan: Plan, *commands: tuple[str, ...]) -> None:
+        try:
+            execute(git, plan, *commands)
+        finally:
+            state = plan.state()
+            found.extend(
+                type(node)
+                for node in (*state.ran, *state.failed)
+                if isinstance(node, CherryPick | SequenceNode | WorktreeAdd | WorktreeRemove)
+            )
+
+    monkeypatch.setattr(GitClient, "execute_write_plan", record)
+    return found
 
 
 def tip(repo: Repo, branch: str, *, remote: bool = False) -> str:
@@ -588,7 +611,7 @@ def test_integration_refresh_respects_merge_signature_verification(repo: Repo, g
     assert not any(call[0] == "cherry-pick" for call in git_calls)
 
 
-def test_releasing_the_cached_worktree_keeps_the_integration(repo: Repo) -> None:
+def test_releasing_the_cached_worktree_keeps_the_integration(repo: Repo, integration_write_nodes: list[type]) -> None:
     integration(repo)
     previous = tip(repo, "combined")
     path = Integrations(repo.client).path("combined")
@@ -598,6 +621,7 @@ def test_releasing_the_cached_worktree_keeps_the_integration(repo: Repo) -> None
 
     assert tip(repo, "combined") == previous
     assert not path.exists()
+    assert integration_write_nodes == [WorktreeAdd, WorktreeRemove]
 
 
 def test_integration_rebuilds_after_a_source_commit_is_amended(repo: Repo) -> None:
@@ -684,7 +708,7 @@ def test_integration_preserves_source_merge_edits_and_aborts_native_merge_confli
 
 
 def test_integration_reuses_its_worktree_after_aborting_a_conflicting_pick(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch, git_calls: list[GitCall]
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, git_calls: list[GitCall], integration_write_nodes: list[type]
 ) -> None:
     integration(repo)
     previous = tip(repo, "combined")
@@ -702,6 +726,26 @@ def test_integration_reuses_its_worktree_after_aborting_a_conflicting_pick(
     path = Integrations(repo.client).path("combined")
     assert not repo.git("status", "--porcelain", cwd=path)
     assert Integrations(repo.client).pending("combined") is None
+    assert integration_write_nodes == [WorktreeAdd, CherryPick, SequenceNode]
+
+
+def test_integration_skips_a_pick_that_is_already_applied(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, git_calls: list[GitCall], integration_write_nodes: list[type]
+) -> None:
+    integration(repo)
+    previous = tip(repo, "combined")
+    repo.git("switch", "two")
+    repo.commit("a", "one\n", "duplicate change")
+    # The path check normally rules out a replay touching another source's file.
+    monkeypatch.setattr(Integrations, "disjoint_source_paths", lambda _self, _root, _inputs: True)
+    git_calls.clear()
+
+    repo.stack("restack", "combined")
+
+    assert ["cherry-pick", "--skip"] in git_calls
+    assert tip(repo, "combined") == previous
+    assert Integrations(repo.client).pending("combined") is None
+    assert integration_write_nodes == [WorktreeAdd, CherryPick, SequenceNode]
 
 
 def test_retry_keeps_a_staged_resolution_from_a_legacy_build(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:

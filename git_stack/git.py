@@ -52,7 +52,6 @@ from git_client import (
     Worktree,
     apply,
     check_ref_format,
-    cherry_pick,
     config_get,
     config_get_colorbool,
     config_list,
@@ -73,9 +72,7 @@ from git_client import (
     status,
     switch,
     symbolic_ref,
-    worktree_add,
     worktree_list,
-    worktree_remove,
 )
 from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
@@ -95,11 +92,14 @@ from git_client.plan import (
     RevList,
     Switch,
     UpdateRef,
+    WorktreeAdd,
+    WorktreeRemove,
     WriteConfig,
 )
 from git_client.plan import DiffTree as DiffTreeNode
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
+from git_client.plan import Sequence as SequenceNode
 
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence
@@ -1592,15 +1592,15 @@ class GitClient:
 
     def add_detached_worktree(self, path: pathlib.Path, commit: str) -> None:
         """Make a worktree at path, with HEAD detached at commit."""
-        self._ran(("worktree", "add"))
-        with git_errors():
-            worktree_add(self._git, path, parse_revision(commit), detach=True)
+        plan = self.plan()
+        plan.add(WorktreeAdd(path, parse_revision(commit), detach=True))
+        self.execute_write_plan(plan, ("worktree", "add"))
 
     def remove_worktree(self, path: pathlib.Path, *, force: bool) -> None:
         """Remove the worktree at path."""
-        self._ran(("worktree", "remove"))
-        with git_errors():
-            worktree_remove(self._git, path, force=force)
+        plan = self.plan()
+        plan.add(WorktreeRemove(path, force=force))
+        self.execute_write_plan(plan, ("worktree", "remove"))
 
     def merge_no_ff(self, commit: str, message: str) -> None:
         """Merge commit, always with a merge commit, whose message is message."""
@@ -1610,25 +1610,22 @@ class GitClient:
 
     def pick(self, commit: str) -> None:
         """Cherry-pick commit, noting where it came from, even if it's empty."""
-        self._ran(("cherry-pick",))
-        with git_errors():
-            cherry_pick(self._git, parse_revision(commit), record_origin=True, allow_empty=True)
+        plan = self.plan()
+        plan.add(CherryPick(parse_revision(commit), record_origin=True, allow_empty=True))
+        self.execute_write_plan(plan, ("cherry-pick",))
 
     def skip_pick(self) -> None:
         """Skip the commit a stopped cherry-pick can't apply."""
-        self._ran(("cherry-pick",))
-        with git_errors():
-            cherry_pick(self._git, action="skip")
+        plan = self.plan()
+        plan.add(SequenceNode("cherry-pick", "skip"))
+        self.execute_write_plan(plan, ("cherry-pick",))
 
     def abort(self, command: Literal["merge", "cherry-pick"]) -> bool:
         """Abort a stopped merge or cherry-pick: whether it did."""
-        self._ran((command,))
+        plan = self.plan()
+        plan.add(SequenceNode(command, "abort"))
         try:
-            with git_errors():
-                if command == "merge":
-                    merge(self._git, action="abort")
-                else:
-                    cherry_pick(self._git, action="abort")
+            self.execute_write_plan(plan, (command,))
         except StackError:
             return False
         return True
