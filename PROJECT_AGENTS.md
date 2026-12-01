@@ -140,7 +140,9 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   expanding `Map`: it runs the check, and where the check stopped returns the nodes it wanted (which
   join the plan, shared by the checks that want the same one) and a `Map` of them that records their
   answers and runs the check again, till it finishes; one that raises has `Failed`, and its caller asks
-  it itself when it's its turn. `ask` adds checks to a plan of its own and executes it. A check is the
+  it itself when it's its turn. `ask` adds checks to a plan of its own and executes it; a read that
+  fails fails only the checks waiting for it (a plan runs the rest), which run once more without the
+  Evidence, so the error is the one they raise alone. A check is the
   same function of the same reads, so what it decides doesn't change, only the processes it starts.
   `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
   the first is synced; a branch is judged against the commits it has then: one whose parent took

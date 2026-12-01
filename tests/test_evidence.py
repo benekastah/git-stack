@@ -104,6 +104,27 @@ def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, 
     assert asked == ["asked"]
 
 
+def test_a_failing_read_costs_only_the_checks_that_wait_for_it(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    good, bad = Revisions("refs/heads/main"), Revisions("refs/heads/nonexistent")
+    asked: list[str] = []
+
+    def counting(walk: Revisions, name: str) -> Callable[[], int]:
+        def check() -> int:
+            if not evidence.disabled:
+                return evidence.read(("count", walk), lambda: RevCount(walk), int)
+            asked.append(name)
+            return -1
+
+        return check
+
+    results = ask(evidence, client.git, {"good": counting(good, "good"), "bad": counting(bad, "bad")})
+
+    # The good check kept its answer from the plan; only the one that waited for the failed read ran again.
+    assert results == {"good": int(repo.git("rev-list", "--count", "main")), "bad": -1}
+    assert asked == ["bad"]
+
+
 def test_reads_several_checks_want_are_in_the_plan_once_each(
     repo: Repo, client: StackClient, git_calls: list[GitCall]
 ) -> None:

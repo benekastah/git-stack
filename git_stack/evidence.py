@@ -128,20 +128,25 @@ def ask[K, T](evidence: Evidence, client: Client, checks: dict[K, Callable[[], T
     """Run every check, with the reads they want answered together by one plan, and return the results of
     those that finished.
 
-    If the plan fails (a read fails), each check runs once more without the Evidence, as it would have.
-    A check that fails some other way has no result: the caller runs it itself, when it's its turn,
-    which raises the same error then."""
+    A read that fails fails only the checks that wait for it (a plan runs the rest): those run once more
+    without the Evidence, as they would have, so the error is the one they raise alone. A check that fails
+    some other way has no result: the caller runs it itself, when it's its turn, which raises the same
+    error then."""
     plan = evidence.new_plan()
     nodes = add_checks(plan, evidence, client, checks)
+    failed = False
     try:
         plan.execute()
     except ExecutionException:
+        failed = True
         evidence.disabled = True
-        results: dict[K, T] = {}
-        for key, check in checks.items():
+    results: dict[K, T] = {}
+    for key, node in nodes.items():
+        if node.done and not isinstance(value := node.get(), Failed):
+            results[key] = value
+        elif failed and not node.done:
             try:
-                results[key] = check()
+                results[key] = checks[key]()
             except Exception:  # noqa: BLE001, S112 -- as above
                 continue
-        return results
-    return {key: value for key, node in nodes.items() if not isinstance(value := node.get(), Failed)}
+    return results
