@@ -165,3 +165,19 @@ Before writing code, the first commit of the `sync` PR is the test harness: the 
 tests for `sync` (with the pins left where they are) and a test that runs `sync` through every
 branch of the classification (merged, reverted, landed as patches, blocked by a worktree, pulled,
 pushed), so the port is checked against what it does today.
+
+## After the port: less performance testing
+
+(The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,
+py-git-client is responsible for how many processes a plan starts, so git-stack can drop most of its own
+performance testing, as long as it uses the API correctly:
+
+- Remove the operation-count tests (`tests/test_operations_*.py`, their pins, and `tests/large/`'s re-run
+  of them), `tests/operations.py`'s `expect_operations`, and the `performance-tests` job in `project.yml`.
+- Keep what tests *using the API correctly*, which no library test can: that a command asks for a
+  branch's reads in one round rather than one branch at a time (the `Evidence` tests in
+  `tests/test_evidence.py` are of this kind), and the tests of what falls back when a plan fails.
+- Keep the performance log (`stack.perfLog`): it reports a real run, which is how a regression in the library
+  or in how a command uses it gets found.
+
+The tags `before-py-git-client-0.1.0` and one after the port are for comparing real runs, not tests.
