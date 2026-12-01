@@ -1,6 +1,7 @@
 import enum
+import errno
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from git_client import CommitPatches, DiffPatch, Revisions, parse_revision
 
@@ -129,7 +130,7 @@ class GitAdapter:
             return False
         landed, squashed, own = (
             {patch_id for patch_id, _ in patches}
-            for patches in git.commit_patch_ids(
+            for patches in self._candidate_patch_ids(
                 # Only the parent's commits that touch the same files can match.
                 CommitPatches(
                     Revisions(parent_tip, exclude=f"refs/heads/{branch}", merges=False, paths=files), full_diff=True
@@ -185,7 +186,6 @@ class GitAdapter:
 
     def reverts_since(self, tip: str, base: str, parent_tip: str, merges: tuple[str, ...]) -> list[str]:
         """reverts, for a branch at tip built on base, and parent at parent_tip."""
-        git = self.git
         files = self.changed_files(base, tip)
         if not files:
             return []
@@ -198,7 +198,7 @@ class GitAdapter:
             (parse_revision(base), parse_revision(tip)),
             *((parse_revision(f"{m}^"), parse_revision(m)) for m in merges),
         ]
-        own_done, own_undone, *landing_patches, since = git.commit_patch_ids(
+        own_done, own_undone, *landing_patches, since = self._candidate_patch_ids(
             CommitPatches(own, context=0),
             CommitPatches(own, reverse=True, context=0),
             *(DiffPatch((old, new), reverse=reverse, context=0) for old, new in landings for reverse in (False, True)),
@@ -228,6 +228,25 @@ class GitAdapter:
                 reverts.append(commit)
             decided |= undecided | doing.get(patch, set())
         return reverts
+
+    def _candidate_patch_ids(self, *specs: CommitPatches | DiffPatch) -> list[list[tuple[str, str]]]:
+        """Compare complete patches even if Git cannot launch with the candidate path filter."""
+        try:
+            return self.git.commit_patch_ids(*specs)
+        except OSError as error:
+            if error.errno != errno.E2BIG:
+                raise
+            # Full diffs include paths in the patch IDs. Dropping their path
+            # filters broadens the candidate search without trimming any patch.
+            unfiltered = tuple(
+                replace(spec, revisions=replace(spec.revisions, paths=()))
+                if isinstance(spec, CommitPatches) and spec.full_diff and spec.revisions.paths
+                else spec
+                for spec in specs
+            )
+            if unfiltered == specs:
+                raise
+            return self.git.commit_patch_ids(*unfiltered)
 
     def changed_files(self, base: str, rev: str) -> list[str]:
         """The files rev changes since base, from the top of the worktree, as
