@@ -33,7 +33,7 @@ SYNC_NOTHING = {1: (7, 1), 3: (7, 1), 10: (7, 1)}
 # With --prs, sync also updates descriptions and links the surviving PRs.
 SYNC_BOTTOM_MERGED = {1: (28, 1), 3: (47, 13), 10: (61, 13)}
 # gh is asked twice, however many pull requests there are.
-IMPORT = {1: (12, 2), 3: (24, 2), 10: (66, 2)}
+IMPORT = {1: (8, 2), 3: (12, 2), 10: (26, 2)}
 # info asks GitHub about all the branches in one request.
 INFO = {1: (3, 1), 3: (3, 1), 10: (3, 1)}
 

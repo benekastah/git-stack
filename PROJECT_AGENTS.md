@@ -131,22 +131,27 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
   its commit IDs describe an unmodified history graph.
-- `git_stack/evidence.py` answers the reads many checks need together with one `GitClient.plan()`
-  (a py-git-client `Plan`). `sync` (`StackClient.classify`) asks the adapter whether every branch has
-  landed in its parent before the first is synced: while `GitClient.evidence` is set, a read that
-  takes a git process (a merge tree, patch ids, the files changed, a walk) looks for its answer there,
-  and if it isn't, notes the read and raises `NeedsEvidence`, which ends that one check; `ask` runs the
-  checks that stopped again once a Plan has answered what they all wanted (a round's reads of one kind
-  are one process). A check is the same function of the same reads, so what it decides doesn't change,
-  only the processes it starts. A branch is judged against the commits it has when `sync` starts: one
-  whose parent took commits from its upstream (`SyncState.changed`) or was untracked is asked again
-  when its turn comes. `restack` asks the same for the branches it selects, and so do `push`, `prs`
-  and the integration refresh (`StackClient.skip_merged`, `classify_together`): the branches whose
-  parent has moved since their recorded base are asked together, so a stack whose branches all
-  changed starts the checks' processes once, not per branch (the others have nothing to read, and a
-  Plan costs a process of its own: fewer than two asking for a read are asked one at a time). A read
-  added to `GitClient` that starts a process asks `self.evidence` first.
-  `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
+- `git_stack/evidence.py` puts checks that read git into a `GitClient.plan()` (a py-git-client `Plan`) as
+  nodes, so their reads are answered together, with each other's and the plan's. A check is an
+  ordinary function (`GitAdapter.merge_state`) that reads through `GitClient`; while
+  `GitClient.evidence` is set, a read that takes a git process (a merge tree, patch ids, the files
+  changed, a walk) looks for its answer in the `Evidence`, and if it isn't there, notes the read as a
+  node and raises `NeedsEvidence`, which ends that run of the check. `add_checks` adds each check as an
+  expanding `Map`: it runs the check, and where the check stopped returns the nodes it wanted (which
+  join the plan, shared by the checks that want the same one) and a `Map` of them that records their
+  answers and runs the check again, till it finishes; one that raises has `Failed`, and its caller asks
+  it itself when it's its turn. `ask` adds checks to a plan of its own and executes it. A check is the
+  same function of the same reads, so what it decides doesn't change, only the processes it starts.
+  `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
+  the first is synced; a branch is judged against the commits it has then: one whose parent took
+  commits from its upstream (`SyncState.changed`) or was untracked is asked again when its turn comes.
+  `restack` asks the same for the branches it selects, and so do `push`, `prs` and the integration
+  refresh (`StackClient.skip_merged`, `classify_together`): the branches whose parent has moved since
+  their recorded base are asked together, so a stack whose branches all changed starts the checks'
+  processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
+  plan before the writes that may change what they read. A read added to `GitClient` that starts a
+  process asks `self.evidence` first.
+`sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
   (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
   (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't
   unmerged, flushes the ones before it, so each such branch still sees its parent restacked.

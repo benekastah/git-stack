@@ -25,7 +25,7 @@ RESTACK_BEHIND = {1: 2, 3: 20, 10: 27}
 # check of whether it has landed in its parent: the checks of all the branches are asked together.
 # What grows is the rebase of each (they don't follow one another in history, so aren't one chain) and
 # its writes.
-RESTACK_EACH_CHANGED = {1: 2, 3: 25, 10: 88}
+RESTACK_EACH_CHANGED = {1: 2, 3: 18, 10: 60}
 # The ancestry of an up-to-date stack is checked in process.
 RESTACK_UP_TO_DATE = {1: 2, 3: 2, 10: 2}
 # Pull and clean end by printing the stack, asking `git config --get-colorbool` whether to color it.
@@ -153,7 +153,7 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 PUSH_REWRITTEN = {1: 7, 3: 9, 10: 16}
 # `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
 # to its upstream and has its base, pulled tip and upstream recorded.
-PUSH_AFTER_REMOTE_REBASE = {1: 28, 3: 59, 10: 164}
+PUSH_AFTER_REMOTE_REBASE = {1: 25, 3: 50, 10: 134}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
 PUSH_GROUP_MAIN_MOVED = {2: 19, 5: 31}

@@ -5,11 +5,11 @@ from collections.abc import Callable
 
 import pytest
 from git_client import Revisions
-from git_client.plan import RevCount
+from git_client.plan import RevCount, RevParse
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
-from git_stack.evidence import Evidence, NeedsEvidence, ask
+from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
 from tests.helpers import Repo
@@ -24,12 +24,7 @@ def merge_states(client: StackClient, pairs: list[tuple[str, str]], batched: boo
     with client.git.snapshot():
         if not batched:
             return {pair: check() for pair, check in checks.items()}
-        evidence = Evidence(client.git.plan)
-        client.git.evidence = evidence
-        try:
-            return dict(ask(evidence, checks))
-        finally:
-            client.git.evidence = None
+        return dict(ask(Evidence(client.git.plan), client.git, checks))
 
 
 def landed_stack(repo: Repo) -> list[tuple[str, str]]:
@@ -90,7 +85,7 @@ def test_a_check_that_fails_has_no_answer_for_its_caller_to_ask_again(repo: Repo
     def fails() -> str:
         raise RuntimeError("boom")
 
-    assert ask(evidence, {"fails": fails, "works": lambda: "yes"}) == {"works": "yes"}
+    assert ask(evidence, client.git, {"fails": fails, "works": lambda: "yes"}) == {"works": "yes"}
 
 
 def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, client: StackClient) -> None:
@@ -104,30 +99,43 @@ def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, 
         asked.append("asked")
         return "answered"
 
-    assert ask(evidence, {"check": check}) == {"check": "answered"}
+    assert ask(evidence, client.git, {"check": check}) == {"check": "answered"}
     assert evidence.disabled
     assert asked == ["asked"]
 
 
-def test_reads_wanted_together_are_asked_in_one_round(repo: Repo, client: StackClient) -> None:
+def test_reads_several_checks_want_are_in_the_plan_once_each(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """Two checks that want the same walk share one read, and a check that wants it after another
+    answered it finds the answer."""
     evidence = Evidence(client.git.plan)
-    walks = [Revisions("refs/heads/main"), Revisions("HEAD")]
-    rounds: list[int] = []
-    settle = evidence.settle
+    walk = Revisions("refs/heads/main")
 
-    def counting() -> bool:
-        rounds.append(len(evidence._wanted))  # pyright: ignore[reportPrivateUsage]
-        return settle()
+    def check() -> int:
+        return evidence.read(("count", walk), lambda: RevCount(walk), int)
 
-    evidence.settle = counting  # type: ignore[method-assign]
+    git_calls.clear()
+    results = ask(evidence, client.git, {1: check, 2: check, 3: check})
 
-    def check(walk: Revisions) -> Callable[[], int]:
-        return lambda: evidence.read(("count", walk), lambda: RevCount(walk), int)
+    assert results == dict.fromkeys((1, 2, 3), int(repo.git("rev-list", "--count", "main")))
+    assert len([call for call in git_calls if call[:1] == ["rev-list"]]) <= 1
 
-    results = ask(evidence, {i: check(walk) for i, walk in enumerate(walks)})
 
-    assert results == {0: int(repo.git("rev-list", "--count", "main")), 1: int(repo.git("rev-list", "--count", "HEAD"))}
-    assert rounds == [2]
+def test_checks_are_nodes_that_join_a_plan_with_other_nodes(repo: Repo, client: StackClient) -> None:
+    """A plan holding other reads too runs the checks' reads with them, and each check's result is its node's."""
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/main")
+    plan = client.git.plan()
+    head = plan.add(RevParse("HEAD"))
+
+    nodes = add_checks(
+        plan, evidence, client.git, {"count": lambda: evidence.read(("count", walk), lambda: RevCount(walk), int)}
+    )
+    plan.execute()
+
+    assert nodes["count"].get() == int(repo.git("rev-list", "--count", "main"))
+    assert head.get() == repo.git("rev-parse", "HEAD")
 
 
 def test_a_read_that_isnt_answered_stops_its_check(repo: Repo, client: StackClient) -> None:
@@ -137,26 +145,8 @@ def test_a_read_that_isnt_answered_stops_its_check(repo: Repo, client: StackClie
     with pytest.raises(NeedsEvidence):
         evidence.read(("count", walk), lambda: RevCount(walk), int)
 
-    assert evidence.settle()
-    assert evidence.read(("count", walk), lambda: RevCount(walk), int) > 0
-
-
-def test_a_single_check_wanting_a_read_isnt_batched_when_a_batch_needs_two(repo: Repo, client: StackClient) -> None:
-    evidence = Evidence(client.git.plan)
-    walk = Revisions("refs/heads/nonexistent")
-    asked: list[str] = []
-
-    def check() -> str:
-        if not evidence.disabled:
-            evidence.read(("count", walk), lambda: RevCount(walk), int)
-        asked.append("asked")
-        return "answered"
-
-    assert ask(evidence, {"check": check}, at_least=2) == {"check": "answered"}
-    # It ran without the Evidence, with no Plan: nothing was executed that could fail.
-    assert evidence.disabled
-    assert not evidence.answers
-    assert asked == ["asked"]
+    assert [key for key, _, _ in evidence.take()] == [("count", walk)]
+    assert evidence.take() == []
 
 
 def test_skipping_merged_branches_leaves_what_it_does_one_branch_at_a_time(

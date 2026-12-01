@@ -1,4 +1,4 @@
-"""Answering the reads a batch of branch checks need together, with one git_client Plan.
+"""Checks that read git, added to a git_client Plan as nodes, so their reads are answered together.
 
 `sync` asks, for each branch, whether its changes have landed in its parent: reads of git (a
 merge, the patches of the commits, the files changed) that take a git process each, and that one
@@ -6,31 +6,56 @@ branch's check asks only after another read answers (`landed` is `contained_in(.
 landed_as_patches(...)`). Run one branch at a time, `n` branches start `n` times as many processes
 as the Plan's batch forms need.
 
-An Evidence is the memory those reads are kept in, and the batch they're asked in: while
-`GitClient.evidence` is set, each such read looks for its answer there, and if it isn't, notes the
-read it wants and raises NeedsEvidence, which ends that one check. `ask` runs checks the way
-`sync` would run them, collects what they all wanted, has a Plan answer it (a round's reads of
-one kind are one git process, or none), and runs the checks that stopped again, until none does.
+A check here is an ordinary function (`GitAdapter.merge_state`, say) that reads through `GitClient`.
+While `GitClient.evidence` is set, each of its reads that starts a git process looks for its answer
+in an Evidence, and if it isn't there, notes the read it wants (a Plan node) and raises
+NeedsEvidence, which ends the check. `add_checks` puts a check in a Plan as an expanding `Map`: it runs
+the check, and where the check stopped, returns the nodes it wanted, which join the plan, and a `Map` of
+them that records their answers and runs the check again, until it finishes. Every check's reads of
+one round are in the plan together, and so are the reads of anything else the plan holds.
+
 A check is the same function of the same reads as before, so what it decides doesn't change, only how
 many processes it starts; a read made later, with other commits, is not in the memory and is asked
 as it always was.
+
+A check runs inside a `Map`, which the plan takes to read and write nothing: add checks to a plan
+before the writes that may change what they read, or after them with `after=`.
 """
 
+import functools
 from collections.abc import Callable, Hashable, Sequence
-from typing import Any
+from typing import Any, Protocol, cast
 
-from git_client.plan import ExecutionException, Node, Plan
+from git_client.plan import ExecutionException, Map, Node, Plan
 
 
 class NeedsEvidence(Exception):
     """A read the check needs isn't in the Evidence yet: it's been noted, to be asked with the others'."""
 
 
+class Failed:
+    """What a check that raised has, instead of a result: the caller runs the check itself when it's its
+    turn, which raises the same error then."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+
+class Client(Protocol):
+    """Where checks find their Evidence: a GitClient."""
+
+    evidence: Evidence | None
+
+
 class Evidence:
-    def __init__(self, plan: Callable[[], Plan]) -> None:
-        self._plan = plan
+    def __init__(self, new_plan: Callable[[], Plan]) -> None:
+        self.new_plan = new_plan
         self.answers: dict[Hashable, Any] = {}
-        self._wanted: dict[Hashable, tuple[Node[Any], Callable[[Any], Any]]] = {}
+        # Every read ever wanted, as a node (made once, so two checks wanting one share it), and
+        # how its result becomes the answer.
+        self._nodes: dict[Hashable, tuple[Node[Any], Callable[[Any], Any]]] = {}
+        # The reads the check that is running wants, in order.
+        self._wanted: list[Hashable] = []
         # Set once a Plan failed: every read is then asked as it always was, one at a time, which
         # raises the same errors as without an Evidence.
         self.disabled = False
@@ -40,8 +65,7 @@ class Evidence:
         if key in self.answers:
             answer: T = self.answers[key]
             return answer
-        if key not in self._wanted:
-            self._wanted[key] = (node(), convert)
+        self._want(key, node, convert)
         raise NeedsEvidence
 
     def read_all[T](self, reads: Sequence[tuple[Hashable, Callable[[], Node[Any]], Callable[[Any], T]]]) -> list[T]:
@@ -49,63 +73,75 @@ class Evidence:
         so a check that needs three reads has them asked in one round, not three."""
         missing = False
         for key, node, convert in reads:
-            if key not in self.answers and key not in self._wanted:
-                self._wanted[key] = (node(), convert)
-            missing = missing or key not in self.answers
+            if key not in self.answers:
+                self._want(key, node, convert)
+                missing = True
         if missing:
             raise NeedsEvidence
         return [self.answers[key] for key, _, _ in reads]
 
-    def settle(self) -> bool:
-        """Have a Plan answer every read wanted. False if it couldn't (the reads are then asked one
-        at a time, and the checks raise whatever git says)."""
-        wanted, self._wanted = self._wanted, {}
-        if not wanted:
-            return True
-        plan = self._plan()
-        for node, _ in wanted.values():
-            plan.add(node)
+    def _want(self, key: Hashable, node: Callable[[], Node[Any]], convert: Callable[[Any], Any]) -> None:
+        if key not in self._nodes:
+            self._nodes[key] = (node(), convert)
+        if key not in self._wanted:
+            self._wanted.append(key)
+
+    def take(self) -> list[tuple[Hashable, Node[Any], Callable[[Any], Any]]]:
+        """The reads the check that just stopped wanted, to be added to the plan."""
+        wanted, self._wanted = self._wanted, []
+        return [(key, *self._nodes[key]) for key in wanted]
+
+
+def add_checks[K, T](
+    plan: Plan, evidence: Evidence, client: Client, checks: dict[K, Callable[[], T]]
+) -> dict[K, Node[T | Failed]]:
+    """Add each check to plan as a node, whose result is what the check returns, or Failed for one that
+    raised. The reads they want are added as they're found, a round at a time."""
+
+    def run(check: Callable[[], T]) -> T | Failed | Node[Any]:
+        client.evidence = evidence
         try:
-            plan.execute()
-        except ExecutionException:
-            self.disabled = True
-            return False
-        for key, (node, convert) in wanted.items():
-            self.answers[key] = convert(node.get())
-        return True
+            return check()
+        except NeedsEvidence:
+            wanted = evidence.take()
+            return Map(
+                functools.partial(resume, check, [(key, convert) for key, _, convert in wanted]),
+                *(node for _, node, _ in wanted),
+            )
+        except Exception as error:  # noqa: BLE001 -- raised again, where it did before, by the caller's own run
+            return Failed(error)
+        finally:
+            client.evidence = None
+
+    def resume(check: Callable[[], T], keys: list[tuple[Hashable, Callable[[Any], Any]]], *results: Any) -> Any:
+        for (key, convert), result in zip(keys, results, strict=True):
+            evidence.answers[key] = convert(result)
+        return run(check)
+
+    return cast(
+        "dict[K, Node[T | Failed]]",
+        {key: plan.add(Map(functools.partial(run, check))) for key, check in checks.items()},
+    )
 
 
-def ask[K, T](evidence: Evidence, checks: dict[K, Callable[[], T]], *, at_least: int = 1) -> dict[K, T]:
-    """Run every check, answering the reads they want together, a round at a time.
+def ask[K, T](evidence: Evidence, client: Client, checks: dict[K, Callable[[], T]]) -> dict[K, T]:
+    """Run every check, with the reads they want answered together by one plan, and return the results of
+    those that finished.
 
-    A check that stops (NeedsEvidence) runs again once its reads are answered. If the reads can't
-    be answered together (a Plan failed), each remaining check runs once more without the Evidence.
-    If fewer than `at_least` checks want a read in the first round, there is nothing to batch (a Plan
-    has a process of its own to start, which one check's reads wouldn't save): they're run without the
-    Evidence, as if it had failed.
-
+    If the plan fails (a read fails), each check runs once more without the Evidence, as it would have.
     A check that fails some other way has no result: the caller runs it itself, when it's its turn,
     which raises the same error then."""
-    results: dict[K, T] = {}
-    pending = dict(checks)
-    while pending:
-        stopped: dict[K, Callable[[], T]] = {}
-        for key, check in pending.items():
+    plan = evidence.new_plan()
+    nodes = add_checks(plan, evidence, client, checks)
+    try:
+        plan.execute()
+    except ExecutionException:
+        evidence.disabled = True
+        results: dict[K, T] = {}
+        for key, check in checks.items():
             try:
                 results[key] = check()
-            except NeedsEvidence:
-                stopped[key] = check
-            except Exception:  # noqa: BLE001, S112 -- raised again, where it did before, by the caller's own run
+            except Exception:  # noqa: BLE001, S112 -- as above
                 continue
-        if not stopped:
-            break
-        if (len(stopped) < at_least and not evidence.answers) or not evidence.settle():
-            evidence.disabled = True
-            for key, check in stopped.items():
-                try:
-                    results[key] = check()
-                except Exception:  # noqa: BLE001, S112 -- as above
-                    continue
-            break
-        pending = stopped
-    return results
+        return results
+    return {key: value for key, node in nodes.items() if not isinstance(value := node.get(), Failed)}

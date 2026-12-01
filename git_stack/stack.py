@@ -2562,26 +2562,19 @@ class StackClient(StackCore):
                 (branch, parent): functools.partial(adapter.merge_state, branch, parent)
                 for branch, parent, adapter in pairs
                 if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
-            },
-            at_least=2,
+            }
         )
 
     def ask_merge_states(
-        self, checks: dict[tuple[str, str], Callable[[], MergeState]], *, at_least: int = 1
+        self, checks: dict[tuple[str, str], Callable[[], MergeState]]
     ) -> dict[tuple[str, str], MergeState]:
         """Run the merge-state checks of several (branch, parent) pairs together: the reads that take a git
         process each are answered for every branch at once, a round at a time (see git_stack.evidence). A
         pair whose check fails is left out, for its caller to ask when it's its turn and raise what it
-        raises then. Unless at_least of them want a read, they're asked one at a time, which
-        starts no more processes than a Plan would."""
+        raises then."""
         if len(checks) < 2:
             return {}
-        evidence = Evidence(self.git.plan)
-        self.git.evidence = evidence
-        try:
-            return ask(evidence, checks, at_least=at_least)
-        finally:
-            self.git.evidence = None
+        return ask(Evidence(self.git.plan), self.git, checks)
 
     def source_retirement(
         self,
