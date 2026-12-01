@@ -1272,13 +1272,13 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
 
 
-def hook_pushing(repo: Repo, stdout: str, stderr: str, status: int = 0) -> None:
-    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\necho {stdout}\necho {stderr} >&2\nexit {status}\n")
+def hook(repo: Repo, script: str) -> None:
+    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\n{script}\n")
 
 
 def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(repo: Repo) -> None:
     repo.make_stack()
-    hook_pushing(repo, "HOOK-STDOUT", "HOOK-STDERR")
+    hook(repo, "echo HOOK-STDOUT; echo HOOK-STDERR >&2")
 
     result = repo.stack("push")
 
@@ -1286,12 +1286,25 @@ def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(re
     assert "HOOK-STDERR" in result.stderr
     assert "\t" not in result.stdout
     assert "Done" not in result.stdout.splitlines()
+    assert "To " not in result.stdout
 
 
-def test_push_shows_a_failing_hooks_output_in_json_mode(repo: Repo) -> None:
+def test_push_keeps_hook_output_that_looks_like_gits_report(repo: Repo) -> None:
     repo.make_stack()
-    hook_pushing(repo, "HOOK-STDOUT", "REFUSED-BY-HOOK", status=1)
+    hook(repo, "printf 'Done\\nTo x\\n \\tindented\\n'")
 
-    result = repo.stack("push", "--json", expect_success=False)
+    result = repo.stack("push")
+
+    assert result.stdout.startswith("Done\nTo x\n \tindented\n")
+    assert repo.origin.as_posix() not in result.stdout
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo REFUSED-BY-HOOK >&2; exit 1")
+
+    result = repo.stack("push", *(["--json"] if json_mode else []), expect_success=False)
 
     assert "REFUSED-BY-HOOK" in result.stderr
+    assert "HOOK-STDOUT" in (result.stderr if json_mode else result.stdout)

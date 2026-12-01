@@ -1,6 +1,5 @@
 import os
 import pathlib
-import re
 import sys
 import threading
 import uuid
@@ -1246,11 +1245,14 @@ class GitClient:
         """Delete ref on remote, failing if it no longer points at tip."""
         try:
             with git_errors():
-                self._print_hook_output(
-                    push(
+                try:
+                    result = push(
                         self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify, inherit_output=True
                     )
-                )
+                except GitError as error:
+                    self._print_stdout(error.stdout or "")
+                    raise
+                self._print_hook_output(result)
         except StackError:
             return False
         finally:
@@ -1545,6 +1547,9 @@ class GitClient:
                     self._print_hook_output(rejected.result)
                     self._show_refs(rejected.result)
                     return False
+                except GitError as error:
+                    self._print_stdout(error.stdout or "")
+                    raise
             self._print_hook_output(result)
         except StackError:
             return False
@@ -1961,21 +1966,34 @@ class GitClient:
         print(result.stderr or "", end="", file=sys.stderr)
 
     def _print_hook_output(self, result: PushResult) -> None:
-        """Show what the pre-push hook printed to stdout, which git's own report (--porcelain, which the
-        library parses) is mixed into: the report isn't shown, only the refs a rejection names are."""
-        report = re.compile(r"[ +\-*=!]\t|Done$")
-        lines = (result.stdout or "").splitlines(keepends=True)
-        for i, line in enumerate(lines):
-            text = line.rstrip("\n")
-            is_destination = text.startswith("To ") and i + 1 < len(lines) and report.match(lines[i + 1].rstrip("\n"))
-            if not (report.match(text) or is_destination):
-                print(line, end="", file=self.passthrough_stdout or sys.stdout)
+        """Show what the pre-push hook printed to stdout. Git's own report (--porcelain, which the
+        library parses) follows it there, as `To <url>`, a line for each ref and `Done`, for each
+        destination: it isn't shown (see _show_refs)."""
+        self._print_stdout(_without_report(result))
+
+    def _print_stdout(self, text: str) -> None:
+        print(text, end="", file=self.passthrough_stdout or sys.stdout)
 
     def _print(self, result: PushResult) -> None:
         """Show what a push printed, as it would have if it went to the terminal."""
         # None where git printed it itself (inherit_output).
         print(result.stdout or "", end="", file=self.passthrough_stdout or sys.stdout)
         print(result.stderr or "", end="", file=sys.stderr)
+
+
+def _without_report(result: PushResult) -> str:
+    """result's stdout without git's report of each destination (from its `To <url>` line through `Done`),
+    which comes after the hook's output, whether or not that ends in a newline."""
+    kept: list[str] = []
+    rest = result.stdout or ""
+    for destination in result.destinations:
+        start = rest.find(f"To {destination.url}\n")
+        if start < 0:
+            continue
+        kept.append(rest[:start])
+        end = rest.find("\nDone\n", start)
+        rest = rest[end + len("\nDone\n") :] if end >= 0 else ""
+    return "".join(kept) + rest
 
 
 def _identity(commit: Commit) -> str:
