@@ -307,7 +307,6 @@ class GitClient:
         self,
         *,
         cache: GitCache | None = None,
-        object_id_length: int | None = None,
         literal_history: bool = False,
         config: Mapping[str, str] | None = None,
         backend: Backend = Backend.SMART,
@@ -317,7 +316,6 @@ class GitClient:
             program=self._git.program,
             performance=self._git.performance,
             cache=cache,
-            object_id_length=object_id_length,
             literal_history=literal_history,
             config=config,
             backend=backend,
@@ -1901,12 +1899,8 @@ class GitClient:
         --name-only`): from the top of the worktree, and taken literally."""
         if not specs:
             return []
-        # libgit2 opens SHA-1 repositories. For other formats, let Git tell the library.
-        git = self._git_with(
-            cache=self._git.cache, object_id_length=40 if self._open_repository() is not None else None
-        )
         with git_errors():
-            return patch_id(git, list(specs))
+            return patch_id(self._git, list(specs))
 
     def identity_counts(self, revisions: Revisions) -> Counter[str]:
         """Count commit identities, including repeated author, date and subject."""
