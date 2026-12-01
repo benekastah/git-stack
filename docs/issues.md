@@ -112,10 +112,3 @@ command lines, though every call is a typed function now; the typed methods also
 the command where `rebase`, `push` and `fetch` call it after. A typed `_forgets(refs=..., worktrees=...)`
 called the same way everywhere would be simpler. `ProcessEnv` likewise has no production caller of
 `adding`, so it adds nothing to what gh starts with.
-
-## A pre-push hook's output with no final newline shows git's push report
-
-Git prints its `--porcelain` report right after the hook's stdout, so a hook whose last line has no
-newline gets `To <url>` glued to it; py-git-client then can't parse that destination, and git-stack
-can't tell which part of the output is the report, so `push` prints it all, report included. A hook
-that ends its lines is unaffected.

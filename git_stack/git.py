@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import sys
 import threading
 import uuid
@@ -1250,9 +1251,9 @@ class GitClient:
                         self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify, inherit_output=True
                     )
                 except GitError as error:
-                    self._print_stdout(error.stdout or "")
+                    self._print_stdout(_without_report(error.stdout or ""))
                     raise
-                self._print_hook_output(result)
+                self._print(result)
         except StackError:
             return False
         finally:
@@ -1544,13 +1545,13 @@ class GitClient:
                         inherit_output=True,
                     )
                 except PushRejectedError as rejected:
-                    self._print_hook_output(rejected.result)
+                    self._print(rejected.result)
                     self._show_refs(rejected.result)
                     return False
                 except GitError as error:
-                    self._print_stdout(error.stdout or "")
+                    self._print_stdout(_without_report(error.stdout or ""))
                     raise
-            self._print_hook_output(result)
+            self._print(result)
         except StackError:
             return False
         finally:
@@ -1582,6 +1583,9 @@ class GitClient:
                     )
                 except PushRejectedError as rejected:
                     result = rejected.result
+                except GitError as error:
+                    self._print_stdout(_without_report(error.stdout or ""))
+                    raise
             self._print(result)
             return result
         finally:
@@ -1965,35 +1969,26 @@ class GitClient:
                 )
         print(result.stderr or "", end="", file=sys.stderr)
 
-    def _print_hook_output(self, result: PushResult) -> None:
-        """Show what the pre-push hook printed to stdout. Git's own report (--porcelain, which the
-        library parses) follows it there, as `To <url>`, a line for each ref and `Done`, for each
-        destination: it isn't shown (see _show_refs)."""
-        self._print_stdout(_without_report(result))
+    def _print(self, result: PushResult) -> None:
+        """Show what a push printed as it would have gone to the terminal: the pre-push hook's stdout,
+        without git's report of each destination (see _show_refs), then stderr (None where it did)."""
+        self._print_stdout(_without_report(result.stdout or ""))
+        print(result.stderr or "", end="", file=sys.stderr)
 
     def _print_stdout(self, text: str) -> None:
         print(text, end="", file=self.passthrough_stdout or sys.stdout)
 
-    def _print(self, result: PushResult) -> None:
-        """Show what a push printed, as it would have if it went to the terminal."""
-        # None where git printed it itself (inherit_output).
-        print(result.stdout or "", end="", file=self.passthrough_stdout or sys.stdout)
-        print(result.stderr or "", end="", file=sys.stderr)
+
+# Git's --porcelain report of one destination: `To <url>`, a line for each ref, and `Done`.
+# The messages git prints about upstreams come between the refs and `Done`; they stay.
+_PUSH_REPORT = re.compile(r"To [^\n]*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
 
 
-def _without_report(result: PushResult) -> str:
-    """result's stdout without git's report of each destination (from its `To <url>` line through `Done`),
-    which comes after the hook's output, whether or not that ends in a newline."""
-    kept: list[str] = []
-    rest = result.stdout or ""
-    for destination in result.destinations:
-        start = rest.find(f"To {destination.url}\n")
-        if start < 0:
-            continue
-        kept.append(rest[:start])
-        end = rest.find("\nDone\n", start)
-        rest = rest[end + len("\nDone\n") :] if end >= 0 else ""
-    return "".join(kept) + rest
+def _without_report(stdout: str) -> str:
+    """stdout of a push without git's report of each destination, which follows the hook's output
+    (even one that ends without a newline). A hook's own lines survive, unless they look like a
+    destination's whole report."""
+    return _PUSH_REPORT.sub(r"\1", stdout)
 
 
 def _identity(commit: Commit) -> str:

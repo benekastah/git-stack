@@ -1291,12 +1291,40 @@ def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(re
 
 def test_push_keeps_hook_output_that_looks_like_gits_report(repo: Repo) -> None:
     repo.make_stack()
-    hook(repo, "printf 'Done\\nTo x\\n \\tindented\\n'")
+    url = repo.origin.as_posix()
+    hook(repo, f"printf 'Done\\nTo {url}\\nDone\\n \\tindented\\n'")
 
     result = repo.stack("push")
 
-    assert result.stdout.startswith("Done\nTo x\n \tindented\n")
-    assert repo.origin.as_posix() not in result.stdout
+    assert result.stdout.startswith(f"Done\nTo {url}\nDone\n \tindented\n")
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_hides_gits_report_after_hook_output_with_no_final_newline(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "printf 'no newline'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith("no newline")
+    assert "To " not in result.stdout
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_to_two_urls_shows_the_hooks_output_once_each_and_no_report(repo: Repo, tmp_path: pathlib.Path) -> None:
+    repo.make_stack()
+    second = tmp_path / "second.git"
+    repo.git("init", "--bare", "--quiet", str(second))
+    repo.git("config", "remote.origin.pushurl", str(repo.origin))
+    repo.git("config", "--add", "remote.origin.pushurl", str(second))
+    hook(repo, 'echo "hook for $2"; case "$2" in *second.git) echo REFUSED >&2; exit 1;; esac')
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count(f"hook for {repo.origin}") == 1
+    assert result.stdout.count("hook for ") == 2
+    assert "refs/heads" not in result.stdout
+    assert "REFUSED" in result.stderr
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -1307,4 +1335,4 @@ def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
     result = repo.stack("push", *(["--json"] if json_mode else []), expect_success=False)
 
     assert "REFUSED-BY-HOOK" in result.stderr
-    assert "HOOK-STDOUT" in (result.stderr if json_mode else result.stdout)
+    assert (result.stderr if json_mode else result.stdout).count("HOOK-STDOUT") == 1
