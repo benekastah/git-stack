@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from git_client import Revisions
+from git_client.plan import Plan
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
@@ -1093,11 +1094,11 @@ class StackCore:
             f"file is in the way: move or delete it). Fix that, run {carry_on}, then {then}"
         )
 
-    def fetch(self, remote: str) -> None:
+    def fetch(self, remote: str, *, plan: Plan | None = None) -> None:
         """Fetch remote with --prune, saying so first, since in a busy
         repository it can take a while."""
         self.emit(events.Fetching(remote))
-        self.git.fetch(remote)
+        self.git.fetch(remote, plan=plan)
 
     def trunk_upstream(self, root: str) -> TrunkUpstream | None:
         """An ordinary local root's upstream if it exists and is at another commit."""

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, ForEachRef, Merge, UpdateRef
+from git_client.plan import ConfigList, Fetch, ForEachRef, Merge, Plan, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -16,6 +16,58 @@ from git_stack.stack import BranchStatus, StackClient
 from git_stack.stacks import Ownership
 from tests.git_support import GitCall
 from tests.helpers import Repo, install_command
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_sync_dry_run_plans_fetch_without_changing_repository(
+    repo: Repo, client: StackClient, git_calls: list[GitCall], json_mode: bool
+) -> None:
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "upstream\n", "upstream moves")
+    refs = repo.git("show-ref")
+    checkout = repo.git("symbolic-ref", "HEAD")
+    config = repo.git("config", "--local", "--list")
+    fetch_head = repo.path / ".git" / "FETCH_HEAD"
+    before = fetch_head.read_bytes() if fetch_head.exists() else None
+    git_calls.clear()
+
+    result = repo.stack("sync", "--dry-run", "--delete", "both", *(["--json"] if json_mode else []))
+
+    if json_mode:
+        preview = json.loads(result.stdout.splitlines()[-1])
+        assert preview["type"] == "result"
+        assert "Fetch origin" in preview["plan"]
+        assert "fetch" in preview["stop_reason"]
+    else:
+        assert "Plan (predicted)" in result.stdout
+        assert "Fetch origin" in result.stdout
+        assert "depends on the fetch results" in result.stdout
+    assert not any(call[0] in {"fetch", "push", "rebase", "switch", "update-ref"} for call in git_calls)
+    assert repo.git("show-ref") == refs
+    assert repo.git("symbolic-ref", "HEAD") == checkout
+    assert repo.git("config", "--local", "--list") == config
+    assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
+
+
+def test_sync_keeps_fetches_in_one_plan(repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo.make_stack()
+    repo.git("remote", "add", "mirror", str(repo.origin))
+    repo.git("push", "--quiet", "--set-upstream", "mirror", "pr1", "pr2", "pr3")
+    execute = Plan.execute
+    fetch_plans: list[Plan] = []
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in fetch_plans:
+            fetch_plans.append(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
+
+    client.sync()
+
+    [plan] = fetch_plans
+    assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
 
 
 def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackClient) -> None:
