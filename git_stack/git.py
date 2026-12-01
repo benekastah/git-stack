@@ -299,6 +299,8 @@ class GitClient:
         self.passthrough_stdout: TextIO | None = None
         # While checks are asked together (see git_stack.evidence), the batch their reads are made in.
         self._evidence = _EvidenceContext()
+        # The command's Plan that publication joins, if there is one (see use_publication_plan).
+        self._publication_plan: Plan | None = None
 
     @property
     def evidence(self) -> Evidence | None:
@@ -1396,6 +1398,16 @@ class GitClient:
             updates.append(PushUpdate(target, parse_revision(source) if source else None, lease=old))
         return updates
 
+    @contextmanager
+    def use_publication_plan(self, plan: Plan) -> Generator[None]:
+        """Append publication to the command's existing Plan."""
+        previous = self._publication_plan
+        self._publication_plan = plan
+        try:
+            yield
+        finally:
+            self._publication_plan = previous
+
     def _push_updates(
         self,
         remote: str,
@@ -1409,7 +1421,7 @@ class GitClient:
         of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
         (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
         is a StackError."""
-        plan = self.plan()
+        plan = self._publication_plan if self._publication_plan is not None else self.plan()
         pushes = [
             plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
             for update in updates

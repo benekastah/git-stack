@@ -181,7 +181,16 @@ Integration worktree writes follow the existing recovery checkpoints. The final
 `RefTransaction` holds source verification locks through the leased destination update.
 `CompareReplayedTrees` stops on a mismatched tree before reading the next patch.
 Sync reads config, refs, worktree status, history, objects, and remote metadata through Plan
-nodes. GitHub calls and recovery decisions stay between plans.
+nodes. Sync appends its remote fetches and final push to one Plan and executes them at
+separate stages. Live GitHub checks and any required retargets run before the push is
+added. PR updates after a successful push run after that stage. Local reads and writes
+still use their own Plans. Before sharing the command's Plan with local recovery, it must
+be possible to retain a handled failure for reporting and advance without retrying it.
+Integration worktrees and remote probes with temporary Git config also need to keep
+their own Git context inside the shared Plan.
+
+`sync --dry-run` displays the initial fetch schedule without executing it. Later decisions
+need fetched refs, and Git's fetch simulation can still download objects.
 
 ## After the port: less performance testing
 

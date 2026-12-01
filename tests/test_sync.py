@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, Fetch, ForEachRef, Merge, Plan, UpdateRef
+from git_client.plan import ConfigList, Fetch, ForEachRef, Merge, Plan, Push, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -50,24 +50,29 @@ def test_sync_dry_run_plans_fetch_without_changing_repository(
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
 
 
-def test_sync_keeps_fetches_in_one_plan(repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sync_keeps_fetches_and_publication_in_one_plan(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo.make_stack()
     repo.git("remote", "add", "mirror", str(repo.origin))
     repo.git("push", "--quiet", "--set-upstream", "mirror", "pr1", "pr2", "pr3")
+    repo.commit("a", "local work\n", "local work")
     execute = Plan.execute
-    fetch_plans: list[Plan] = []
+    network_plans: list[Plan] = []
 
     def record(plan: Plan, *, dry_run: bool = False) -> None:
         execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in fetch_plans:
-            fetch_plans.append(plan)
+        if any(isinstance(node, Fetch | Push) for node in plan.state().ran) and plan not in network_plans:
+            network_plans.append(plan)
 
     monkeypatch.setattr(Plan, "execute", record)
 
     client.sync()
 
-    [plan] = fetch_plans
+    [plan] = network_plans
     assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
+
+    assert any(isinstance(node, Push) for node in plan.state().ran)
 
 
 def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackClient) -> None:
