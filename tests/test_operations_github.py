@@ -18,10 +18,11 @@ pytestmark = [pytest.mark.usefixtures("separate_processes", "gh")]
 
 # Each is (git processes, gh commands) at 1, 3 and 10 branches. A command that ends by printing
 # the stack runs one `git config --get-colorbool` to decide whether to color it.
-# Publishing records two config keys for each new branch.
-PUSH = {1: (6, 0), 3: (10, 0), 10: (24, 0)}
+# Publishing records its config in process, so a push is the same four processes for any size:
+# the refs, the push, the refs again and the colour query.
+PUSH = {1: (4, 0), 3: (4, 0), 10: (4, 0)}
 # ...and opening a pull request for each costs more of both.
-PUSH_OPENING_PRS = {1: (6, 3), 3: (10, 7), 10: (24, 7)}
+PUSH_OPENING_PRS = {1: (4, 3), 3: (4, 7), 10: (4, 7)}
 # With every pull request open, git and gh no longer grow with the stack, and gh stays at 4
 # (2 for a stack of 1).
 PUSH_WITH_PRS_OPEN = {1: (5, 3), 3: (5, 5), 10: (5, 5)}
@@ -88,7 +89,7 @@ def test_push_opening_prs_for_multiple_stacks_in_a_group(repo: Repo, gh: FakeGit
         expected.extend(((lower, "main"), (upper, lower)))
     repo.client.group_add("work", [f"lower-{i}" for i in range(count)])
 
-    with expect_operations(git=4 + 4 * count, gh=5):
+    with expect_operations(git=4, gh=5):
         repo.stack_process("push", "--group", "work", "--prs")
 
     requests = gh.load()["prs"]

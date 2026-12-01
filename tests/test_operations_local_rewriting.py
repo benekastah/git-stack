@@ -149,14 +149,14 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 
 # `push` of a stack already on the remote, after the stack was rewritten locally (a commit on the
 # bottom, restacked): 6 processes for any size (the refs, the remote's URLs and default branch, the
-# push, the refs again and the colour query) and one write of each branch's pulled tip.
-PUSH_REWRITTEN = {1: 7, 3: 9, 10: 16}
+# push, the refs again and the colour query); the config it records is written in process.
+PUSH_REWRITTEN = {1: 6, 3: 6, 10: 6}
 # `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
 # to its upstream and has its base, pulled tip and upstream recorded.
-PUSH_AFTER_REMOTE_REBASE = {1: 25, 3: 50, 10: 134}
+PUSH_AFTER_REMOTE_REBASE = {1: 22, 3: 43, 10: 113}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
-PUSH_GROUP_MAIN_MOVED = {2: 19, 5: 31}
+PUSH_GROUP_MAIN_MOVED = {2: 16, 5: 25}
 
 
 def test_push_after_a_local_rewrite(repo: Repo, chain: list[str]) -> None:
