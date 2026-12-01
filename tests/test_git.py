@@ -1122,3 +1122,56 @@ def test_toplevel_respects_a_linked_worktree_config(repo: Repo) -> None:
 def test_toplevel_requires_a_working_tree(repo: Repo) -> None:
     with pytest.raises(StackError, match="must be run in a work tree"):
         GitClient(repo.path / ".git", process_env=ProcessEnv()).toplevel()
+
+
+def test_a_push_is_one_git_push_whose_leases_decide_it(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:"],
+        ["refs/heads/topic:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=True,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert repo.config("topic", "remote") == "origin"
+
+    # The lease is a commit the remote doesn't have: refused, the remote untouched, and the refusal named.
+    assert not git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:" + "1" * 40],
+        ["refs/heads/main:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=False,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert "main -> topic" in capsys.readouterr().err
+
+
+def test_deleting_a_remote_branch_needs_its_tip(repo: Repo) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    repo.git("push", "--quiet", "origin", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert not git.delete_remote_branch("origin", "refs/heads/topic", "1" * 40)
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert git.delete_remote_branch("origin", "refs/heads/topic", tip)
+    assert repo.git("branch", "--list", "topic", cwd=repo.origin) == ""
+
+
+def test_a_push_to_a_remote_that_cant_be_reached_fails_without_raising(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    assert not git.push(
+        "nowhere",
+        ["--force-with-lease=refs/heads/main:"],
+        ["refs/heads/main:refs/heads/x"],
+        no_verify=False,
+        set_upstream=False,
+    )

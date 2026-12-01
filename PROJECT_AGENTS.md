@@ -38,6 +38,10 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   live GitHub state before writes. The Git push leases still guard ref
   updates independently. Publish the whole selection with one leased atomic
   Git push. Use py-git-client's structured push report for multiple push URLs.
+  `GitClient.push`, `push_report` and `delete_remote_branch` (so push, sync and clean) run it as
+  `git_client.plan.Push` nodes in a Plan (`GitClient._push_updates`): one `git push`, and a rejection is
+  `PushRejectedError`'s whole `PushResult`. A plan captures git's output, so it's shown when the push ends,
+  not as it runs.
   Report the outcome of each push destination when publication fails. Leave
   partial updates in place and suggest a leased atomic rollback only for
   confirmed changes at an unambiguous, independently addressable destination

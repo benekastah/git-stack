@@ -67,7 +67,6 @@ from git_client import (
     merge_tree,
     parse_revision,
     patch_id,
-    push,
     rebase,
     reflog,
     reset,
@@ -86,9 +85,9 @@ from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import DiffTree as DiffTreeNode
+from git_client.plan import ExecutionException, Plan, Push, RevCount, RevList
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
-from git_client.plan import Plan, RevCount, RevList
 
 from git_stack import git_read
 from git_stack.errors import StackError
@@ -1256,13 +1255,11 @@ class GitClient:
     def delete_remote_branch(self, remote: str, ref: str, tip: str, no_verify: bool = False) -> bool:
         """Delete ref on remote, failing if it no longer points at tip."""
         try:
-            with git_errors():
-                self._print(push(self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify))
+            result = self._push_updates(remote, [PushUpdate(ref, None, lease=tip)], atomic=False, no_verify=no_verify)
         except StackError:
             return False
-        finally:
-            self._ran(("push",))
-        return True
+        self._print(result)
+        return result.returncode == 0
 
     def fetch(self, remote: str) -> None:
         try:
@@ -1531,6 +1528,39 @@ class GitClient:
             updates.append(PushUpdate(target, parse_revision(source) if source else None, lease=old))
         return updates
 
+    def _push_updates(
+        self,
+        remote: str,
+        updates: Sequence[PushUpdate],
+        *,
+        atomic: bool,
+        no_verify: bool,
+        set_upstream: bool = False,
+    ) -> PushResult:
+        """Make updates with a Plan of Push nodes, which run as one `git push`, and give git's whole report
+        of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
+        (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
+        is a StackError."""
+        plan = self.plan()
+        pushes = [
+            plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
+            for update in updates
+        ]
+        try:
+            try:
+                plan.execute()
+            except ExecutionException as failed:
+                cause = failed.__cause__
+                if isinstance(cause, PushRejectedError):
+                    return cause.result
+                if isinstance(cause, Exception):
+                    with git_errors():
+                        raise cause from None
+                raise
+            return pushes[0].get().result
+        finally:
+            self._ran(("push",))
+
     def push(
         self,
         remote: str,
@@ -1540,30 +1570,18 @@ class GitClient:
         no_verify: bool,
         set_upstream: bool,
     ) -> bool:
-        """Push refspecs atomically, each leased as leases say, with git's output going to the terminal.
-        Whether it did."""
-        inherit = self.passthrough_stdout is None
+        """Push refspecs atomically, each leased as leases say. Whether it did: git's output is shown, with
+        the refs it refused if it refused any."""
         try:
-            with git_errors():
-                try:
-                    result = push(
-                        self._git,
-                        remote,
-                        self.push_updates(leases, refspecs),
-                        atomic=True,
-                        no_verify=no_verify,
-                        set_upstream=set_upstream,
-                        inherit_output=inherit,
-                    )
-                except PushRejectedError as rejected:
-                    self._show_refs(rejected.result)
-                    return False
-            if not inherit:
-                print(result.stderr or "", end="", file=sys.stderr)
+            result = self._push_updates(
+                remote, self.push_updates(leases, refspecs), atomic=True, no_verify=no_verify, set_upstream=set_upstream
+            )
         except StackError:
             return False
-        finally:
-            self._ran(("push",))
+        if result.returncode != 0:
+            self._show_refs(result)
+            return False
+        print(result.stderr or "", end="", file=sys.stderr)
         return True
 
     def push_report(
@@ -1578,23 +1596,11 @@ class GitClient:
         """Push refspecs atomically, each leased as leases say, with a structured result for each reported
         destination. A rejected update is the returned result's (its returncode isn't 0), as for any
         destination that failed after others finished; any other failure is a StackError."""
-        try:
-            with git_errors():
-                try:
-                    result = push(
-                        self._git,
-                        remote,
-                        self.push_updates(leases, refspecs),
-                        atomic=True,
-                        no_verify=no_verify,
-                        set_upstream=set_upstream,
-                    )
-                except PushRejectedError as rejected:
-                    result = rejected.result
-            self._print(result)
-            return result
-        finally:
-            self._ran(("push",))
+        result = self._push_updates(
+            remote, self.push_updates(leases, refspecs), atomic=True, no_verify=no_verify, set_upstream=set_upstream
+        )
+        self._print(result)
+        return result
 
     def _changes(self, a: str, b: str) -> list[TreeChange]:
         """What differs between the trees of a and b, as git's raw diff lists it."""
