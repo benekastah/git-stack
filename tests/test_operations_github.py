@@ -24,7 +24,7 @@ PUSH = {1: (6, 0), 3: (10, 0), 10: (24, 0)}
 PUSH_OPENING_PRS = {1: (6, 3), 3: (10, 7), 10: (24, 7)}
 # With every pull request open, git and gh no longer grow with the stack, and gh stays at 4
 # (2 for a stack of 1).
-PUSH_WITH_PRS_OPEN = {1: (7, 3), 3: (7, 5), 10: (7, 5)}
+PUSH_WITH_PRS_OPEN = {1: (5, 3), 3: (5, 5), 10: (5, 5)}
 PRS_ALL_OPEN = {1: (3, 3), 3: (3, 5), 10: (3, 5)}
 # Nothing to do: gh is asked once, and git seven times.
 SYNC_NOTHING = {1: (7, 1), 3: (7, 1), 10: (7, 1)}
@@ -88,7 +88,7 @@ def test_push_opening_prs_for_multiple_stacks_in_a_group(repo: Repo, gh: FakeGit
         expected.extend(((lower, "main"), (upper, lower)))
     repo.client.group_add("work", [f"lower-{i}" for i in range(count)])
 
-    with expect_operations(git=7 + 4 * count, gh=5):
+    with expect_operations(git=4 + 4 * count, gh=5):
         repo.stack_process("push", "--group", "work", "--prs")
 
     requests = gh.load()["prs"]

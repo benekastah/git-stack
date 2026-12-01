@@ -1363,15 +1363,16 @@ class StackClient(StackCore):
         their children down in stacks (see Stacks.drop). Leave reverted ones
         out too, with the branches stacked on them, as sync does.
 
-        Whether each landed is asked of all the branches together (see classify_together), against
-        the parents they have now; one whose parent is changed by dropping another is asked again."""
+        The branches whose parent has moved since they were based on it are asked against the
+        parent they have now, all together (see classify_together): only those have anything to
+        read, and a Plan costs a process or two of its own. One whose parent is dropped as merged
+        is asked again against its new one."""
         branches = list(branches)
-        merge_states = self.classify_together(
-            [
-                (branch, stacks.parent(branch), branch_adapters.get(branch, adapter) if branch_adapters else adapter)
-                for branch in branches
-            ]
-        )
+
+        def adapter_of(branch: str) -> GitAdapter:
+            return branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
+
+        known = self.classify_together([(branch, stacks.parent(branch), adapter_of(branch)) for branch in branches])
         remaining: list[str] = []
         skipped: set[str] = set()
         for branch in branches:
@@ -1380,8 +1381,8 @@ class StackClient(StackCore):
                 self.emit(events.ParentSkipped(branch, parent))
                 skipped.add(branch)
                 continue
-            branch_adapter = branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
-            state = merge_states.get((branch, parent)) or branch_adapter.merge_state(branch, parent)
+            branch_adapter = adapter_of(branch)
+            state = known.get((branch, parent)) or branch_adapter.merge_state(branch, parent)
             if state is MergeState.MERGED:
                 self.emit(events.SkippedMerged(branch, parent))
                 stacks.drop(branch)
@@ -2553,11 +2554,14 @@ class StackClient(StackCore):
         )
 
     def classify_together(self, pairs: Sequence[tuple[str, str, GitAdapter]]) -> dict[tuple[str, str], MergeState]:
-        """The merge state of each (branch, parent) pair, asked together (see ask_merge_states)."""
+        """The merge state of each (branch, parent) pair whose parent has moved since the branch was based on
+        it (the others have nothing to read), asked together (see ask_merge_states)."""
+        git = self.git
         return self.ask_merge_states(
             {
                 (branch, parent): functools.partial(adapter.merge_state, branch, parent)
                 for branch, parent, adapter in pairs
+                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
             },
             at_least=2,
         )

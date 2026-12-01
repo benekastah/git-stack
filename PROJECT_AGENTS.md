@@ -140,9 +140,12 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   are one process). A check is the same function of the same reads, so what it decides doesn't change,
   only the processes it starts. A branch is judged against the commits it has when `sync` starts: one
   whose parent took commits from its upstream (`SyncState.changed`) or was untracked is asked again
-  when its turn comes. `restack` asks the same for the branches it selects (`StackClient.skip_merged`,
-  `classify_together`), so a stack whose branches all changed starts the checks' processes once, not per
-  branch. A read added to `GitClient` that starts a process asks `self.evidence` first.
+  when its turn comes. `restack` asks the same for the branches it selects, and so do `push`, `prs`
+  and the integration refresh (`StackClient.skip_merged`, `classify_together`): the branches whose
+  parent has moved since their recorded base are asked together, so a stack whose branches all
+  changed starts the checks' processes once, not per branch (the others have nothing to read, and a
+  Plan costs a process of its own: fewer than two asking for a read are asked one at a time). A read
+  added to `GitClient` that starts a process asks `self.evidence` first.
   `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
   (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
   (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't

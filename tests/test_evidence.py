@@ -157,3 +157,29 @@ def test_a_single_check_wanting_a_read_isnt_batched_when_a_batch_needs_two(repo:
     assert evidence.disabled
     assert not evidence.answers
     assert asked == ["asked"]
+
+
+def test_skipping_merged_branches_leaves_what_it_does_one_branch_at_a_time(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pr1 landed, so it's skipped and pr2, now on main, is asked again against it: both the
+    branches asked together and the one asked after its parent was dropped are decided as alone."""
+    landed_stack(repo)
+    adapter = GitAdapter(client)
+
+    def skipped(together: bool) -> tuple[list[str], dict[str, str]]:
+        if not together:
+            monkeypatch.setattr(client, "classify_together", lambda pairs: {})
+        stacks = client.stacks()
+        with client.git.snapshot():
+            remaining = client.skip_merged(["pr1", "pr2", "pr3"], stacks, adapter)
+        return remaining, {b: stacks.parent(b) for b in remaining}
+
+    alone = skipped(together=False)
+    monkeypatch.undo()
+    for name in ("pr1", "pr2", "pr3"):
+        for key in ("stackLandedCheck2", "stackRevertedCheck"):
+            client.checks.set(name, key, "", {"pr1", "pr2", "pr3"})
+    client.git.forget_snapshot()
+
+    assert skipped(together=True) == alone == (["pr2", "pr3"], {"pr2": "main", "pr3": "pr2"})
