@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
+from git_client.plan import Plan
 
 from git_stack import events
 from git_stack.adapters import (
@@ -2197,9 +2198,9 @@ class StackClient(StackCore):
         )
         original = self.current_checkout()
         remotes = {push_remote} | upstream_remotes | root_remotes
-        fetch_plan = self.git.plan()
+        network_plan = self.git.plan()
         for name in sorted(remotes, key=lambda name: (name != remote, name)):
-            self.fetch(name, plan=fetch_plan)
+            self.fetch(name, plan=network_plan)
         # Fetch may reveal a newer fork before the local trunk moves.
         self.check_sync_trunk_bases(stack, adapter, roots_to_update)
         if self.move_off_deleted_parents(stack, stacks, adapter, push_remote, selection, expected):
@@ -2209,7 +2210,7 @@ class StackClient(StackCore):
             destinations = [*stack, *selection.integrations]
             roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
             for name in sorted(self.upstream_remotes(roots_to_update) - remotes):
-                self.fetch(name, plan=fetch_plan)
+                self.fetch(name, plan=network_plan)
             if push and not force:
                 protected = self.protected_sync_destinations(
                     destinations, protected_roots, push_remote, known_default=known_default
@@ -2237,7 +2238,9 @@ class StackClient(StackCore):
         state.prs = prs
         state.protected_deletes = self.integration_deletion_refs(delete, roots, push_remote)
         state.check_delete = lambda deletion: self.protect_deletion(deletion, adapter, protection, push_remote)
-        self.refresh_and_push(selection, expected, adapter, state, integration_leases, rebuild_stack, protection)
+        self.refresh_and_push(
+            selection, expected, adapter, state, integration_leases, rebuild_stack, protection, network_plan
+        )
         if push and state.blocked:
             raise StackError(
                 f"didn't push {', '.join(state.blocked)}: checked out in another worktree, or stacked on a branch "
@@ -2308,6 +2311,7 @@ class StackClient(StackCore):
         leases: dict[str, tuple[str, str | None]],
         rebuild_stack: bool,
         protection: PRProtection,
+        network_plan: Plan,
     ) -> None:
         integrations = Integrations(self)
         pending: dict[str, QueuedRemoteDeletion] = {}
@@ -2334,21 +2338,22 @@ class StackClient(StackCore):
                 for name, (target, remote_tip) in leases.items()
             ]
             deletions = self.ready_remote_deletions(pending, state, adapter)
-            self.push_branches(
-                state.pushable,
-                state.stacks,
-                adapter,
-                state.remote,
-                opening=state.prs,
-                rebuild_stack=rebuild_stack,
-                scope=selection.branches,
-                use_upstreams=True,
-                set_upstream=False,
-                no_verify=state.no_verify,
-                integration_pushes=integration_pushes,
-                deletions=deletions,
-                protection=protection,
-            )
+            with self.git.use_publication_plan(network_plan):
+                self.push_branches(
+                    state.pushable,
+                    state.stacks,
+                    adapter,
+                    state.remote,
+                    opening=state.prs,
+                    rebuild_stack=rebuild_stack,
+                    scope=selection.branches,
+                    use_upstreams=True,
+                    set_upstream=False,
+                    no_verify=state.no_verify,
+                    integration_pushes=integration_pushes,
+                    deletions=deletions,
+                    protection=protection,
+                )
             if state.prs and isinstance(adapter, GitHubAdapter) and state.pushable:
                 self.open_pull_requests(
                     state.pushable, state.stacks, adapter, state.remote, rebuild_stack=rebuild_stack, preflight=False
