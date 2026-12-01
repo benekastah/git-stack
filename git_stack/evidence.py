@@ -75,11 +75,15 @@ class Evidence:
         return True
 
 
-def ask[K, T](evidence: Evidence, checks: dict[K, Callable[[], T]]) -> dict[K, T]:
+def ask[K, T](evidence: Evidence, checks: dict[K, Callable[[], T]], *, at_least: int = 1) -> dict[K, T]:
     """Run every check, answering the reads they want together, a round at a time.
 
     A check that stops (NeedsEvidence) runs again once its reads are answered. If the reads can't
     be answered together (a Plan failed), each remaining check runs once more without the Evidence.
+    If fewer than `at_least` checks want a read in the first round, there is nothing to batch (a Plan
+    has a process of its own to start, which one check's reads wouldn't save): they're run without the
+    Evidence, as if it had failed.
+
     A check that fails some other way has no result: the caller runs it itself, when it's its turn,
     which raises the same error then."""
     results: dict[K, T] = {}
@@ -95,7 +99,8 @@ def ask[K, T](evidence: Evidence, checks: dict[K, Callable[[], T]]) -> dict[K, T
                 continue
         if not stopped:
             break
-        if not evidence.settle():
+        if (len(stopped) < at_least and not evidence.answers) or not evidence.settle():
+            evidence.disabled = True
             for key, check in stopped.items():
                 try:
                     results[key] = check()

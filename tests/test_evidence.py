@@ -139,3 +139,21 @@ def test_a_read_that_isnt_answered_stops_its_check(repo: Repo, client: StackClie
 
     assert evidence.settle()
     assert evidence.read(("count", walk), lambda: RevCount(walk), int) > 0
+
+
+def test_a_single_check_wanting_a_read_isnt_batched_when_a_batch_needs_two(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/nonexistent")
+    asked: list[str] = []
+
+    def check() -> str:
+        if not evidence.disabled:
+            evidence.read(("count", walk), lambda: RevCount(walk), int)
+        asked.append("asked")
+        return "answered"
+
+    assert ask(evidence, {"check": check}, at_least=2) == {"check": "answered"}
+    # It ran without the Evidence, with no Plan: nothing was executed that could fail.
+    assert evidence.disabled
+    assert not evidence.answers
+    assert asked == ["asked"]

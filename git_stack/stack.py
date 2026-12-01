@@ -1361,7 +1361,17 @@ class StackClient(StackCore):
     ) -> list[str]:
         """Leave merged branches out of branches (parent-before-child), moving
         their children down in stacks (see Stacks.drop). Leave reverted ones
-        out too, with the branches stacked on them, as sync does."""
+        out too, with the branches stacked on them, as sync does.
+
+        Whether each landed is asked of all the branches together (see classify_together), against
+        the parents they have now; one whose parent is changed by dropping another is asked again."""
+        branches = list(branches)
+        merge_states = self.classify_together(
+            [
+                (branch, stacks.parent(branch), branch_adapters.get(branch, adapter) if branch_adapters else adapter)
+                for branch in branches
+            ]
+        )
         remaining: list[str] = []
         skipped: set[str] = set()
         for branch in branches:
@@ -1371,7 +1381,7 @@ class StackClient(StackCore):
                 skipped.add(branch)
                 continue
             branch_adapter = branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
-            state = branch_adapter.merge_state(branch, parent)
+            state = merge_states.get((branch, parent)) or branch_adapter.merge_state(branch, parent)
             if state is MergeState.MERGED:
                 self.emit(events.SkippedMerged(branch, parent))
                 stacks.drop(branch)
@@ -2530,22 +2540,44 @@ class StackClient(StackCore):
 
         A branch whose check fails is left to sync_branch, which asks it again when it's its turn and
         raises what it raises then."""
-        git = self.git
-        checks = {
-            (branch, parent): functools.partial(
-                adapter.merge_state, branch, parent, ignore_revert=branch in state.ignore_reverts
+        state.merge_states.update(
+            self.ask_merge_states(
+                {
+                    (branch, parent): functools.partial(
+                        adapter.merge_state, branch, parent, ignore_revert=branch in state.ignore_reverts
+                    )
+                    for branch in branches
+                    for parent in [state.stacks.parent(branch)]
+                }
             )
-            for branch in branches
-            for parent in [state.stacks.parent(branch)]
-        }
+        )
+
+    def classify_together(self, pairs: Sequence[tuple[str, str, GitAdapter]]) -> dict[tuple[str, str], MergeState]:
+        """The merge state of each (branch, parent) pair, asked together (see ask_merge_states)."""
+        return self.ask_merge_states(
+            {
+                (branch, parent): functools.partial(adapter.merge_state, branch, parent)
+                for branch, parent, adapter in pairs
+            },
+            at_least=2,
+        )
+
+    def ask_merge_states(
+        self, checks: dict[tuple[str, str], Callable[[], MergeState]], *, at_least: int = 1
+    ) -> dict[tuple[str, str], MergeState]:
+        """Run the merge-state checks of several (branch, parent) pairs together: the reads that take a git
+        process each are answered for every branch at once, a round at a time (see git_stack.evidence). A
+        pair whose check fails is left out, for its caller to ask when it's its turn and raise what it
+        raises then. Unless at_least of them want a read, they're asked one at a time, which
+        starts no more processes than a Plan would."""
         if len(checks) < 2:
-            return
-        evidence = Evidence(git.plan)
-        git.evidence = evidence
+            return {}
+        evidence = Evidence(self.git.plan)
+        self.git.evidence = evidence
         try:
-            state.merge_states.update(ask(evidence, checks))
+            return ask(evidence, checks, at_least=at_least)
         finally:
-            git.evidence = None
+            self.git.evidence = None
 
     def source_retirement(
         self,

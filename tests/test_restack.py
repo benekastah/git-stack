@@ -4,7 +4,8 @@ import subprocess
 from typing import Any
 
 import pytest
-from git_client import ConfigSet, ConfigUnset
+from git_client import ConfigSet, ConfigUnset, Revisions
+from git_client.plan import Plan, RevCount
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -388,6 +389,55 @@ def test_restack_skips_branch_merged_locally(repo: Repo, client: StackClient, em
     assert repo.git("branch", "--list", "pr1") == "pr1"
     repo.assert_stacked("pr2", "main", ["pr2 c1"])
     repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+
+
+def change_every_branch(repo: Repo) -> None:
+    """A commit on each of pr1, pr2 and pr3 that git-stack didn't make, so none has a remembered
+    check of having landed in its parent."""
+    for branch, name in (("pr1", "a"), ("pr2", "b"), ("pr3", "c")):
+        repo.git("switch", "--quiet", branch)
+        repo.commit(name, f"{branch} extra\n", f"{branch} extra")
+
+
+def test_restack_skips_a_merged_branch_among_branches_that_all_changed(
+    repo: Repo, client: StackClient, emitted: list[events.Event]
+) -> None:
+    repo.make_stack()
+    change_every_branch(repo)
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--squash", "pr1")
+    repo.git("commit", "--quiet", "-m", "pr1 (squashed)")
+    repo.git("switch", "--quiet", "pr3")
+
+    client.restack()
+
+    assert events.SkippedMerged("pr1", "main") in emitted
+    repo.assert_stacked("pr2", "main", ["pr2 extra", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 extra", "pr3 c1"])
+
+
+def test_restack_checks_branches_one_at_a_time_when_its_plan_fails(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    change_every_branch(repo)
+
+    execute = Plan.execute
+    attempts: list[Plan] = []
+
+    def fails(self: Plan) -> None:
+        attempts.append(self)
+        # A read of a ref that doesn't exist fails the plan, as a read git can't answer would.
+        self.add(RevCount(Revisions("refs/heads/nonexistent")))
+        execute(self)
+
+    monkeypatch.setattr(Plan, "execute", fails)
+    client.restack()
+
+    assert attempts
+
+    repo.assert_stacked("pr2", "pr1", ["pr2 extra", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 extra", "pr3 c1"])
 
 
 def test_restack_leaves_reverted_branch_and_its_children_alone(

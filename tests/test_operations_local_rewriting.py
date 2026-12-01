@@ -21,8 +21,13 @@ pytestmark = pytest.mark.usefixtures("separate_processes")
 # the refs read after the rebase need), and the checks and reads of any restack (20 + the branches
 # above the one that changed). A stack of one only checks its base.
 RESTACK_BEHIND = {1: 2, 3: 20, 10: 27}
+# Every branch has a commit of its own that git-stack didn't make, so none of them has a remembered
+# check of whether it has landed in its parent: the checks of all the branches are asked together.
+# What grows is the rebase of each (they don't follow one another in history, so aren't one chain) and
+# its writes.
+RESTACK_EACH_CHANGED = {1: 2, 3: 25, 10: 88}
 # The ancestry of an up-to-date stack is checked in process.
-RESTACK_UP_TO_DATE = {1: 3, 3: 3, 10: 3}
+RESTACK_UP_TO_DATE = {1: 2, 3: 2, 10: 2}
 # Pull and clean end by printing the stack, asking `git config --get-colorbool` whether to color it.
 PULL_NOTHING = {1: 6, 3: 6, 10: 6}
 CLEAN_NOTHING = {1: 5, 3: 5, 10: 5}
@@ -53,6 +58,19 @@ def test_restack_replays_each_branch_above_a_change(repo: Repo, chain: list[str]
         repo.stack_process("restack")
 
     # Every branch above the one that changed has it in its history now.
+    assert_chain_stacked(repo, chain)
+
+
+def test_restack_replays_a_stack_each_of_whose_branches_changed(repo: Repo, chain: list[str]) -> None:
+    for branch in chain:
+        repo.git("switch", "--quiet", branch)
+        repo.write(f"{branch}-extra.txt", "extra\n")
+        repo.git("add", f"{branch}-extra.txt")
+        repo.git("commit", "--quiet", "-m", f"extra on {branch}")
+
+    with expect_operations(git=RESTACK_EACH_CHANGED[len(chain)]):
+        repo.stack_process("restack")
+
     assert_chain_stacked(repo, chain)
 
 
