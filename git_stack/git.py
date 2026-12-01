@@ -1742,6 +1742,7 @@ class GitClient:
 
     def delete_branch(self, branch: str, *, switch_to: str | None = None, detach_at: str | None = None) -> str:
         """Return the tip of the deleted branch, optionally moving its checkout first."""
+        original_tip = self.tip(branch)
         plan = self.plan()
         if switch_to is not None:
             checkout = plan.add(Switch(switch_to, warn_ambiguous_refs=False))
@@ -1752,7 +1753,9 @@ class GitClient:
         delete = plan.add(BranchDelete(branch, force=True, after=() if checkout is None else (checkout,)))
         commands = (("branch",),) if checkout is None else (("switch",), ("branch",))
         self.execute_plan(plan, *commands)
-        return delete.get()
+        deleted = delete.get()
+        # Git reports the target ref name when it deletes a symbolic branch.
+        return deleted if is_object_id(deleted) else original_tip
 
     def ref_transaction(self, refs: Mapping[str, str | None], update: tuple[str, str] | None) -> None:
         """Check, in one ref transaction, that each branch of refs is at its commit (None: it

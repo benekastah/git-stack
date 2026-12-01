@@ -418,6 +418,14 @@ def test_fetch_refspecs_leave_fetch_head_alone(repo: Repo) -> None:
     assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
 
 
+def test_delete_branch_reports_the_commit_of_a_symbolic_branch(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+    assert git.delete_branch("alias") == repo.git("rev-parse", "main")
+    assert not git.local_branch_exists("alias")
+
+
 def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: Repo, git_calls: list[GitCall]) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
     repo.git("branch", "--no-track", "new")
