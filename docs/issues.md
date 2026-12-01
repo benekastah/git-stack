@@ -47,14 +47,6 @@ An integration branch (see `git stack integrate`) isn't listed (e.g. by `git sta
 stacked on it: made alone, it's tracked but not shown, which leaves a user to wonder whether it was made.
 It should be listed with its sources whether or not anything is stacked on it.
 
-## An integration branch can't have just one input
-
-An integration root is built from several branches, and git-stack refuses to make one from a
-single input. It should be valid: one input is a branch that should be tracked and refreshed as
-an integration (e.g. so work stacked above it follows the integration's own rules), and the
-number of inputs shouldn't decide whether it can exist. Adding a second input later should then
-need no migration.
-
 ## A killed group sync or pull can lose its integration selector
 
 A group sync or pull records that the group should still select an integration
@@ -63,6 +55,14 @@ process is killed outright (e.g. SIGKILL, or a signal Python doesn't turn into
 an exception) after untracking the group's last work on the integration, before
 that point, nothing is recorded, and a later group sync leaves the integration
 unpublished. Retry with `git stack sync <integration>`, naming it.
+
+## Creating an integration with explicit sources needs two
+
+`git stack integrate <name> <source> <source>...` refuses fewer than two distinct sources ("an
+integration needs at least 2 distinct local sources"; the README documents the rule). An existing
+integration can be reconfigured down to one source, and a group with one eligible leaf can be made
+from one, so only creating one by naming its sources can't. It should be valid to make an integration
+branch with a single source.
 
 ## A push URL that failed outright can look finished
 

@@ -141,10 +141,8 @@ there's no good way to restack only `a` and `b` and leave `c`, `d` and `e` where
 because they're under review, or a conflict above isn't worth resolving yet). There should be one,
 e.g. a way to name the last branch to move (`restack --through b`) or the branches to leave out.
 
-Settle what the branches left behind are: they keep their recorded base, so they stay consistent
-with the old tip of `b` and a later full restack still replays only their own commits. `info`
-should show they're behind their parent, and `push` and `sync` should treat them as they do any
-branch whose parent has moved on.
+The branches left behind keep their recorded base, so a later full restack still replays only their
+own commits.
 
 ## Consider storing stack state in refs
 
