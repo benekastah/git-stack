@@ -1093,7 +1093,8 @@ class GitClient:
         """Delete ref on remote, failing if it no longer points at tip."""
         try:
             result = self._push_updates(remote, [PushUpdate(ref, None, lease=tip)], atomic=False, no_verify=no_verify)
-        except StackError:
+        except StackError as error:
+            self._show_push_error(error)
             return False
         self._print(result)
         return result.returncode == 0
@@ -1389,6 +1390,8 @@ class GitClient:
                 cause = failed.__cause__
                 if isinstance(cause, PushRejectedError):
                     return cause.result
+                if isinstance(cause, GitError):
+                    self._print_stdout(without_report(cause.stdout or ""))
                 if isinstance(cause, Exception):
                     with git_errors():
                         raise cause from None
@@ -1412,8 +1415,10 @@ class GitClient:
             result = self._push_updates(
                 remote, self.push_updates(leases, refspecs), atomic=True, no_verify=no_verify, set_upstream=set_upstream
             )
-        except StackError:
+        except StackError as error:
+            self._show_push_error(error)
             return False
+        self._print_stdout(without_report(result.stdout))
         if result.returncode != 0:
             self._show_refs(result)
             return False
@@ -1806,6 +1811,12 @@ class GitClient:
                 if index.write_tree() != self.tree(upstream):
                     return False
         return True
+
+    @staticmethod
+    def _show_push_error(error: StackError) -> None:
+        """Show captured stderr when the caller reports failure without raising the error."""
+        if isinstance(cause := error.__cause__, GitError):
+            print(cause.stderr, end="", file=sys.stderr)
 
     def _show_refs(self, result: PushResult) -> None:
         """Say what each destination did with each ref, as `git push` does (`To <url>`, then ` * [new branch]
