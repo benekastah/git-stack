@@ -44,6 +44,7 @@ from git_client import (
     RemoteRefs,
     Revisions,
     SetUpstream,
+    Status,
     TemporaryIndex,
     TreeChange,
     TreePath,
@@ -69,7 +70,6 @@ from git_client import (
     rev_list,
     rev_parse,
     revert,
-    status,
     switch,
     symbolic_ref,
     worktree_list,
@@ -88,6 +88,7 @@ from git_client.plan import (
     Plan,
     Push,
     Rebase,
+    RepositoryPath,
     Reset,
     RevCount,
     RevList,
@@ -101,6 +102,7 @@ from git_client.plan import DiffTree as DiffTreeNode
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 from git_client.plan import Sequence as SequenceNode
+from git_client.plan import Status as StatusNode
 
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence
@@ -344,8 +346,8 @@ class GitClient:
                 self._git.forget()
             self._forget_refs(worktrees=worktrees)
 
-    def execute_write_plan(self, plan: Plan, *commands: tuple[str, ...]) -> None:
-        """Execute a write plan, translating Git failures and invalidating the snapshots its commands affect."""
+    def execute_plan(self, plan: Plan, *commands: tuple[str, ...]) -> None:
+        """Execute a plan, translating Git failures and invalidating snapshots for its writes."""
         try:
             plan.execute()
         except ExecutionException as failed:
@@ -811,7 +813,7 @@ class GitClient:
     def switch(self, branch: str) -> None:
         plan = self.plan()
         plan.add(Switch(branch, warn_ambiguous_refs=False))
-        self.execute_write_plan(plan, ("switch",))
+        self.execute_plan(plan, ("switch",))
 
     def operation_in_progress(self) -> bool:
         """Whether a rebase, cherry-pick, revert or merge has stopped and is
@@ -822,15 +824,21 @@ class GitClient:
         only its sequencer state behind, not CHERRY_PICK_HEAD.
         """
         names = ("rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "MERGE_HEAD")
-        with git_errors():
-            paths = rev_parse(self._git, git_path=list(names))
-        return any(path.exists() for path in paths)
+        plan = self.plan()
+        paths = [plan.add(RepositoryPath("git_path", name)) for name in names]
+        self.execute_plan(plan)
+        return any((path := node.get()) is not None and path.exists() for node in paths)
 
     def has_conflicts(self) -> bool:
         """Whether the index has unmerged paths, i.e. a merge stopped on a
         conflict, anywhere in the worktree, even with diff.relative set."""
-        with git_errors():
-            return any(isinstance(entry, Unmerged) for entry in status(self._git).entries)
+        return any(isinstance(entry, Unmerged) for entry in self._status(StatusNode()).entries)
+
+    def _status(self, node: StatusNode) -> Status:
+        plan = self.plan()
+        plan.add(node)
+        self.execute_plan(plan)
+        return node.get()
 
     def worktree_of(self, branch: str, *, fresh: bool = False) -> pathlib.Path | None:
         """The path of the worktree branch is checked out in, if any, or that a
@@ -1134,7 +1142,7 @@ class GitClient:
         plan = self.plan()
         plan.add(Fetch(remote, prune=True, write_fetch_head=True, inherit_output=True, stdout=self.passthrough_stdout))
         try:
-            self.execute_write_plan(plan, ("fetch",))
+            self.execute_plan(plan, ("fetch",))
         except StackError as e:
             raise StackError(f"fetching {remote} failed") from e
 
@@ -1252,7 +1260,7 @@ class GitClient:
         plan = self.plan()
         plan.add(Fetch(remote, (FetchRefspec(ref) for ref in refs)))
         with suppress(StackError):
-            self.execute_write_plan(plan, ("fetch",))
+            self.execute_plan(plan, ("fetch",))
 
     def fetch_url(self, remote: str) -> str:
         """The URL remote is fetched from, as git rewrites it, or "" if there's no such remote."""
@@ -1283,13 +1291,13 @@ class GitClient:
         """Make upstream, a remote-tracking branch, name's upstream."""
         plan = self.plan()
         plan.add(BranchSetUpstream(SetUpstream(name, upstream)))
-        self.execute_write_plan(plan, ("branch",))
+        self.execute_plan(plan, ("branch",))
 
     def unset_upstream(self, name: str) -> None:
         """Give name no upstream."""
         plan = self.plan()
         plan.add(BranchSetUpstream(SetUpstream(name, None)))
-        self.execute_write_plan(plan, ("branch",))
+        self.execute_plan(plan, ("branch",))
 
     def move_branch(self, old: str, new: str) -> None:
         """Rename the branch old to new, with its settings."""
@@ -1370,7 +1378,7 @@ class GitClient:
         """Fetch each of refs, a ref of remote, into the local ref it maps to, without touching FETCH_HEAD."""
         plan = self.plan()
         plan.add(Fetch(remote, (FetchRefspec(source, destination) for source, destination in refs.items())))
-        self.execute_write_plan(plan, ("fetch",))
+        self.execute_plan(plan, ("fetch",))
 
     def refs_between(self, prefix: str, merged: str, not_merged: str) -> dict[str, str]:
         """{ref: its commit} for each ref under prefix that's merged into merged but not into not_merged."""
@@ -1497,8 +1505,7 @@ class GitClient:
 
     def has_tracked_changes(self) -> bool:
         """Whether a tracked file differs from HEAD, in the index or the worktree."""
-        with git_errors():
-            return bool(status(self._git, untracked="no", renames=False).entries)
+        return bool(self._status(StatusNode(untracked="no", renames=False)).entries)
 
     def has_merges(self, tip: str, exclude: str, *, literal_history: bool = False) -> bool:
         """Whether a merge commit is reachable from tip but not from exclude."""
@@ -1575,17 +1582,15 @@ class GitClient:
 
     def has_changes(self, *, untracked: Literal["normal", "all"] = "normal", all_submodules: bool = False) -> bool:
         """Whether the worktree or index differs from HEAD, or has untracked files."""
-        with git_errors():
-            return bool(
-                status(self._git, untracked=untracked, ignore_submodules="none" if all_submodules else None).entries
-            )
+        return bool(
+            self._status(StatusNode(untracked=untracked, ignore_submodules="none" if all_submodules else None)).entries
+        )
 
     def has_staged_changes(self) -> bool:
         """Whether the index differs from HEAD."""
-        with git_errors():
-            return any(
-                isinstance(entry, Changed | Unmerged) and entry.index != "." for entry in status(self._git).entries
-            )
+        return any(
+            isinstance(entry, Changed | Unmerged) and entry.index != "." for entry in self._status(StatusNode()).entries
+        )
 
     def worktree_paths(self) -> list[pathlib.Path]:
         """The paths of the repository's worktrees."""
@@ -1595,13 +1600,13 @@ class GitClient:
         """Make a worktree at path, with HEAD detached at commit."""
         plan = self.plan()
         plan.add(WorktreeAdd(path, parse_revision(commit), detach=True))
-        self.execute_write_plan(plan, ("worktree", "add"))
+        self.execute_plan(plan, ("worktree", "add"))
 
     def remove_worktree(self, path: pathlib.Path, *, force: bool) -> None:
         """Remove the worktree at path."""
         plan = self.plan()
         plan.add(WorktreeRemove(path, force=force))
-        self.execute_write_plan(plan, ("worktree", "remove"))
+        self.execute_plan(plan, ("worktree", "remove"))
 
     def merge_no_ff(self, commit: str, message: str) -> None:
         """Merge commit, always with a merge commit, whose message is message."""
@@ -1613,20 +1618,20 @@ class GitClient:
         """Cherry-pick commit, noting where it came from, even if it's empty."""
         plan = self.plan()
         plan.add(CherryPick(parse_revision(commit), record_origin=True, allow_empty=True))
-        self.execute_write_plan(plan, ("cherry-pick",))
+        self.execute_plan(plan, ("cherry-pick",))
 
     def skip_pick(self) -> None:
         """Skip the commit a stopped cherry-pick can't apply."""
         plan = self.plan()
         plan.add(SequenceNode("cherry-pick", "skip"))
-        self.execute_write_plan(plan, ("cherry-pick",))
+        self.execute_plan(plan, ("cherry-pick",))
 
     def abort(self, command: Literal["merge", "cherry-pick"]) -> bool:
         """Abort a stopped merge or cherry-pick: whether it did."""
         plan = self.plan()
         plan.add(SequenceNode(command, "abort"))
         try:
-            self.execute_write_plan(plan, (command,))
+            self.execute_plan(plan, (command,))
         except StackError:
             return False
         return True
@@ -1687,7 +1692,7 @@ class GitClient:
             )
         )
         try:
-            self.execute_write_plan(plan, ("rebase",))
+            self.execute_plan(plan, ("rebase",))
         except StackError:
             return False
         return True
@@ -1705,7 +1710,7 @@ class GitClient:
             )
         )
         try:
-            self.execute_write_plan(plan, ("cherry-pick",))
+            self.execute_plan(plan, ("cherry-pick",))
         except StackError:
             return False
         return True
@@ -1714,7 +1719,7 @@ class GitClient:
         """Move HEAD and its branch to commit, keeping uncommitted changes or failing without touching them."""
         plan = self.plan()
         plan.add(Reset(parse_revision(commit), mode="keep"))
-        self.execute_write_plan(plan, ("reset",))
+        self.execute_plan(plan, ("reset",))
 
     def update_branch(self, branch: str, new: str, old: str | None = None) -> None:
         """Point branch at new, if it's at old (wherever it is, by default)."""
@@ -1722,7 +1727,7 @@ class GitClient:
         plan.add(
             UpdateRef(RefUpdate(f"refs/heads/{branch}", parse_revision(new), parse_revision(old) if old else None))
         )
-        self.execute_write_plan(plan, ("update-ref",))
+        self.execute_plan(plan, ("update-ref",))
 
     def fast_forward_trunk(self, branch: str, old: str, new: str, *, checked_out: bool) -> None:
         """Fast-forward a local trunk, updating its worktree when checked out here."""
@@ -1731,13 +1736,13 @@ class GitClient:
             return
         plan = self.plan()
         plan.add(Merge(parse_revision(new), ff="only"))
-        self.execute_write_plan(plan, ("merge",))
+        self.execute_plan(plan, ("merge",))
 
     def detach(self, rev: str) -> None:
         """Detach HEAD at rev."""
         plan = self.plan()
         plan.add(Switch(parse_revision(rev), detach=True))
-        self.execute_write_plan(plan, ("switch",))
+        self.execute_plan(plan, ("switch",))
 
     def delete_branch(self, branch: str, *, switch_to: str | None = None, detach_at: str | None = None) -> str:
         """Return the tip of the deleted branch, optionally moving its checkout first."""
@@ -1750,7 +1755,7 @@ class GitClient:
             checkout = None
         delete = plan.add(BranchDelete(branch, force=True, after=() if checkout is None else (checkout,)))
         commands = (("branch",),) if checkout is None else (("switch",), ("branch",))
-        self.execute_write_plan(plan, *commands)
+        self.execute_plan(plan, *commands)
         return delete.get()
 
     def ref_transaction(self, refs: Mapping[str, str | None], update: tuple[str, str] | None) -> None:

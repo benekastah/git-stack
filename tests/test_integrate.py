@@ -29,7 +29,7 @@ from tests.helpers import FakeGitHub, Repo, captured_output
 def integration_write_nodes(monkeypatch: pytest.MonkeyPatch) -> list[type]:
     """Record integration write nodes as their plans run against real Git."""
     found: list[type] = []
-    execute = GitClient.execute_write_plan
+    execute = GitClient.execute_plan
 
     def record(git: GitClient, plan: Plan, *commands: tuple[str, ...]) -> None:
         try:
@@ -42,7 +42,7 @@ def integration_write_nodes(monkeypatch: pytest.MonkeyPatch) -> list[type]:
                 if isinstance(node, CherryPick | SequenceNode | WorktreeAdd | WorktreeRemove)
             )
 
-    monkeypatch.setattr(GitClient, "execute_write_plan", record)
+    monkeypatch.setattr(GitClient, "execute_plan", record)
     return found
 
 
