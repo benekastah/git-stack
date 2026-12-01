@@ -998,11 +998,12 @@ def test_git_runs_in_the_users_locale_with_its_messages_in_english(
     assert by_command["fetch --no-recurse-submodules"]["GIT_TEXTDOMAINDIR"] is None
 
 
-def test_common_dir_at_the_top_of_a_worktree_starts_no_git(repo: Repo, git_calls: list[GitCall]) -> None:
+def test_common_dir_of_a_linked_worktree_is_one_git(repo: Repo, git_calls: list[GitCall]) -> None:
+    """The library answers a linked worktree's common directory with git (in process, it knows only the main one)."""
     repo.git("worktree", "add", "--quiet", "-b", "elsewhere", str(repo.tmp / "elsewhere"))
 
     assert same_file(GitClient(repo.tmp / "elsewhere", process_env=ProcessEnv()).common_dir(), repo.path / ".git")
-    assert git_calls == []
+    assert [call[0] for call in git_calls] == ["rev-parse"]
 
 
 def test_common_dir_from_a_subdirectory(repo: Repo) -> None:

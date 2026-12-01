@@ -12,8 +12,6 @@ from git_client import Backend, CatFile, Git, Peel, PerformanceEvent, Performanc
 
 from git_stack import _version, performance
 from git_stack.cli import build_parser
-from git_stack.git import GitClient
-from git_stack.git_command import ProcessEnv
 from git_stack.performance import Timeline
 from tests.conftest import ROOT
 from tests.git_support import GitCall, real_git, without_config
@@ -280,9 +278,6 @@ def test_timeline_uses_start_order_and_unions_concurrent_intervals(monkeypatch: 
     now = 2.0
     with timeline.record("gh", "api", "graphql", "-f", "query=private query"):
         now = 6.0
-    now = 7.25
-    with timeline.record("native", "resolve"):
-        now = 7.75
     now = 8.0
     with pytest.raises(RuntimeError, match="failed"), timeline.record("gh", "pr", "view"):
         now = 9.0
@@ -294,7 +289,6 @@ def test_timeline_uses_start_order_and_unions_concurrent_intervals(monkeypatch: 
         "  +1.000s   6.000s  git fetch",
         "  +2.000s   4.000s  gh api graphql -f 'query=<omitted>'",
         "  +3.000s   1.000s  git status",
-        "  +7.250s   0.500s  native resolve",
         "  +8.000s   1.000s  gh pr view",
         "  Total       10.000s",
         "  Git          6.000s (60.0%)",
@@ -404,20 +398,6 @@ def test_failed_git_call_keeps_the_command_error(repo: Repo, performance_log: pa
     assert json.loads(result.stdout)["type"] == "error"
     assert "git stack:" in result.stderr and "Performance timeline" not in result.stderr
     assert any(call[:1] == ["git"] and without_config(call[1:])[:1] == ["push"] for call in timed_commands(report))
-
-
-def test_native_reads_are_timed_without_counting_cache_hits(repo: Repo) -> None:
-    tip = repo.git("rev-parse", "HEAD")
-    timeline = Timeline()
-    with timeline.activate():
-        git = GitClient(repo.path, process_env=ProcessEnv())
-        with git.snapshot():
-            assert git.rev(tip) == tip
-            assert git.rev(tip) == tip
-
-    calls = timed_commands(timeline.render())
-    assert calls.count(["native", "resolve"]) == 1
-    assert all(call[0] != "git" for call in calls)
 
 
 def test_cat_file_counts_a_single_launch_and_excludes_idle_time(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:

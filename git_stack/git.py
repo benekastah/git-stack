@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from typing import Literal, NamedTuple, TextIO
 
-import pygit2
 from git_client import (
     Backend,
     CatFile,
@@ -89,12 +88,10 @@ from git_client.plan import ExecutionException, Plan, Push, RevCount, RevList
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 
-from git_stack import git_read
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence
 from git_stack.git_command import ProcessEnv, find_git
-from git_stack.git_read import config_key
-from git_stack.performance import active_timeline, measure_native
+from git_stack.performance import active_timeline
 
 DEFAULT_REMOTE = "origin"
 # How long to keep retrying a git config write that finds the config file locked
@@ -136,6 +133,14 @@ MAX_UPSTREAM_PATTERNS_LENGTH = 16384
 GIT_VARIABLE = "GIT_STACK_GIT"
 # Characters a branch name can't have, but a revision (e.g. main~1) can.
 REVISION_SYNTAX = frozenset("~^:?*[\\ ")
+
+
+def config_key(key: str) -> str:
+    """key as git-stack looks it up in config_list's keys: the section and name in lower case, the
+    subsection as written."""
+    section, dot, rest = key.partition(".")
+    subsection, last_dot, name = rest.rpartition(".")
+    return f"{section.lower()}{dot}{subsection}{last_dot}{name.lower()}"
 
 
 def split_command(args: tuple[str, ...]) -> tuple[str, list[str]]:
@@ -217,17 +222,6 @@ def git_errors() -> Generator[None]:
         raise StackError(str(e)) from e
 
 
-class _NativeReads(threading.local):
-    # Each worker owns its libgit2 repository handle, including its caches.
-    repository: pygit2.Repository | None = None
-
-
-class _GraphSafety:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.usable: bool | None = None
-
-
 class LineCountTrees(NamedTuple):
     """Tree IDs whose line counts need Git's diff engine."""
 
@@ -263,8 +257,6 @@ class GitClient:
         self._objects: dict[tuple[str, str], str] = {}
         self._ancestry: dict[tuple[str, str], bool] = {}
         self._merged_trees: dict[tuple[str, str], str | None] = {}
-        self._native = _NativeReads()
-        self._graph_safety = _GraphSafety()
         # See branch_config: whether it has read the config file, and the
         # file's contents when it did (None if there was no file).
         self._config_read = False
@@ -349,8 +341,6 @@ class GitClient:
         this hasn't replaced their dict meanwhile (see reflog_tips)."""
         with self._refs_lock:
             self._refs = None
-            self._native = _NativeReads()
-            self._graph_safety = _GraphSafety()
             self._objects = {}
             self._reflogs = {}
             if worktrees:
@@ -490,58 +480,11 @@ class GitClient:
             }
         )
 
-    def _open_repository(self) -> pygit2.Repository | None:
-        if not self._snapshot_depth:
-            return git_read.open_repository(self.directory)
-        if self._native.repository is None:
-            self._native.repository = git_read.open_repository(self.directory)
-        return self._native.repository
-
-    def _graph_repository(self) -> pygit2.Repository | None:
-        repo = self._open_repository()
-        if repo is None:
-            return None
-        if not self._snapshot_depth:
-            return repo if self._check_graph_safety(repo) else None
-        safety = self._graph_safety
-        with safety.lock:
-            if safety.usable is None:
-                safety.usable = self._check_graph_safety(repo)
-            return repo if safety.usable else None
-
-    def _check_graph_safety(self, repo: pygit2.Repository) -> bool:
-        """Check the graph semantics once for all workers in a ref snapshot."""
-
-        try:
-            with measure_native("graph"):
-                common = git_read.common_directory(repo)
-                has_replacements = (
-                    self._has_replacements
-                    if self._refs is not None
-                    else any(ref.startswith("refs/replace/") for ref in repo.listall_references())
-                )
-                config = repo.config
-                return (
-                    not repo.is_shallow
-                    and not has_replacements
-                    and not (common / "info" / "grafts").exists()
-                    and "extensions.partialclone" not in config
-                    and not any(
-                        entry.name.endswith(".promisor") for entry in config if entry.name.startswith("remote.")
-                    )
-                )
-        except pygit2.GitError, ValueError, OSError:
-            return False
-
     def common_dir(self) -> pathlib.Path:
         """Where all worktrees share Git metadata."""
         if self._common_dir is None:
-            repo = self._open_repository()
-            if repo is not None:
-                self._common_dir = git_read.common_directory(repo)
-            else:
-                with git_errors():
-                    self._common_dir = rev_parse(self._git, git_common_dir=True)
+            with git_errors():
+                self._common_dir = rev_parse(self._git, git_common_dir=True)
         return self._common_dir
 
     def branch_config(self, fresh: bool = False) -> dict[tuple[str, str], str]:
@@ -696,29 +639,15 @@ class GitClient:
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """Whether the two revisions resolve to commits and one is an ancestor of the other."""
-        if not self._snapshot_depth and self._graph_repository() is None:
-            return self._is_ancestor(ancestor, descendant)
         a, d = self.rev(ancestor), self.rev(descendant)
         if a is None or d is None:
             return False
         if (a, d) in self._ancestry and self._snapshot_depth:
             return self._ancestry[a, d]
-        repo = self._graph_repository()
-        answer = self._descendant_of(repo, d, a)
+        answer = self._is_ancestor(a, d)
         if self._snapshot_depth:
             self._ancestry[a, d] = answer
         return answer
-
-    def _descendant_of(self, repo: pygit2.Repository | None, descendant: str, ancestor: str) -> bool:
-        if repo is not None:
-            if ancestor == descendant:
-                return True
-            try:
-                with measure_native("ancestry"):
-                    return repo.descendant_of(descendant, ancestor)
-            except pygit2.GitError, ValueError:
-                pass
-        return self._is_ancestor(ancestor, descendant)
 
     def _is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """`git merge-base --is-ancestor`: false too for a name that names nothing."""
@@ -743,24 +672,11 @@ class GitClient:
         return self._object(commit, "tree") if commit is not None else None
 
     def line_changes(self, base: str | None, ref: str) -> tuple[int, int] | LineCountTrees | None:
-        """Count text changes natively, or return the trees for a batched Git diff."""
+        """The trees to count the text changes between, for a batched diff (batch_line_changes)."""
         if not base or (tip := self.rev(ref)) is None or not self.is_ancestor(base, tip):
             return None
         if base == tip:
             return 0, 0
-        if (repo := self._graph_repository()) is not None:
-            try:
-                with measure_native("diff-stats"):
-                    before = repo[base].peel(pygit2.Tree)
-                    after = repo[tip].peel(pygit2.Tree)
-                    flags = pygit2.enums.DiffOption.IGNORE_SUBMODULES | pygit2.enums.DiffOption.INDENT_HEURISTIC
-                    diff = before.diff_to_tree(after, flags=flags)
-                    diff.find_similar(flags=pygit2.enums.DiffFind.FIND_RENAMES)
-                    stats = diff.stats
-                    return stats.insertions, stats.deletions
-            except KeyError, pygit2.GitError, ValueError:
-                pass
-
         before_tree, after_tree = self.tree(base), self.tree(tip)
         if before_tree is None or after_tree is None:
             return None
@@ -791,54 +707,19 @@ class GitClient:
     def first_subject(self, base: str, branch: str) -> str | None:
         """The first subject Git displays for commits on branch since base."""
         ref = f"refs/heads/{branch}"
-        repo = self._graph_repository()
-        if repo is not None and all(
-            self.config_value(key) is None
-            for key in ("i18n.logOutputEncoding", "i18n.commitEncoding", "log.showSignature")
-        ):
-            tip = self.tip(branch)
-            if tip == base:
-                return None
-            # In a linear range the oldest commit is the one based on base.
-            # Git still orders merged histories and formats unusual messages.
-            try:
-                with measure_native("subject"):
-                    commit = repo[tip].peel(pygit2.Commit)
-                    while len(commit.parent_ids) == 1:
-                        parent = commit.parent_ids[0]
-                        if str(parent) == base:
-                            first, _, rest = commit.raw_message.decode("utf-8").partition("\n")
-                            if (
-                                not commit.message_encoding
-                                and first
-                                and first == first.strip()
-                                and first.splitlines() == [first]
-                                and "\0" not in first
-                                and (not rest or rest.startswith("\n"))
-                            ):
-                                return first
-                            break
-                        commit = repo[parent].peel(pygit2.Commit)
-            except KeyError, pygit2.GitError, ValueError:
-                pass
         with git_errors():
             commits = rev_list(self._git, Revisions(parse_revision(ref), exclude=parse_revision(base)), reverse=True)
         return commits[0].subject if commits else None
 
     def first_named_blob(self, ref: str, directories: Sequence[str], names: Collection[str]) -> str | None:
         """Read the first matching blob in the given directories, in Git tree order."""
-        repo = self._graph_repository()
-        tip = self.rev(ref)
-        if repo is not None and tip is not None:
-            try:
-                with measure_native("tree-blob"):
-                    return git_read.first_named_blob(repo[tip].peel(pygit2.Tree), directories, names)
-            except KeyError, pygit2.GitError, ValueError:
-                pass
         for directory in directories:
             try:
                 with git_errors():
-                    entries = ls_tree(self._git, TreePath(parse_revision(ref), directory))
+                    entries = ls_tree(
+                        self._git,
+                        TreePath(parse_revision(ref), directory) if directory else Peel(parse_revision(ref), "tree"),
+                    )
             except StackError:
                 # No such directory, as `check=False` had it.
                 continue
@@ -858,28 +739,7 @@ class GitClient:
         return found
 
     def _resolve(self, rev: Peel) -> str | None:
-        """Resolve a revision, simple ones in pygit2 and git's syntax left to Git."""
-        base = str(rev.rev) if isinstance(rev.rev, str) else ""
-        suffix = rev.type
-        simple = (
-            is_object_id(base)
-            or base == "HEAD"
-            or (base.startswith(("refs/heads/", "refs/remotes/")) and is_branch_name(base))
-        )
-        if simple and suffix in {"commit", "tree"} and (repo := self._graph_repository()) is not None:
-            kind = pygit2.Commit if suffix == "commit" else pygit2.Tree
-            with measure_native("resolve"):
-                try:
-                    if is_object_id(base):
-                        return str(repo[base].peel(kind).id)
-                    try:
-                        reference = repo.lookup_reference(base)
-                    except KeyError:
-                        return None
-                    return str(reference.peel(kind).id)
-                except KeyError, pygit2.GitError, ValueError, TypeError:
-                    # Git can resolve objects that need a lazy fetch from a promisor remote.
-                    pass
+        """Resolve a revision."""
         with git_errors():
             [found] = rev_parse(self._git, rev)
         return found
@@ -899,20 +759,6 @@ class GitClient:
         branch that has a commit; an unborn one isn't a ref yet."""
         if self._snapshot_refs() is not None and self._head is not None:
             return self._head
-        repo = self._open_repository()
-        if repo is not None:
-            try:
-                with measure_native("current-branch"):
-                    target = repo.lookup_reference("HEAD").target
-                    if isinstance(target, pygit2.Oid):
-                        return None
-                    # Git resolves chained aliases with its own traversal limit.
-                    if target.startswith("refs/heads/") and isinstance(
-                        repo.lookup_reference(target).target, pygit2.Oid
-                    ):
-                        return target.removeprefix("refs/heads/")
-            except KeyError, pygit2.GitError, ValueError:
-                pass
         with git_errors():
             name = symbolic_ref(self._git, "HEAD")
         return name.removeprefix("refs/heads/") if name is not None and name.startswith("refs/heads/") else None
@@ -943,8 +789,6 @@ class GitClient:
         only its sequencer state behind, not CHERRY_PICK_HEAD.
         """
         names = ("rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "MERGE_HEAD")
-        if (repo := self._open_repository()) is not None:
-            return any((pathlib.Path(repo.path) / name).exists() for name in names)
         with git_errors():
             paths = rev_parse(self._git, git_path=list(names))
         return any(path.exists() for path in paths)
@@ -1097,20 +941,11 @@ class GitClient:
     def toplevel(self) -> pathlib.Path:
         """The top directory of the worktree directory is in."""
         if self._toplevel is None:
-            repo = self._open_repository()
-            if repo is not None and not repo.is_bare:
-                gitdir = pathlib.Path(repo.path)
-                # Git detects inside-git-dir calls and honors worktree-specific core.worktree.
-                if not (gitdir / "config.worktree").exists() and not self.directory.resolve().is_relative_to(
-                    gitdir.resolve()
-                ):
-                    self._toplevel = pathlib.Path(repo.workdir)
-            if self._toplevel is None:
-                with git_errors():
-                    top = rev_parse(self._git, show_toplevel=True)
-                if top is None:
-                    raise StackError("git rev-parse --show-toplevel failed:\nthis operation must be run in a work tree")
-                self._toplevel = top
+            with git_errors():
+                top = rev_parse(self._git, show_toplevel=True)
+            if top is None:
+                raise StackError("git rev-parse --show-toplevel failed:\nthis operation must be run in a work tree")
+            self._toplevel = top
         return self._toplevel
 
     def remote_default_branch(self, remote: str, *, known: str | None = None) -> str | None:
@@ -1321,12 +1156,11 @@ class GitClient:
         tree = self.tree(target)
         if tree is None:
             return False
-        if self._graph_repository() is not None:
-            branch_tree = self.tree(branch)
-            if branch_tree is not None and self.is_ancestor(branch, target):
-                return True
-            if branch_tree is not None and self.is_ancestor(target, branch):
-                return branch_tree == tree
+        branch_tree = self.tree(branch)
+        if branch_tree is not None and self.is_ancestor(branch, target):
+            return True
+        if branch_tree is not None and self.is_ancestor(target, branch):
+            return branch_tree == tree
         return self.merged_tree(target, branch) == tree
 
     def merged_tree(self, ours: str, theirs: str) -> str | None:

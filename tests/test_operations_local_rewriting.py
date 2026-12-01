@@ -20,14 +20,14 @@ pytestmark = pytest.mark.usefixtures("separate_processes")
 # of where each was (a write before and one after, and the config read again after the first, which
 # the refs read after the rebase need), and the checks and reads of any restack (20 + the branches
 # above the one that changed). A stack of one only checks its base.
-RESTACK_BEHIND = {1: 2, 3: 20, 10: 27}
+RESTACK_BEHIND = {1: 3, 3: 20, 10: 27}
 # Every branch has a commit of its own that git-stack didn't make, so none of them has a remembered
 # check of whether it has landed in its parent: the checks of all the branches are asked together.
 # What grows is the rebase of each (they don't follow one another in history, so aren't one chain) and
 # its writes.
-RESTACK_EACH_CHANGED = {1: 2, 3: 18, 10: 60}
+RESTACK_EACH_CHANGED = {1: 3, 3: 15, 10: 43}
 # The ancestry of an up-to-date stack is checked in process.
-RESTACK_UP_TO_DATE = {1: 2, 3: 2, 10: 2}
+RESTACK_UP_TO_DATE = {1: 3, 3: 3, 10: 3}
 # Pull and clean end by printing the stack, asking `git config --get-colorbool` whether to color it.
 PULL_NOTHING = {1: 6, 3: 6, 10: 6}
 CLEAN_NOTHING = {1: 5, 3: 5, 10: 5}
@@ -150,13 +150,13 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 # `push` of a stack already on the remote, after the stack was rewritten locally (a commit on the
 # bottom, restacked): 6 processes for any size (the refs, the remote's URLs and default branch, the
 # push, the refs again and the colour query); the config it records is written in process.
-PUSH_REWRITTEN = {1: 6, 3: 6, 10: 6}
+PUSH_REWRITTEN = {1: 7, 3: 7, 10: 7}
 # `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
 # to its upstream and has its base, pulled tip and upstream recorded.
 PUSH_AFTER_REMOTE_REBASE = {1: 22, 3: 43, 10: 113}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
-PUSH_GROUP_MAIN_MOVED = {2: 16, 5: 25}
+PUSH_GROUP_MAIN_MOVED = {2: 17, 5: 26}
 
 
 def test_push_after_a_local_rewrite(repo: Repo, chain: list[str]) -> None:

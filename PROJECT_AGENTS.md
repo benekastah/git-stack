@@ -64,16 +64,16 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication. Branch containment uses local trees and ancestry when it can
-  prove a fast-forward result and uses Git for the remaining merge checks.
+  publication. Branch containment uses trees and ancestry when they prove a
+  fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config
   operations. Info batches fallback line counts for all selected branches in one
   `git diff-tree --stdin` invocation. `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
-  for each invocation. Git-stack uses pygit2 for local object and ancestry queries,
-  discovery, and worktree state. The snapshot also owns the library's cache for
-  Git metadata queries. Per-command reference and graph caches live in `GitClient`.
-  Workers share the graph safety decision for a snapshot and keep separate libgit2
-  repository handles. Text `info` overlaps the color query with collecting branches.
+  for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
+  write goes through py-git-client, which answers in process where it can. The
+  snapshot also owns the library's cache for Git metadata queries. Per-command
+  reference caches live in `GitClient`. Text `info` overlaps the color query with
+  collecting branches.
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with
@@ -165,9 +165,9 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   client's `on_event`. `git_stack/output.py` turns them into text, or into JSON
   lines.
 - When `stack.perfLog` is set, `git_stack/performance.py` records one timeline at
-  the library's `PerformanceRecorder`, both `gh` launch sites, and native
-  object and graph reads. CatFile work contributes active intervals to Git time.
-  Native reads are part of the remaining wall time. Branch-status workers and
+  the library's `PerformanceRecorder` and both `gh` launch sites. CatFile work
+  contributes active intervals to Git time. Reads the library answers in process
+  start no launch, so they are part of the remaining wall time. Branch-status workers and
   linked-worktree clients share the command's recorder. Keep subprocess input,
   output and environment out of the timeline.
   The CLI writes the command line, version and timeline to `stack.perfLog`,
@@ -179,7 +179,7 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   the code compares members rather than strings, and adding a value happens in
   one place. Give it the values the outside world uses, so JSON output, which
   prints an enum as its value, doesn't change.
-- The runtime dependency on py-git-client enables its pygit2 extra. Integration
+- The runtime dependency on py-git-client brings pygit2 with it, which git-stack never imports. Integration
   fixtures use the installed Git.
 
 - `git_stack/skills/<name>/SKILL.md` are agent skills for people's agents, kept short and pointing at
@@ -202,8 +202,8 @@ so these are interfaces:
   (e.g. `json_name("stacks")`). So renaming or removing a field of an event or
   result, or an `event_type`, breaks scripts, even when it's only a refactor.
 - **`info --json`**, which prints a single list, for compatibility. Line counts
-  compare each tracked tip's tree with its recorded base, using native diff
-  statistics when possible. Other commands that list stacks omit the counts
+  compare each tracked tip's tree with its recorded base, counted together by
+  one batched diff. Other commands that list stacks omit the counts
   in text and return `null` for them in JSON.
 - **The scripting commands** (`parent`, `base`, `show-stack`), which print one
   thing per line, and `show-stack --quiet`'s exit status.
