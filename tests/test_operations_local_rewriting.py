@@ -198,7 +198,9 @@ def test_push_a_group_whose_main_moved(repo: Repo, count: int) -> None:
     repo.client.group_add("work", [lower for lower, _ in stacks])
     repo.client.push(groups=["work"])
     repo.git("switch", "--quiet", "main")
-    repo.commit("a", "main moved\n", "main moves")
+    repo.write("main-moved.txt", "main moved\n")
+    repo.git("add", "--", "main-moved.txt")
+    repo.git("commit", "--quiet", "-m", "main moves")
 
     with expect_operations(git=PUSH_GROUP_MAIN_MOVED[count]):
         repo.stack_process("push", "--group", "work")
