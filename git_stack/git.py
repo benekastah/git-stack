@@ -86,7 +86,7 @@ from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import DiffTree as DiffTreeNode
-from git_client.plan import ExecutionException, Plan, Push, RevCount, RevList
+from git_client.plan import ExecutionException, Fetch, Plan, Push, RevCount, RevList
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 
@@ -1100,10 +1100,11 @@ class GitClient:
         return result.returncode == 0
 
     def fetch(self, remote: str) -> None:
+        plan = self.plan()
+        plan.add(Fetch(remote, prune=True, write_fetch_head=True, inherit_output=True, stdout=self.passthrough_stdout))
         try:
-            with git_errors():
-                fetch(self._git, [remote], prune=True, inherit_output=True, stdout=self.passthrough_stdout)
-        except StackError as e:
+            plan.execute()
+        except ExecutionException as e:
             raise StackError(f"fetching {remote} failed") from e
         finally:
             self._ran(("fetch",))

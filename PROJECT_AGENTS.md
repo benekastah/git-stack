@@ -42,6 +42,7 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   `git_client.plan.Push` nodes in a Plan (`GitClient._push_updates`): one `git push`, and a rejection is
   `PushRejectedError`'s whole `PushResult`. A plan captures git's output, so it's shown when the push ends,
   not as it runs.
+  Configured-remote fetches use one Plan Fetch per remote to preserve live output and FETCH_HEAD.
   Report the outcome of each push destination when publication fails. Leave
   partial updates in place and suggest a leased atomic rollback only for
   confirmed changes at an unambiguous, independently addressable destination

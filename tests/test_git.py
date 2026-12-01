@@ -359,6 +359,27 @@ def test_snapshot_reads_refs_again_after_git_changes_them(repo: Repo) -> None:
         assert git.rev("new@{upstream}") == git.tip("main")
 
 
+def test_fetch_writes_fetch_head_and_refreshes_the_ref_snapshot(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+
+    with git.snapshot():
+        assert git.rev("refs/remotes/origin/main") != upstream
+
+        git.fetch("origin")
+
+        assert git.rev("refs/remotes/origin/main") == upstream
+        assert repo.git("rev-parse", "FETCH_HEAD") == upstream
+
+
+def test_fetch_names_the_failed_remote(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="fetching missing failed"):
+        git.fetch("missing")
+
+
 def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: Repo, git_calls: list[GitCall]) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
     repo.git("branch", "--no-track", "new")
