@@ -1,19 +1,16 @@
 """git stack info."""
 
-import errno
 import json
 import re
 from threading import Event, get_ident
 
 import pytest
-from git_client import CommitPatches, DiffPatch
 
 from git_stack import events
 from git_stack.adapters.github import GitHubAdapter
 from git_stack.commands import info
 from git_stack.core import CURRENT_GROUP
 from git_stack.errors import StackError
-from git_stack.git import GitClient
 from git_stack.stack import BranchInfo, BranchStatus, StackClient
 from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo
@@ -389,8 +386,8 @@ def test_info_colors_unless_no_color_is_set(
     assert all(branch in output for branch in ("pr1", "pr2", "pr3"))
 
 
-def test_info_recovers_when_the_patch_path_list_exceeds_argv(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+def test_info_keeps_patch_path_filter_when_the_command_exceeds_argv(
+    repo: Repo, client: StackClient, git_calls: list[GitCall], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
     client.push()
@@ -399,18 +396,14 @@ def test_info_recovers_when_the_patch_path_list_exceeds_argv(
     repo.git("fetch", "--quiet")
     repo.git("branch", "--force", "main", "origin/main")
 
-    patch_ids = GitClient.commit_patch_ids
-    oversized: list[CommitPatches] = []
+    def too_large(*_args: object) -> bool:
+        return False
 
-    def reject_paths(git: GitClient, *specs: CommitPatches | DiffPatch) -> list[list[tuple[str, str]]]:
-        for spec in specs:
-            if isinstance(spec, CommitPatches) and spec.full_diff and spec.revisions.paths:
-                oversized.append(spec)
-                raise OSError(errno.E2BIG, "Argument list too long")
-        return patch_ids(git, *specs)
+    monkeypatch.setattr("git_client.history.read_arguments_fit", too_large)
+    git_calls.clear()
+    branches = {branch.name: branch for branch in client.info()}
 
-    monkeypatch.setattr(GitClient, "commit_patch_ids", reject_paths)
-    info = {branch.name: branch for branch in client.info()}
-
-    assert oversized
-    assert info["pr1"].status is BranchStatus.MERGED
+    assert branches["pr1"].status is BranchStatus.MERGED
+    full_diffs = [call for call in git_calls if "log" in call and "--full-diff" in call]
+    assert full_diffs
+    assert all(":(top,literal)a" not in call for call in full_diffs)
