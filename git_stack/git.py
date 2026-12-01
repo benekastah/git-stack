@@ -79,6 +79,7 @@ from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import (
     BranchDelete,
+    BranchSetUpstream,
     CherryPick,
     ExecutionException,
     Fetch,
@@ -808,9 +809,9 @@ class GitClient:
             return {ref.removeprefix("refs/heads/") for ref in for_each_ref(self._git, "refs/heads")}
 
     def switch(self, branch: str) -> None:
-        self._ran(("switch",))
-        with git_errors():
-            switch(self._git_with(config=AMBIGUOUS_REFS_OFF), branch, quiet=True)
+        plan = self.plan()
+        plan.add(Switch(branch, warn_ambiguous_refs=False))
+        self.execute_write_plan(plan, ("switch",))
 
     def operation_in_progress(self) -> bool:
         """Whether a rebase, cherry-pick, revert or merge has stopped and is
@@ -1280,15 +1281,15 @@ class GitClient:
 
     def set_upstream(self, name: str, upstream: str) -> None:
         """Make upstream, a remote-tracking branch, name's upstream."""
-        self._ran(("branch",))
-        with git_errors():
-            git_branch(self._git, set_upstream=SetUpstream(name, upstream))
+        plan = self.plan()
+        plan.add(BranchSetUpstream(SetUpstream(name, upstream)))
+        self.execute_write_plan(plan, ("branch",))
 
     def unset_upstream(self, name: str) -> None:
         """Give name no upstream."""
-        self._ran(("branch",))
-        with git_errors():
-            git_branch(self._git, set_upstream=SetUpstream(name, None))
+        plan = self.plan()
+        plan.add(BranchSetUpstream(SetUpstream(name, None)))
+        self.execute_write_plan(plan, ("branch",))
 
     def move_branch(self, old: str, new: str) -> None:
         """Rename the branch old to new, with its settings."""
@@ -1734,9 +1735,9 @@ class GitClient:
 
     def detach(self, rev: str) -> None:
         """Detach HEAD at rev."""
-        self._ran(("switch",))
-        with git_errors():
-            switch(self._git, parse_revision(rev), detach=True, quiet=True)
+        plan = self.plan()
+        plan.add(Switch(parse_revision(rev), detach=True))
+        self.execute_write_plan(plan, ("switch",))
 
     def delete_branch(self, branch: str, *, switch_to: str | None = None, detach_at: str | None = None) -> str:
         """Return the tip of the deleted branch, optionally moving its checkout first."""
