@@ -1336,3 +1336,17 @@ def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
 
     assert "REFUSED-BY-HOOK" in result.stderr
     assert (result.stderr if json_mode else result.stdout).count("HOOK-STDOUT") == 1
+
+
+def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_the_ref(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit_on_forge("pr3", "d", "theirs\n", "theirs")
+    repo.commit("c", "mine\n", "mine")
+    hook(repo, "echo HOOK-STDOUT")
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert "refs/heads" not in result.stdout
+    assert "pr3 -> pr3 (stale info)" in result.stderr

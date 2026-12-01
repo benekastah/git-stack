@@ -1251,7 +1251,7 @@ class GitClient:
                         self._git, remote, [PushUpdate(ref, None, lease=tip)], no_verify=no_verify, inherit_output=True
                     )
                 except GitError as error:
-                    self._print_stdout(_without_report(error.stdout or ""))
+                    self._print_stdout(without_report(error.stdout or ""))
                     raise
                 self._print(result)
         except StackError:
@@ -1549,7 +1549,7 @@ class GitClient:
                     self._show_refs(rejected.result)
                     return False
                 except GitError as error:
-                    self._print_stdout(_without_report(error.stdout or ""))
+                    self._print_stdout(without_report(error.stdout or ""))
                     raise
             self._print(result)
         except StackError:
@@ -1584,7 +1584,7 @@ class GitClient:
                 except PushRejectedError as rejected:
                     result = rejected.result
                 except GitError as error:
-                    self._print_stdout(_without_report(error.stdout or ""))
+                    self._print_stdout(without_report(error.stdout or ""))
                     raise
             self._print(result)
             return result
@@ -1972,7 +1972,7 @@ class GitClient:
     def _print(self, result: PushResult) -> None:
         """Show what a push printed as it would have gone to the terminal: the pre-push hook's stdout,
         without git's report of each destination (see _show_refs), then stderr (None where it did)."""
-        self._print_stdout(_without_report(result.stdout or ""))
+        self._print_stdout(without_report(result.stdout or ""))
         print(result.stderr or "", end="", file=sys.stderr)
 
     def _print_stdout(self, text: str) -> None:
@@ -1980,11 +1980,12 @@ class GitClient:
 
 
 # Git's --porcelain report of one destination: `To <url>`, a line for each ref, and `Done`.
-# The messages git prints about upstreams come between the refs and `Done`; they stay.
-_PUSH_REPORT = re.compile(r"To [^\n]*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
+# The messages git prints about upstreams come between the refs and `Done`; they stay. The URL
+# has no `To ` in it, so hook text glued before the report (no final newline) is kept even if it has one.
+_PUSH_REPORT = re.compile(r"To (?:(?!To )[^\n])*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
 
 
-def _without_report(stdout: str) -> str:
+def without_report(stdout: str) -> str:
     """stdout of a push without git's report of each destination, which follows the hook's output
     (even one that ends without a newline). A hook's own lines survive, unless they look like a
     destination's whole report."""
