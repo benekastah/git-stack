@@ -2,41 +2,22 @@
 
 import json
 import re
-from contextlib import AbstractContextManager
 from threading import Event, get_ident
 
 import pytest
 
-from git_stack import events, git
+from git_stack import events
 from git_stack.adapters.github import GitHubAdapter
 from git_stack.commands import info
 from git_stack.core import CURRENT_GROUP
 from git_stack.errors import StackError
-from git_stack.git import GitClient
 from git_stack.stack import BranchInfo, BranchStatus, StackClient
 from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo
 
 
-def test_info_checks_native_graph_safety_once_per_snapshot(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo.make_stack()
-    measured = git.measure_native
-    calls: list[str] = []
-
-    def record(name: str) -> AbstractContextManager[None]:
-        calls.append(name)
-        return measured(name)
-
-    monkeypatch.setattr(git, "measure_native", record)
-    repo.stack("info", "--json")
-    assert calls.count("graph") == 1
-    repo.stack("info", "--json")
-    assert calls.count("graph") == 2
-
-
-@pytest.mark.parametrize("native", [True, False])
 def test_info_counts_each_branch_from_its_recorded_base(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, native: bool, git_calls: list[GitCall]
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
 ) -> None:
     client.branch("first")
     repo.commit("a", "one\n" + "two\n" * 11, "first")
@@ -44,9 +25,6 @@ def test_info_counts_each_branch_from_its_recorded_base(
     repo.commit("a", "one\nthree\n", "second")
     repo.git("switch", "--quiet", "first")
     repo.commit("b", "later\n", "parent moves")
-
-    if not native:
-        monkeypatch.setattr(GitClient, "_graph_repository", lambda _git: None)
 
     rows = json.loads(repo.stack("info", "--json").stdout)
     branches = {row["name"]: row for row in rows}
@@ -58,20 +36,16 @@ def test_info_counts_each_branch_from_its_recorded_base(
     assert second.endswith("+1/-11")
     assert first.rindex("/") == second.rindex("/")
     stats_calls = [call for call in git_calls if "--numstat" in call]
-    assert len(stats_calls) == (0 if native else 2)
+    assert len(stats_calls) == 2
     assert all(call[0] == "diff-tree" for call in stats_calls)
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_info_counts_only_edits_to_renamed_files(repo: Repo, monkeypatch: pytest.MonkeyPatch, native: bool) -> None:
+def test_info_counts_only_edits_to_renamed_files(repo: Repo) -> None:
     original = "".join(f"line {i} contains unchanged text\n" for i in range(20))
     repo.commit("a", original, "add source")
     repo.client.branch("rename")
     repo.git("mv", "a", "new name")
     repo.commit("new name", original.replace("line 10 contains unchanged text", "an edited line"), "rename source")
-
-    if not native:
-        monkeypatch.setattr(GitClient, "_graph_repository", lambda _git: None)
 
     branch = repo.branch_info("rename")
     assert (branch.additions, branch.deletions) == (1, 1)

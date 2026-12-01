@@ -20,7 +20,7 @@ from git_stack.file_lock import file_lock
 if TYPE_CHECKING:
     from git_stack.git import GitClient
 
-Tool = Literal["git", "gh", "native", "cat-file"]
+Tool = Literal["git", "gh", "cat-file"]
 MAX_PERFORMANCE_LOG_BYTES = 1_000_000
 LOG_PATH_SETTING = "stack.perfLog"
 LOG_LIMIT_SETTING = "stack.perfLogMaxBytes"
@@ -188,7 +188,7 @@ class Timeline:
             active_timeline.reset(token)
 
     @contextmanager
-    def record(self, tool: Literal["gh", "native"], *args: str) -> Generator[None]:
+    def record(self, tool: Literal["gh"], *args: str) -> Generator[None]:
         if tool == "gh" and args[:2] == ("api", "graphql"):
             args = tuple("query=<omitted>" if arg.startswith("query=") else arg for arg in args)
         with self._lock:
@@ -214,7 +214,7 @@ class Timeline:
 
         git = _occupied_time([call for call in calls if call.tool in {"git", "cat-file"}])
         gh = _occupied_time([call for call in calls if call.tool == "gh"])
-        busy = _occupied_time([call for call in calls if call.tool != "native"])
+        busy = _occupied_time(calls)
 
         def percent(seconds: float) -> str:
             return f"{(seconds / total if total else 0):.1%}"
@@ -246,8 +246,3 @@ active_timeline: ContextVar[Timeline | None] = ContextVar("active_timeline", def
 def measure_gh(args: tuple[str, ...]) -> AbstractContextManager[None]:
     timeline = active_timeline.get()
     return timeline.record("gh", *args) if timeline is not None else nullcontext()
-
-
-def measure_native(name: str) -> AbstractContextManager[None]:
-    timeline = active_timeline.get()
-    return timeline.record("native", name) if timeline is not None else nullcontext()

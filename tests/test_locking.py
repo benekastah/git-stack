@@ -8,10 +8,13 @@ import sys
 import threading
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
+from functools import partial
 
 import pytest
+from git_client.client import write_config_changes
+from git_client.plan import config as plan_config
 
-from git_stack import core, events, git
+from git_stack import core, events
 from git_stack.errors import StackError
 from git_stack.file_lock import file_lock
 from git_stack.git import GitClient
@@ -328,7 +331,7 @@ def test_config_write_gives_up_once_config_stays_locked(
     repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As a StackError, which the command line reports as its own. The runner retries while the config lock is held."""
-    monkeypatch.setattr(git, "CONFIG_LOCK_TIMEOUT", 0)
+    monkeypatch.setattr(plan_config, "write_config_changes", partial(write_config_changes, wait=0))
     repo.git("config", "core.configLockTimeout", "0")
     (repo.path / ".git" / "config.lock").touch()
 

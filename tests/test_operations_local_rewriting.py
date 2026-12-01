@@ -20,7 +20,12 @@ pytestmark = pytest.mark.usefixtures("separate_processes")
 # of where each was (a write before and one after, and the config read again after the first, which
 # the refs read after the rebase need), and the checks and reads of any restack (20 + the branches
 # above the one that changed). A stack of one only checks its base.
-RESTACK_BEHIND = {1: 3, 3: 22, 10: 29}
+RESTACK_BEHIND = {1: 3, 3: 20, 10: 27}
+# Every branch has a commit of its own that git-stack didn't make, so none of them has a remembered
+# check of whether it has landed in its parent: the checks of all the branches are asked together.
+# What grows is the rebase of each (they don't follow one another in history, so aren't one chain) and
+# its writes.
+RESTACK_EACH_CHANGED = {1: 3, 3: 15, 10: 43}
 # The ancestry of an up-to-date stack is checked in process.
 RESTACK_UP_TO_DATE = {1: 3, 3: 3, 10: 3}
 # Pull and clean end by printing the stack, asking `git config --get-colorbool` whether to color it.
@@ -33,7 +38,7 @@ RENAME_BOTTOM = {1: 7, 3: 8, 10: 8}
 RENAME_TOP = {1: 7, 3: 7, 10: 7}
 UNTRACK_TOP = {1: 4, 3: 4, 10: 4}
 # Untracking every branch: 1 + 3 * branches.
-UNTRACK_ALL = {1: 4, 3: 10, 10: 31}
+UNTRACK_ALL = {1: 3, 3: 7, 10: 21}
 
 
 def commit_to_bottom(repo: Repo) -> None:
@@ -53,6 +58,19 @@ def test_restack_replays_each_branch_above_a_change(repo: Repo, chain: list[str]
         repo.stack_process("restack")
 
     # Every branch above the one that changed has it in its history now.
+    assert_chain_stacked(repo, chain)
+
+
+def test_restack_replays_a_stack_each_of_whose_branches_changed(repo: Repo, chain: list[str]) -> None:
+    for branch in chain:
+        repo.git("switch", "--quiet", branch)
+        repo.write(f"{branch}-extra.txt", "extra\n")
+        repo.git("add", f"{branch}-extra.txt")
+        repo.git("commit", "--quiet", "-m", f"extra on {branch}")
+
+    with expect_operations(git=RESTACK_EACH_CHANGED[len(chain)]):
+        repo.stack_process("restack")
+
     assert_chain_stacked(repo, chain)
 
 
@@ -127,3 +145,63 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 
     assert not any(repo.config_exists(branch, "stackParent") for branch in chain)
     assert chain_tips(repo, chain) == before
+
+
+# `push` of a stack already on the remote, after the stack was rewritten locally (a commit on the
+# bottom, restacked): 6 processes for any size (the refs, the remote's URLs and default branch, the
+# push, the refs again and the colour query); the config it records is written in process.
+PUSH_REWRITTEN = {1: 7, 3: 7, 10: 7}
+# `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
+# to its upstream and has its base, pulled tip and upstream recorded.
+PUSH_AFTER_REMOTE_REBASE = {1: 22, 3: 43, 10: 113}
+# `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
+# bottom branch is classified against the new `main`.
+PUSH_GROUP_MAIN_MOVED = {2: 17, 5: 26}
+
+
+def test_push_after_a_local_rewrite(repo: Repo, chain: list[str]) -> None:
+    repo.client.push()
+    commit_to_bottom(repo)
+    repo.client.restack()
+    repo.git("switch", "--quiet", chain[-1])
+
+    with expect_operations(git=PUSH_REWRITTEN[len(chain)]):
+        repo.stack_process("push")
+
+    assert {b: repo.git("rev-parse", b, cwd=repo.origin) for b in chain} == chain_tips(repo, chain)
+
+
+def test_push_after_the_remote_rebased_the_stack(repo: Repo, chain: list[str]) -> None:
+    repo.client.push()
+    repo.commit_on_forge("main", "d", "main\n", "main c1")
+    repo.rebase_stack_on_forge(*chain)
+    rebased = {b: repo.git("rev-parse", b, cwd=repo.origin) for b in chain}
+
+    with expect_operations(git=PUSH_AFTER_REMOTE_REBASE[len(chain)]):
+        repo.stack_process("push")
+
+    # Taken from the remote, not pushed over it.
+    assert chain_tips(repo, chain) == rebased
+    assert {b: repo.git("rev-parse", b, cwd=repo.origin) for b in chain} == rebased
+
+
+@pytest.mark.parametrize("count", [2, 5])
+def test_push_a_group_whose_main_moved(repo: Repo, count: int) -> None:
+    stacks = [(f"lower-{i}", f"upper-{i}") for i in range(count)]
+    for lower, upper in stacks:
+        repo.git("switch", "--quiet", "main")
+        for name in (lower, upper):
+            repo.client.branch(name)
+            repo.write(f"{name}.txt", f"{name}\n")
+            repo.git("add", f"{name}.txt")
+            repo.git("commit", "--quiet", "-m", name)
+    repo.client.group_add("work", [lower for lower, _ in stacks])
+    repo.client.push(groups=["work"])
+    repo.git("switch", "--quiet", "main")
+    repo.commit("a", "main moved\n", "main moves")
+
+    with expect_operations(git=PUSH_GROUP_MAIN_MOVED[count]):
+        repo.stack_process("push", "--group", "work")
+
+    # Still pushed where it was: they weren't restacked, so there was nothing new to push.
+    assert all(repo.git("rev-parse", b, cwd=repo.origin) == repo.git("rev-parse", b) for pair in stacks for b in pair)

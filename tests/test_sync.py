@@ -1,9 +1,11 @@
 """git stack sync."""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from git_client.plan import Merge, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -70,15 +72,21 @@ def test_sync_reuses_ref_snapshot_for_unchanged_trunk(
     assert not any("main@{upstream}" in call and call[0] == "rev-parse" for call in git_calls)
 
 
-def test_pull_updates_local_branch_without_pushing(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_pull_updates_local_branch_without_pushing(repo: Repo, client: StackClient, json_mode: bool) -> None:
     client.branch("pr1")
     repo.commit("a", "initial\n", "initial")
     client.push()
     repo.commit("b", "local\n", "local")
-    repo.commit_on_forge("pr1", "c", "remote\n", "remote")
+    repo.commit_on_forge("pr1", "c", "remote\n", "upstream patch summary")
     remote = repo.git("rev-parse", "pr1", cwd=repo.origin)
 
-    repo.stack("pull")
+    result = repo.stack("pull", *(["--json"] if json_mode else []))
+
+    if json_mode:
+        assert json.loads(result.stdout.splitlines()[-1])["type"] == "result"
+        assert all(isinstance(json.loads(line), dict) for line in result.stdout.splitlines())
+        assert "upstream patch summary" in result.stderr
 
     assert repo.git("show", "pr1:c") == "remote"
     assert repo.git("show", "pr1:b") == "local"
@@ -99,6 +107,51 @@ def test_sync_latest_preserves_remote_changes_and_updates_root(repo: Repo, clien
     assert repo.git("show", "pr1:c", cwd=repo.origin) == "remote"
     assert repo.git("show", "pr1:d", cwd=repo.origin) == "root"
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
+
+
+@pytest.mark.parametrize("checked_out", [True, False])
+def test_fast_forward_trunk_runs_the_write_in_a_plan(
+    repo: Repo, client: StackClient, emitted: list[events.Event], monkeypatch: pytest.MonkeyPatch, checked_out: bool
+) -> None:
+    if not checked_out:
+        client.branch("topic")
+    repo.commit_on_forge("main", "a", "upstream\n", "main moved")
+    repo.git("fetch", "--quiet", "origin")
+    upstream = repo.git("rev-parse", "refs/remotes/origin/main")
+    before = (repo.path / "a").read_text(encoding="utf-8")
+    git = client.git
+    plan = git.plan()
+    monkeypatch.setattr(git, "plan", lambda: plan)
+
+    with git.snapshot():
+        assert git.tip("main") != upstream
+        client.fast_forward_trunks(["main"])
+        assert git.tip("main") == upstream
+
+    [write] = plan.state().ran
+    assert isinstance(write, Merge if checked_out else UpdateRef)
+    assert (repo.path / "a").read_text(encoding="utf-8") == ("upstream\n" if checked_out else before)
+    assert emitted[-1] == events.FastForwarded("main", "origin/main")
+
+
+def test_failed_trunk_fast_forward_preserves_the_earlier_update(
+    repo: Repo, client: StackClient, emitted: list[events.Event]
+) -> None:
+    repo.git("branch", "--track", "first", "origin/main")
+    repo.commit_on_forge("main", "added", "upstream\n", "main moved")
+    repo.git("fetch", "--quiet", "origin")
+    repo.write("added", "untracked\n")
+    local = repo.git("rev-parse", "main")
+    upstream = repo.git("rev-parse", "refs/remotes/origin/main")
+
+    with client.git.snapshot():
+        with pytest.raises(StackError, match="would be overwritten by merge"):
+            client.fast_forward_trunks(["first", "main"])
+        assert client.git.tip("first") == upstream
+        assert client.git.tip("main") == local
+
+    assert (repo.path / "added").read_text(encoding="utf-8") == "untracked\n"
+    assert emitted == [events.FastForwarded("first", "origin/main")]
 
 
 def test_pull_accepts_a_fast_forward_without_a_recorded_upstream_tip(repo: Repo, client: StackClient) -> None:
@@ -508,16 +561,26 @@ def test_sync_delete_local_deletes_merged_branch(repo: Repo, client: StackClient
     assert repo.git("branch", "--show-current") == "pr2"
 
 
-def test_sync_delete_local_lands_on_parent_of_childless_branch(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("parent_in_other_worktree", [False, True])
+def test_sync_delete_local_lands_on_parent_of_childless_branch(
+    repo: Repo, client: StackClient, emitted: list[events.Event], parent_in_other_worktree: bool
+) -> None:
     client.branch("pr1")
     repo.commit("a", "pr1\n", "pr1 c1")
     client.push()
     repo.squash_merge_on_forge("pr1")
+    deleted_tip = repo.git("rev-parse", "refs/heads/pr1")
+    if parent_in_other_worktree:
+        repo.git("fetch", "--quiet", "origin")
+        repo.git("branch", "--force", "main", "refs/remotes/origin/main")
+        repo.git("worktree", "add", "--quiet", str(repo.tmp / "main-worktree"), "main")
 
     client.sync(delete=Delete.LOCAL)
 
     assert repo.git("branch", "--list", "pr1") == ""
-    assert repo.git("branch", "--show-current") == "main"
+    assert repo.git("branch", "--show-current") == ("" if parent_in_other_worktree else "main")
+    assert repo.git("rev-parse", "HEAD") == repo.git("rev-parse", "refs/heads/main")
+    assert events.Untracked("pr1", "main", (), deleted_tip=deleted_tip) in emitted
 
 
 @pytest.mark.parametrize("command", ["sync", "clean"])
@@ -1311,20 +1374,80 @@ def test_sync_ignore_revert_refuses_branch_outside_the_stacks_it_syncs(repo: Rep
 
 
 def test_sync_keeps_tracking_a_merged_branch_it_failed_to_delete(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+    repo: Repo, client: StackClient, emitted: list[events.Event]
 ) -> None:
     repo.make_stack()
     client.push()
     repo.merge_on_forge("pr1", delete_branch=False)
 
-    def failing_delete(*args: str) -> None:
-        raise StackError("deleting failed")
+    lock = repo.path / ".git" / "refs" / "heads" / "pr1.lock"
+    lock.touch()
+    try:
+        with pytest.raises(StackError, match="cannot lock ref 'refs/heads/pr1'"):
+            client.sync(delete=Delete.LOCAL)
+    finally:
+        lock.unlink()
 
-    monkeypatch.setattr(client.git, "delete_branch", failing_delete)
-
-    with pytest.raises(StackError, match="deleting failed"):
-        client.sync(delete=Delete.LOCAL)
-
-    # So the next sync finds it merged, and deletes it, again.
+    assert "pr1" in client.git.local_branches()
     assert repo.config("pr1", "stackParent") == "main"
     assert repo.config("pr2", "stackParent") == "pr1"
+    assert not any(isinstance(event, events.Untracked) for event in emitted)
+
+    client.sync(delete=Delete.LOCAL)
+
+    assert "pr1" not in client.git.local_branches()
+    assert repo.config("pr2", "stackParent") == "main"
+
+
+def rebases(git_calls: list[GitCall]) -> list[GitCall]:
+    return [call for call in git_calls if call[:1] == ["rebase"]]
+
+
+def test_sync_restacks_branches_that_follow_one_another_with_one_rebase(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    git_calls.clear()
+
+    client.sync(latest=True)
+
+    assert len(rebases(git_calls)) == 1
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    repo.assert_stacked("pr2", "pr1", ["pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
+
+
+def test_sync_restacks_one_at_a_time_around_a_branch_with_commits_to_pull(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """pr2's upstream has a commit of someone else's, which is pulled into pr2 before pr3, which is
+    stacked on it, is restacked: so the chain is split where the pull is."""
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    repo.commit_on_forge("pr2", "e", "collab\n", "collab")
+    git_calls.clear()
+
+    client.sync(latest=True)
+
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    repo.assert_stacked("pr2", "pr1", ["collab", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert len(rebases(git_calls)) >= 2
+
+
+def test_sync_leaves_a_branch_blocked_by_another_worktree_and_what_is_on_it(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.commit_on_forge("main", "d", "main moves\n", "main c1")
+    repo.git("worktree", "add", "--quiet", str(repo.tmp / "elsewhere"), "pr2")
+
+    with pytest.raises(StackError, match="didn't push pr2, pr3"):
+        client.sync(latest=True)
+
+    repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
+    assert repo.config("pr2", "stackParent") == "pr1"
+    assert repo.config("pr2", "stackBase") != repo.git("rev-parse", "pr1")

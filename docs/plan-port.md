@@ -1,0 +1,200 @@
+# Running every command as a py-git-client Plan
+
+Stage 2 of the py-git-client 0.1.0 move. Stage 1 (PR #147, the stack below this one) replaced each
+raw git call with its typed function, one for one. This stage has each command collect its git
+operations into a `git_client.plan.Plan` and run them with `execute()`, so a command starts as few
+git processes as git's batch forms allow, and a dry run can show what it would do.
+
+Like #147's stack, this one is not merged into `main` until py-git-client 0.1.0 is released and the
+work is tested.
+
+## What the maintainer asked for
+
+- Port **all** the commands to Plan execution, one at a time: **sync**, then **restack**, then
+  **push**, then the rest (below).
+- Wherever a dry-run option exists today, it **prints the plan and runs nothing**.
+- A separate stack, above #147's, one PR per command.
+
+## How a command becomes a plan
+
+A command today is a procedure that interleaves git reads, GitHub calls, decisions and writes. A plan
+runs git operations whose inputs it can see, so each command is split where a decision needs a result:
+
+1. **Read plan.** Everything the command can know up front, added as nodes and run together: one
+   `ConfigValue` per setting, `RevParse` for every tip, `ForEachRef` for the refs and upstreams,
+   `IsAncestor`/`MergeBases`/`ForkPoint` for the ancestry questions, `RevList`/`PatchId`/`MergeTree` for
+   the landed-or-not checks, `Reflog`, `WorktreeList`, `Status`, `InProgress`. A round's nodes of one kind
+   are one git process, or none (libgit2, in-process, under `Backend.SMART`).
+2. **Decide**, in Python, from the nodes' `get()`s, with GitHub (`gh`) queried between the plans, since
+   the Plan has only git's nodes.
+3. **Write plan.** The decisions' effects as nodes: `Fetch` (several remotes in one `fetch`), `Rebase`
+   chains, `UpdateRef`s (one transaction), `BranchCreate`/`BranchMove`/`BranchDelete`/`BranchSetUpstream`,
+   `WriteConfig`, `Switch`, `WorktreeAdd`/`WorktreeRemove`, `Merge`/`CherryPick`, `VerifyRefs`, `Push`.
+   Ordering that isn't a data dependency is `after=` or `plan.sequence`.
+
+A command that needs a result before it can decide the next write (a merged branch decides what to
+restack) runs a plan, decides, and runs another; the plan accumulates (`execute()` runs what hasn't run).
+Each command's own analysis, in the PR that ports it, lists its plans and why each is a separate one.
+
+### Rules that carry over
+
+- The lock (`StackCore.exclusive`) and `StackCore.save` stay: the Plan assumes nobody else writes
+  meanwhile, which the lock gives.
+- A conflict (`OperationStopped`) is the stop `restack_branch` reports now; the user resolves it, runs
+  `git rebase --continue`, and reruns the command, as today. A plan's own resume is for a failed
+  node within one run.
+- Errors: `ExecutionException` becomes the `StackError` git-stack raises now, with git's message.
+- Events (`events.py`) and `--json` output are unchanged: they're produced from the results, and
+  `info --json`'s, and every result type's, fields don't change (`PROJECT_AGENTS.md`).
+- `GitClient`'s snapshot (`GitClient.snapshot`, its ref cache, `_ran` invalidation) is kept while any
+  command still uses it, and removed with the last one: a plan's read round makes it redundant, but the
+  two must not both be in use by one command.
+- Each command's tests pass unchanged except where they pin process counts (`expect_operations`), which
+  go down; the pins are lowered with the PR (`remeasure_pins.py`'s job).
+
+### Showing the plan
+
+- `str(plan)` is the plan's schedule: what it would run, then what it ran. A **dry-run** prints it
+  (before the run, for the plan that would run, without calling `execute()`): `prs -n` and `import -n`
+  are the dry runs that exist today. A plan stops where a decision needs a result, so a dry run shows
+  the plans up to the first such decision (see the questions below).
+
+## Order, and what each command is
+
+Sizes are the `stack.py` lines of the method and its helpers (approximate).
+
+| # | Command | What it does with git | Size | Notes |
+|---|---|---|---|---|
+| 1 | `sync` (and `pull`, which is `sync(push=False)`) | fetches several remotes; finds each branch merged or not (ancestry, patch ids, merge trees, reflogs, reverts); untracks and deletes; restacks; pulls others' commits; pushes | ~800 | the largest; decisions use GitHub; its plans: preflight reads, fetch, per-branch classification reads, restack/pull writes, push |
+| 2 | `restack` | decides what needs restacking (bases, ancestry), rebases a chain with one `rebase --update-refs`, writes bases | ~250 | the chain code (`restack_all`, `restack_chain`) is reused by sync; may land with 1 |
+| 3 | `push` | refspecs, leases, protection checks (GitHub), one atomic `push`, then records tips | ~700 | `Push` nodes; partial-push reporting (`describe_partial_push`) uses `PushRejectedError.result` |
+| 5 | `clean` | finds merged branches, untracks and deletes locally and remotely | ~70 + sync's helpers | mostly sync's classification |
+| 5 | `unrevert` | builds a branch of reverts, cherry-picks/reverts | ~90 | `Revert`/`CherryPick`/`Switch` |
+| 6 | `integrate` | builds an integration branch in a worktree: merges/cherry-picks, ref transaction | ~460 + `integrations.py` | `WorktreeAdd`, `Merge`, `CherryPick`, `VerifyRefs`, `UpdateRef` |
+| 7 | `import` | reads PRs (GitHub), classifies local branches, creates tracking branches | ~200 + `ImportPlanner` | has `-n`: prints the plan |
+| 8 | `prs` | opens pull requests and updates their stack sections | ~150 | mostly GitHub; has `-n`: see the question |
+| 9 | `branch` (`create`), `track`, `untrack`, `rename`, `group …`, `ownership` | small writers: branch create/move, config writes, a few reads | ~30–80 each | each is one read plan and one write plan |
+| 10 | `info`, `next`, `prev`, `parent`, `base`, `show-stack` | read-only | `info` ~170, the rest ~10 | one read plan each; `info`'s per-branch workers (threads) are what the plan's own parallel rounds replace |
+| — | `install-skills` | none | — | no git; unchanged |
+
+Order within 1–3: `sync` first (it contains every kind of write), `restack` and `push` after, which
+reuse its plans.
+
+## Library gaps to expect
+
+The Plan has git's operations only, and custom node classes aren't supported. So:
+
+- **GitHub stays outside**: `gh` calls happen between plans, and a dry run can't show them in the plan.
+- Anything git-stack does that has no node (the integration build's journal, `git apply` into a
+  temporary index, `commit_tree`) is found in the command's PR and reported to py-git-client (kept as a
+  list in the PR, sent to its session as found), not worked around by running raw git.
+
+## Decisions
+
+1. **Dry-run content (decided).** `prs -n` and `import -n` print the existing preview of what they would
+   do on GitHub, and under it the Plan's schedule (`str(plan)`) for the git steps.
+2. **A dry run prints the plan (decided).** A plan stops where a decision needs a result, so a dry run
+   prints the plans before the first such decision, and runs nothing. Reading what's needed to say what
+   *would* happen (without a fetch, which changes the remote-tracking refs, so isn't repeatable) is a
+   follow-up, with a way to execute a plan partially (`docs/roadmap.md`).
+3. **PRs (decided).** CI is a bottleneck, so few PRs: the complex commands each get one, and the small
+   ones are bundled.
+   - `sync` (with `pull`), `restack`, `push` and `info`: one PR each.
+   - `clean` and `unrevert`: one PR (both use sync's classification and a few cherry-picks/reverts).
+   - `integrate`: one PR (the largest of the rest, with `integrations.py`).
+   - `import` and `prs`: one PR (both have a dry run and mostly talk to GitHub).
+   - The small writers (`branch`, `track`, `untrack`, `rename`, `group …`, `ownership`) and the one-line
+     readers (`next`, `prev`, `parent`, `base`, `show-stack`): one PR.
+   Eight PRs, stacked in that order; each passes its tests with its process-count pins lowered.
+4. **Tests (decided).** Only with the default optimizer (`Plan(git)`, which reorders and batches). There is
+   no `reorder=False` pass.
+
+## `sync`: what it runs today, and the plans it would be
+
+Measured with the operation-count test of a 10-branch stack whose bottom pull request merged
+(`tests/test_operations_github.py`, `sync --prs`): **152 git processes** (its pin is 174 and 13 `gh`
+commands: the pin predates stage 1's in-process reads). By command:
+
+| git command | processes | why |
+|---|---|---|
+| `config` | 43 | one write per setting: git writes one key a process, and `sync` records each branch's parent, base, pending restack, pulled tip, group (and unsets the merged branch's four) |
+| `for-each-ref` | 14 | the ref snapshot, re-read after each write that may move a ref |
+| `rev-list` | 12 | the "has merges" check per branch, and commits |
+| `worktree list` | 9 | whether a branch is checked out elsewhere, once per branch |
+| `patch-id`, `log -p`, `diff-tree`, `cat-file` | ~22 | the landed-as-patches and revert checks, per branch |
+| `merge-tree` | 8 | whether the branch's changes are already in its parent, per branch |
+| `rebase` | 9 | one per remaining branch, each onto the one before |
+| `update-ref`, `status`, `rev-parse`, `merge-base`, `ls-remote`, `fetch` | 6 | once each |
+
+Almost all of it is **per-branch work in a loop** (`sync_branch`, `sync_merged`, `sync_unmerged`, and
+`restack_branch` for each), where each iteration reads, decides and writes before the next starts.
+The Plan batches a *round of reads*, so the loop has to be split:
+
+1. **Preflight read plan** (before any write): `Status`, `InProgress`, `WorktreeList`, `ForEachRef`
+   (refs, upstreams, `track`), `ConfigValue`s for every setting and remote, `SymbolicRef` for each
+   remote's HEAD. One `config_list`, one `for-each-ref`, one `worktree list`; the rest in-process.
+2. **Fetch plan**: one `Fetch` of every remote involved (several remotes in one `fetch --multiple`)
+   with `prune`. `ls-remote` for default branches runs in the read plan, since it changes nothing.
+3. **Classification read plan**, for *all* branches at once: for each branch in the stack its
+   `IsAncestor`/`MergeBases`/`ForkPoint`, `RevCount(merges)`, `MergeTree`, `PatchId` specs and `Reflog`.
+   Today each branch's checks run after the previous branch was restacked, against the parent's *new*
+   tip; the batch runs them against the *current* tips, which is what the parent's tip is until the
+   restack moves it. Where a branch's answer depends on its parent's moved tip, the plan has that read
+   after the parent's `Rebase` (a data dependency), and runs in a later round; the Plan orders it.
+4. **Decide** in Python (merged, reverted, blocked, unmerged), with GitHub (`gh`) asked first for
+   merged pull requests, as today.
+5. **Write plan**: the untracks and deletes (`BranchDelete`), one `Rebase` of the chain that survives
+   (`restack_chain`'s single `--update-refs` rebase, instead of one rebase per branch), the pulls
+   (`CherryPick`, `UpdateRef`), `WriteConfig`s ordered after the writes they follow, and the `Push`
+   (one atomic push, with its leases from the read plans).
+
+After fetching, trunk fast-forwards use `Merge(ff="only")` for the current checkout and `UpdateRef`
+with the old tip for a trunk with no checkout. Each trunk's write plan runs before checking the next
+trunk, so a failure stops there and earlier successes have already been reported.
+
+Local retirement runs one `BranchDelete` per plan, after a `Switch` when the branch is checked out
+here. Save the stack changes and report the untrack only after Git confirms the deletion.
+
+Expected: the read rounds replace ~60 processes with ~5; the single chain `Rebase` replaces 9; the 43
+`config` writes **stay 43** (the Plan can't merge config writes), which is the floor until git-stack
+writes branch config another way (a separate follow-up, see "Consider storing stack state in refs" in `roadmap.md`, not part of this port).
+
+Two things this changes that the maintainer should know:
+
+- `sync` restacks the surviving branches **as one chain** (as `restack` does), where it rebases each
+  one now. The results are the same commits; a conflict stops at the branch it stops at in both, but
+  the recorded bases of branches above it are written when the chain finishes (the batch record,
+  `stackPendingRestackBatch`) rather than one at a time.
+- A failed or stopped write leaves the repository as the plan got to; `settle` already recovers a
+  restack finished by hand, and the batch record is what it reads.
+
+Before writing code, the first commit of the `sync` PR is the test harness: the operation-count
+tests for `sync` (with the pins left where they are) and a test that runs `sync` through every
+branch of the classification (merged, reverted, landed as patches, blocked by a worktree, pulled,
+pushed), so the port is checked against what it does today.
+
+The ordinary rebase and cherry-pick writes use live-output Plan nodes. git-stack retains
+the recovery records and checks the repository for an operation in progress after failure.
+In JSON mode, subprocess stdout goes to stderr so each stdout line stays machine-readable.
+
+Integration worktree writes follow the existing recovery checkpoints. The final
+`RefTransaction` holds source verification locks through the leased destination update.
+`CompareReplayedTrees` stops on a mismatched tree before reading the next patch.
+The command still assembles its preflight snapshots and some follow-up reads through typed
+GitClient calls. GitHub calls and recovery decisions stay between plans.
+
+## After the port: less performance testing
+
+(The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,
+py-git-client is responsible for how many processes a plan starts, so git-stack can drop most of its own
+performance testing, as long as it uses the API correctly:
+
+- Remove the operation-count tests (`tests/test_operations_*.py`, their pins, and `tests/large/`'s re-run
+  of them), `tests/operations.py`'s `expect_operations`, and the `performance-tests` job in `project.yml`.
+- Keep what tests *using the API correctly*, which no library test can: that a command asks for a
+  branch's reads in one round rather than one branch at a time (the `Evidence` tests in
+  `tests/test_evidence.py` are of this kind), and the tests of what falls back when a plan fails.
+- Keep the performance log (`stack.perfLog`): it reports a real run, which is how a regression in the library
+  or in how a command uses it gets found.
+
+The tags `before-py-git-client-0.1.0` and one after the port are for comparing real runs, not tests.
