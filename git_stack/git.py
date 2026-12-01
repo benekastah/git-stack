@@ -27,6 +27,7 @@ from git_client import (
     Git,
     GitCache,
     GitError,
+    Head,
     IsAncestor,
     MoveBranch,
     NoAnswerError,
@@ -1232,13 +1233,13 @@ class GitClient:
         """Create the branch name at start (HEAD's commit by default), with no upstream."""
         self._ran(("branch",))
         with git_errors():
-            git_branch(self._git, create=CreateBranch(name, parse_revision(start) if start else None, track=False))
+            git_branch(self._git, create=CreateBranch(name, parse_revision(start) if start else Head(), track=False))
 
     def switch_create(self, name: str, start: str | None = None) -> None:
         """Create the branch name at start (HEAD's commit by default), with no upstream, and switch to it."""
         self._ran(("switch",))
         with git_errors():
-            switch(self._git, create=CreateBranch(name, parse_revision(start) if start else None, track=False))
+            switch(self._git, create=CreateBranch(name, parse_revision(start) if start else Head(), track=False))
 
     def create_tracking_branch(self, name: str, start: str) -> None:
         """Create the branch name at start, a remote-tracking branch, which it tracks."""
