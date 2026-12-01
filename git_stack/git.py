@@ -58,7 +58,6 @@ from git_client import (
     config_list,
     decode,
     diff_tree,
-    fetch,
     for_each_ref,
     ls_remote,
     ls_tree,
@@ -1134,11 +1133,9 @@ class GitClient:
         plan = self.plan()
         plan.add(Fetch(remote, prune=True, write_fetch_head=True, inherit_output=True, stdout=self.passthrough_stdout))
         try:
-            plan.execute()
-        except ExecutionException as e:
+            self.execute_write_plan(plan, ("fetch",))
+        except StackError as e:
             raise StackError(f"fetching {remote} failed") from e
-        finally:
-            self._ran(("fetch",))
 
     def reflog_tips(self, branch: str) -> list[str]:
         """Every commit branch has pointed at, as far back as its reflog goes.
@@ -1251,9 +1248,10 @@ class GitClient:
 
     def fetch_refs(self, remote: str, refs: Sequence[str]) -> None:
         """Fetch refs from remote, without touching FETCH_HEAD, ignoring a failure."""
-        self._ran(("fetch",))
-        with suppress(GitError, NoAnswerError):
-            fetch(self._git, [remote], [FetchRefspec(ref) for ref in refs], write_fetch_head=False)
+        plan = self.plan()
+        plan.add(Fetch(remote, (FetchRefspec(ref) for ref in refs)))
+        with suppress(StackError):
+            self.execute_write_plan(plan, ("fetch",))
 
     def fetch_url(self, remote: str) -> str:
         """The URL remote is fetched from, as git rewrites it, or "" if there's no such remote."""
@@ -1369,14 +1367,9 @@ class GitClient:
 
     def fetch_into(self, remote: str, refs: Mapping[str, str]) -> None:
         """Fetch each of refs, a ref of remote, into the local ref it maps to, without touching FETCH_HEAD."""
-        self._ran(("fetch",))
-        with git_errors():
-            fetch(
-                self._git,
-                [remote],
-                [FetchRefspec(source, destination) for source, destination in refs.items()],
-                write_fetch_head=False,
-            )
+        plan = self.plan()
+        plan.add(Fetch(remote, (FetchRefspec(source, destination) for source, destination in refs.items())))
+        self.execute_write_plan(plan, ("fetch",))
 
     def refs_between(self, prefix: str, merged: str, not_merged: str) -> dict[str, str]:
         """{ref: its commit} for each ref under prefix that's merged into merged but not into not_merged."""

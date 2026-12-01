@@ -401,6 +401,23 @@ def test_fetch_names_the_failed_remote(repo: Repo) -> None:
         git.fetch("missing")
 
 
+def test_fetch_refspecs_leave_fetch_head_alone(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("fetch", "origin")
+    fetch_head = (repo.path / ".git" / "FETCH_HEAD").read_bytes()
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+    destination = "refs/remotes/origin/copied-main"
+
+    git.fetch_refs("origin", ["refs/heads/main"])
+    assert git.rev(upstream) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+    git.fetch_into("origin", {"refs/heads/main": destination})
+    assert git.rev(destination) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+
 def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: Repo, git_calls: list[GitCall]) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
     repo.git("branch", "--no-track", "new")
