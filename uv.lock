@@ -144,7 +144,7 @@ template-dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "py-git-client", git = "https://github.com/benekastah/py-git-client?rev=00fb4de81583c0462741b8d68d59fb9089b92dfd" }]
+requires-dist = [{ name = "py-git-client", git = "https://github.com/benekastah/py-git-client?rev=4d580fdde909dcc8e320029cc80f96f768012249" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -209,7 +209,7 @@ wheels = [
 [[package]]
 name = "py-git-client"
 version = "0.1.0"
-source = { git = "https://github.com/benekastah/py-git-client?rev=00fb4de81583c0462741b8d68d59fb9089b92dfd#00fb4de81583c0462741b8d68d59fb9089b92dfd" }
+source = { git = "https://github.com/benekastah/py-git-client?rev=4d580fdde909dcc8e320029cc80f96f768012249#4d580fdde909dcc8e320029cc80f96f768012249" }
 dependencies = [
     { name = "pygit2" },
 ]
