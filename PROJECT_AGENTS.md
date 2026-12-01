@@ -68,8 +68,10 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   publication. Branch containment uses trees and ancestry when they prove a
   fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config
-  operations. Info batches fallback line counts for all selected branches in one
-  `git diff-tree --stdin` invocation. `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
+  operations. Each branch config write runs in its own Plan through `WriteConfig`,
+  so callers control when each save or recovery record takes effect. Info batches
+  fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
+  `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
   for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
   write goes through py-git-client, which answers in process where it can. The
   snapshot also owns the library's cache for Git metadata queries. Per-command

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from git_client import ConfigSet, ConfigUnset, Revisions
-from git_client.plan import Plan, RevCount
+from git_client.plan import Map, Plan, RevCount
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -425,11 +425,12 @@ def test_restack_checks_branches_one_at_a_time_when_its_plan_fails(
     execute = Plan.execute
     attempts: list[Plan] = []
 
-    def fails(self: Plan) -> None:
-        attempts.append(self)
-        # A read of a ref that doesn't exist fails the plan, as a read git can't answer would.
-        self.add(RevCount(Revisions("refs/heads/nonexistent")))
-        execute(self)
+    def fails(self: Plan, *, dry_run: bool = False) -> None:
+        if any(isinstance(node, Map) for node in self.ops):
+            attempts.append(self)
+            # A read of a ref that doesn't exist fails the plan that collects branch evidence.
+            self.add(RevCount(Revisions("refs/heads/nonexistent")))
+        execute(self, dry_run=dry_run)
 
     monkeypatch.setattr(Plan, "execute", fails)
     client.restack()

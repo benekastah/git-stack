@@ -86,7 +86,18 @@ from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import DiffTree as DiffTreeNode
-from git_client.plan import ExecutionException, Fetch, Merge, OperationStopped, Plan, Push, RevCount, RevList, UpdateRef
+from git_client.plan import (
+    ExecutionException,
+    Fetch,
+    Merge,
+    OperationStopped,
+    Plan,
+    Push,
+    RevCount,
+    RevList,
+    UpdateRef,
+    WriteConfig,
+)
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 
@@ -96,9 +107,6 @@ from git_stack.git_command import ProcessEnv, find_git
 from git_stack.performance import active_timeline
 
 DEFAULT_REMOTE = "origin"
-# How long to keep retrying a git config write that finds the config file locked
-# by another process, which usually only holds it for a moment.
-CONFIG_LOCK_TIMEOUT = 5.0
 # The git commands git-stack runs that never move a ref or HEAD, or change a
 # branch's upstream, so the ref snapshot (see GitClient.snapshot) outlives them.
 # See changes_refs for a few more.
@@ -583,22 +591,28 @@ class GitClient:
         self._write_config(ConfigUnset(f"branch.{branch}.{key}", value))
 
     def _write_config(self, change: ConfigSet | ConfigUnset) -> None:
-        """Write branch config, retrying while the config file is locked."""
+        """Write one branch setting through a plan, retrying while the config file is locked."""
         # Unless git says it changed nothing (an unset of a setting that isn't
         # there, or of one with several values), assume it changed something.
         # An unset git found nothing for, though the cache has the setting,
         # counts as a change too: the cache may be stale (see _cache_has).
         changed = True
         try:
-            [result] = self._git.write_configs(change, wait=CONFIG_LOCK_TIMEOUT)
+            plan = self.plan()
+            write = plan.add(WriteConfig(change))
+            plan.execute()
+            result = write.get()
             changed = result is ConfigResult.CHANGED or (
                 result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value)
             )
-        except GitError as error:
+        except ExecutionException as failed:
+            error = failed.failures[failed.node]
+            if isinstance(error, NoAnswerError):
+                raise StackError(str(error)) from error
+            if not isinstance(error, GitError):
+                raise error from None
             if isinstance(change, ConfigSet):
                 raise StackError(f"git config {change.key} {change.value} failed:\n{error.stderr.strip()}") from error
-        except NoAnswerError as error:
-            raise StackError(str(error)) from error
         finally:
             if changed:
                 # The write may not have touched .git/config's contents (e.g.

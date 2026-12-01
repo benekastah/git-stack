@@ -21,6 +21,7 @@ from git_client import (
     parse_revision,
     parse_revisions,
 )
+from git_client.plan import Plan, WriteConfig
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
@@ -263,6 +264,26 @@ def test_unsetting_a_setting_another_process_removed_rereads_the_config(
 
     assert git.config_get("main", "stackPulled") is None
     assert git.config_get("main", "stackParent") == "trunk"
+
+
+@pytest.mark.parametrize("unset", [False, True], ids=["set", "unset"])
+def test_config_write_reports_timeout_from_plan(repo: Repo, monkeypatch: pytest.MonkeyPatch, unset: bool) -> None:
+    timeout = GitTimeoutError(("config",), None, "")
+
+    def time_out(cls: type[WriteConfig], nodes: Sequence[WriteConfig], plan: Plan) -> None:
+        (node,) = nodes
+        plan.fail(node, timeout)
+
+    monkeypatch.setattr(WriteConfig, "execute_group", classmethod(time_out))
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="timed out") as failed:
+        if unset:
+            git.config_unset("main", "stackParent")
+        else:
+            git.config_set("main", "stackParent", "base")
+
+    assert failed.value.__cause__ is timeout
 
 
 @pytest.mark.parametrize("explicit", [False, True])
