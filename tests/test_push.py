@@ -1270,3 +1270,83 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
     assert len(checks) == 1
     assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
+
+
+def hook(repo: Repo, script: str) -> None:
+    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\n{script}\n")
+
+
+def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo HOOK-STDERR >&2")
+
+    result = repo.stack("push")
+
+    assert "HOOK-STDOUT" in result.stdout
+    assert "HOOK-STDERR" in result.stderr
+    assert "\t" not in result.stdout
+    assert "Done" not in result.stdout.splitlines()
+    assert "To " not in result.stdout
+
+
+def test_push_keeps_hook_output_that_looks_like_gits_report(repo: Repo) -> None:
+    repo.make_stack()
+    url = repo.origin.as_posix()
+    hook(repo, f"printf 'Done\\nTo {url}\\nDone\\n \\tindented\\n'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith(f"Done\nTo {url}\nDone\n \tindented\n")
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_hides_gits_report_after_hook_output_with_no_final_newline(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "printf 'no newline'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith("no newline")
+    assert "To " not in result.stdout
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_to_two_urls_shows_the_hooks_output_once_each_and_no_report(repo: Repo, tmp_path: pathlib.Path) -> None:
+    repo.make_stack()
+    second = tmp_path / "second.git"
+    repo.git("init", "--bare", "--quiet", str(second))
+    repo.git("config", "remote.origin.pushurl", str(repo.origin))
+    repo.git("config", "--add", "remote.origin.pushurl", str(second))
+    hook(repo, 'echo "hook for $2"; case "$2" in *second.git) echo REFUSED >&2; exit 1;; esac')
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count(f"hook for {repo.origin}") == 1
+    assert result.stdout.count("hook for ") == 2
+    assert "refs/heads" not in result.stdout
+    assert "REFUSED" in result.stderr
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo REFUSED-BY-HOOK >&2; exit 1")
+
+    result = repo.stack("push", *(["--json"] if json_mode else []), expect_success=False)
+
+    assert "REFUSED-BY-HOOK" in result.stderr
+    assert (result.stderr if json_mode else result.stdout).count("HOOK-STDOUT") == 1
+
+
+def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_the_ref(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit_on_forge("pr3", "d", "theirs\n", "theirs")
+    repo.commit("c", "mine\n", "mine")
+    hook(repo, "echo HOOK-STDOUT")
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert "refs/heads" not in result.stdout
+    assert "pr3 -> pr3 (stale info)" in result.stderr

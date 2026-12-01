@@ -25,7 +25,7 @@ from git_client import (
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
 from git_stack.errors import StackError
-from git_stack.git import GIT_VARIABLE, GitClient, changes_refs, changes_worktrees, same_file
+from git_stack.git import GIT_VARIABLE, GitClient, changes_refs, changes_worktrees, same_file, without_report
 from git_stack.git_command import ProcessEnv
 from tests.git_support import GitCall, real_git
 from tests.helpers import Repo, install_command
@@ -1176,3 +1176,36 @@ def test_a_push_to_a_remote_that_cant_be_reached_fails_without_raising(repo: Rep
         no_verify=False,
         set_upstream=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [("feature/a", True), ("HEAD", False), ("-x", False), ("@{-1}", False), ("a b", False), ("a..b", False)],
+)
+def test_valid_branch_name_is_gits_check_of_a_branchs_name(repo: Repo, name: str, valid: bool) -> None:
+    assert GitClient(repo.path, process_env=ProcessEnv()).valid_branch_name(name) is valid
+
+
+REPORT = "To /u\n*\trefs/heads/a:refs/heads/a\t[new branch]\nbranch 'a' set up to track 'origin/a'.\nDone\n"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "shown"),
+    [
+        (REPORT, "branch 'a' set up to track 'origin/a'.\n"),
+        ("hook\n" + REPORT, "hook\nbranch 'a' set up to track 'origin/a'.\n"),
+        ("Going To market" + REPORT, "Going To marketbranch 'a' set up to track 'origin/a'.\n"),
+        (
+            "hook\n" + REPORT + "again\n" + REPORT,
+            "hook\n"
+            + "branch 'a' set up to track 'origin/a'.\n"
+            + "again\n"
+            + "branch 'a' set up to track 'origin/a'.\n",
+        ),
+        ("To /u\n*\trefs/heads/a:refs/heads/a\t[new branch]\n", ""),
+        ("Done\nTo /u\nDone\n \tindented\n", "Done\nTo /u\nDone\n \tindented\n"),
+        ("", ""),
+    ],
+)
+def test_without_report_keeps_what_the_hook_and_git_say_besides_the_report(stdout: str, shown: str) -> None:
+    assert without_report(stdout) == shown

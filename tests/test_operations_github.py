@@ -82,10 +82,13 @@ def test_push_opening_prs_for_multiple_stacks_in_a_group(repo: Repo, gh: FakeGit
     for i in range(count):
         repo.git("switch", "--quiet", "main")
         lower, upper = f"lower-{i}", f"upper-{i}"
-        repo.client.branch(lower)
-        repo.commit("a", f"{lower}\n", lower)
-        repo.client.branch(upper)
-        repo.commit("b", f"{upper}\n", upper)
+        # This scenario also runs in the large repository, which doesn't track a or b.
+        for branch in (lower, upper):
+            repo.client.branch(branch)
+            filename = f"{branch}.txt"
+            repo.write(filename, f"{branch}\n")
+            repo.git("add", "--", filename)
+            repo.git("commit", "--quiet", "-m", branch)
         expected.extend(((lower, "main"), (upper, lower)))
     repo.client.group_add("work", [f"lower-{i}" for i in range(count)])
 

@@ -26,7 +26,7 @@ GIT_REPOSITORY_ENV = frozenset(
 
 
 class ProcessEnv:
-    """Variables for the processes a command starts (git, and so its hooks, and gh) on top of
+    """Variables for the processes a command starts besides git (e.g. gh) on top of
     os.environ, which stays as it is: changing it would race with C code reading it in other
     threads of a host process using git-stack, and reach what they start too. A command's
     clients share one (see GitClient.at), so its threads and its clients for other worktrees
