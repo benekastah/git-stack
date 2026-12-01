@@ -177,6 +177,9 @@ The ordinary rebase and cherry-pick writes use live-output Plan nodes. git-stack
 the recovery records and checks the repository for an operation in progress after failure.
 In JSON mode, subprocess stdout goes to stderr so each stdout line stays machine-readable.
 
+Integration worktree writes follow the existing recovery checkpoints. The final
+`RefTransaction` holds source verification locks through the leased destination update.
+
 ## After the port: less performance testing
 
 (The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,

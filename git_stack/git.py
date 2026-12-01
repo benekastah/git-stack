@@ -61,7 +61,6 @@ from git_client import (
     for_each_ref,
     ls_remote,
     ls_tree,
-    merge,
     merge_base,
     merge_tree,
     parse_revision,
@@ -75,7 +74,6 @@ from git_client import (
     worktree_list,
 )
 from git_client import branch as git_branch
-from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
 from git_client.plan import (
     BranchDelete,
@@ -88,6 +86,7 @@ from git_client.plan import (
     Plan,
     Push,
     Rebase,
+    RefTransaction,
     RepositoryPath,
     Reset,
     RevCount,
@@ -1610,9 +1609,9 @@ class GitClient:
 
     def merge_no_ff(self, commit: str, message: str) -> None:
         """Merge commit, always with a merge commit, whose message is message."""
-        self._ran(("merge",))
-        with git_errors():
-            merge(self._git, parse_revision(commit), ff="no", message=message)
+        plan = self.plan()
+        plan.add(Merge(parse_revision(commit), ff="no", message=message, quiet=False))
+        self.execute_plan(plan, ("merge",))
 
     def pick(self, commit: str) -> None:
         """Cherry-pick commit, noting where it came from, even if it's empty."""
@@ -1763,20 +1762,15 @@ class GitClient:
         doesn't exist), and make update's change, a (branch, commit), in it. Without an update,
         the transaction is prepared to check its inputs and then aborted, so every ref and
         reflog stays as it was."""
+        expected = {f"refs/heads/{branch}": tip for branch, tip in refs.items()}
+        change = None
         if update is not None:
-            self._ran(("update-ref",))
-        with git_errors(), git_ref_transaction(self._git, deref=False) as transaction:
-            for branch, tip in refs.items():
-                ref = f"refs/heads/{branch}"
-                if update and branch == update[0]:
-                    transaction.update(ref, update[1], tip or "0" * len(update[1]))
-                else:
-                    transaction.verify(ref, tip)
-            transaction.prepare()
-            if update is not None:
-                transaction.commit()
-            else:
-                transaction.abort()
+            branch, tip = update
+            ref = f"refs/heads/{branch}"
+            change = RefUpdate(ref, tip, expected.pop(ref) or "0" * len(tip))
+        plan = self.plan()
+        plan.add(RefTransaction(expected, update=change))
+        self.execute_plan(plan, *(("update-ref",),) if change is not None else ())
 
     def merges_with_own_changes(self, tip: str, not_in: Sequence[str]) -> list[str]:
         """The merge commits reachable from tip, but not from any of not_in, that
