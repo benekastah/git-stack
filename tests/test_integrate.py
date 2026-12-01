@@ -7,6 +7,7 @@ import threading
 from typing import Any, Literal
 
 import pytest
+from git_client import ConfigSet, ConfigUnset
 
 from git_stack import cli
 from git_stack import integrations as integration_module
@@ -2208,10 +2209,12 @@ def test_selecting_grouped_integration_traverses_group_once(repo: Repo, monkeypa
     assert len(expanded) == count + 1
 
 
-def test_integration_writes_full_journal_only_at_build_boundaries(repo: Repo, git_calls: list[GitCall]) -> None:
+def test_integration_writes_full_journal_only_at_build_boundaries(
+    repo: Repo, git_calls: list[GitCall], config_writes: list[ConfigSet | ConfigUnset]
+) -> None:
     integration(repo)
 
-    writes = [c for c in git_calls if "branch.combined.stackIntegrationBuild" in c and "--unset" not in c]
+    writes = [c for c in config_writes if isinstance(c, ConfigSet) and "stackIntegrationBuild" in c.key]
     assert len(writes) == 2
     assert len([c for c in git_calls if c[:1] == ["check-ref-format"]]) == 1
 

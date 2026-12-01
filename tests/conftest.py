@@ -9,11 +9,11 @@ from typing import Any
 
 import git_client.client
 import pytest
-from git_client import Git
+from git_client import ConfigSet, ConfigUnset, Git
 
 from git_stack import events
 from git_stack.adapters import github
-from git_stack.git import GIT_VARIABLE
+from git_stack.git import GIT_VARIABLE, GitClient
 from git_stack.stack import StackClient
 from tests import operations
 from tests.git_support import GitCall, isolate_libgit2_config, real_git, without_config
@@ -227,6 +227,20 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
     monkeypatch.setattr(git_client.client, "start_process", recording)
     monkeypatch.setattr(git_client.client, "start_popen", recording_popen)
     return calls
+
+
+@pytest.fixture
+def config_writes(monkeypatch: pytest.MonkeyPatch) -> list[ConfigSet | ConfigUnset]:
+    """Each setting git-stack writes, in order (a write is in this process, so no git process shows it)."""
+    changes: list[ConfigSet | ConfigUnset] = []
+    write = GitClient._write_config  # pyright: ignore[reportPrivateUsage]
+
+    def recording(self: GitClient, change: ConfigSet | ConfigUnset) -> None:
+        changes.append(change)
+        write(self, change)
+
+    monkeypatch.setattr(GitClient, "_write_config", recording)
+    return changes
 
 
 @pytest.fixture

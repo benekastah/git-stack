@@ -368,7 +368,7 @@ def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: 
         assert git.rev("new@{upstream}") is None
         git.config_set("new", "stackParent", "main")
         assert git.rev("new@{upstream}") is None
-        assert [call[0] for call in git_calls] == ["for-each-ref", "config"]
+        assert [call[0] for call in git_calls] == ["for-each-ref"]
 
         git.config_set("new", "remote", "origin")
         git.config_set("new", "merge", "refs/heads/main")
@@ -994,7 +994,6 @@ def test_git_runs_in_the_users_locale_with_its_messages_in_english(
     # By the command and its first argument, after `-C <directory>`.
     by_command = {" ".join(call["args"][2:4]): call for call in calls}
     assert {call["LC_ALL"] for call in calls} == {"C.UTF-8"}
-    assert by_command["config --end-of-options"]["GIT_TEXTDOMAINDIR"] is not None
     assert next(call for key, call in by_command.items() if key.startswith("for-each-ref"))["GIT_TEXTDOMAINDIR"]
     assert by_command["fetch --no-recurse-submodules"]["GIT_TEXTDOMAINDIR"] is None
 

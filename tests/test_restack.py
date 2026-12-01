@@ -4,6 +4,7 @@ import subprocess
 from typing import Any
 
 import pytest
+from git_client import ConfigSet, ConfigUnset
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -704,18 +705,18 @@ def test_restack_of_a_chain_says_it_is_restacking_each_branch(
 
 
 def test_a_chain_records_where_it_was_in_one_setting_for_all_of_it_and_removes_it(
-    repo: Repo, client: StackClient, git_calls: list[GitCall]
+    repo: Repo, client: StackClient, config_writes: list[ConfigSet | ConfigUnset]
 ) -> None:
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "pr1 review fix\n", "pr1 review fix")
-    git_calls.clear()
+    config_writes.clear()
 
     client.restack()
 
     # Written before the rebase, so a process that dies during it leaves it to be finished, and removed
     # once the bases are recorded: two writes for the whole chain, not for each branch.
-    writes = [call for call in git_calls if "stackPendingRestackBatch" in " ".join(call)]
+    writes = [change for change in config_writes if "stackPendingRestackBatch" in change.key]
     assert len(writes) == 2
     assert pending_batch_keys(repo) == []
     assert repo.config("pr3", "stackBase") == repo.git("rev-parse", "pr2")
