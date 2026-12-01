@@ -4,6 +4,21 @@ What's left to build in git-stack. Only what's still to do lives here: when some
 is done, remove it in the same change. What's wrong with what's built is in
 [issues.md](issues.md).
 
+## Run every command as a py-git-client Plan
+
+Each command collects its git operations into a `git_client.plan.Plan` and runs them with `execute()`,
+in as few git processes as git's batch forms allow, and a dry run prints the plan instead of running
+it. `sync` first, then `restack`, `push` and the rest; see [plan-port.md](plan-port.md) for how, the
+order, and the questions that decide it.
+
+## A dry run that reads what it needs
+
+A dry run now prints the plan and runs nothing, which stops at the first decision that needs a result
+(`sync`'s fetch decides what is merged, and so what to restack and push). The spirit of a dry run is to
+read what's needed to say what *would* happen: so it should execute a plan partially, running the reads
+and skipping what changes anything, a fetch included (it moves remote-tracking refs, so a dry run that
+fetched wouldn't be repeatable), and print the plans that follow.
+
 ## Choose which path of a tree-shaped stack is its GitHub stack
 
 A stack on GitHub is a chain, so `prs` links a stack that branches out only
@@ -120,6 +135,25 @@ branch, interleaved with merging and pulling each, so it needs to be split into 
 restack together through the same code `restack` uses, pull) before it can follow.
 
 ## Consider storing stack state in refs
+
+**Cost today:** each stored setting is one `git config` process (git writes one key a process, and the
+Plan can't merge them), so `sync` of a 10-branch stack whose bottom branch merged runs 43 of its 152 git
+processes writing config: each branch's parent, base, pending restack, pulled tip and group, and the
+unsets for the merged branch. That is the reason to change how state is stored, not a reason to hurry
+the Plan port. The options, from least to most change:
+
+- **Fewer keys.** Keep config, with fewer settings a branch: for example the parent, base and pulled tip
+  as one value, and the pending-restack record one value for the whole stack (it is already one setting
+  for a chain: `stackPendingRestackBatch`).
+- **Refs, which I think is the strongest option.** A ref update is one `update-ref` transaction for any
+  number of branches (the Plan's `UpdateRef`s are one `git update-ref --stdin`), which also gives the
+  shared, discoverable state described below.
+- **One JSON value in one key.** At the limit, all of the state is a single blob in a single config key:
+  one write however many branches, at the cost of the whole blob being rewritten and read for every
+  change, and of two writers racing (the lock covers git-stack's own).
+
+Config writes through libgit2 (py-git-client doing `write_configs` in-process) would also cut the
+processes without changing the format; that is asked of py-git-client separately.
 
 Offer a repository-level choice between the current config-backed state and a ref-backed strategy.
 Config remains useful when only one person uses git-stack; in ref mode, pushing a stack should

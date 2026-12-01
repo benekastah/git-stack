@@ -21,6 +21,7 @@ from git_client import (
     parse_revision,
     parse_revisions,
 )
+from git_client.plan import Plan, WriteConfig
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
@@ -265,6 +266,26 @@ def test_unsetting_a_setting_another_process_removed_rereads_the_config(
     assert git.config_get("main", "stackParent") == "trunk"
 
 
+@pytest.mark.parametrize("unset", [False, True], ids=["set", "unset"])
+def test_config_write_reports_timeout_from_plan(repo: Repo, monkeypatch: pytest.MonkeyPatch, unset: bool) -> None:
+    timeout = GitTimeoutError(("config",), None, "")
+
+    def time_out(cls: type[WriteConfig], nodes: Sequence[WriteConfig], plan: Plan) -> None:
+        (node,) = nodes
+        plan.fail(node, timeout)
+
+    monkeypatch.setattr(WriteConfig, "execute_group", classmethod(time_out))
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="timed out") as failed:
+        if unset:
+            git.config_unset("main", "stackParent")
+        else:
+            git.config_set("main", "stackParent", "base")
+
+    assert failed.value.__cause__ is timeout
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_push_destinations_see_changes_in_an_included_config(repo: Repo, explicit: bool) -> None:
     included = repo.tmp / "remote-config"
@@ -357,6 +378,52 @@ def test_snapshot_reads_refs_again_after_git_changes_them(repo: Repo) -> None:
         git.set_upstream("new", "origin/main")
 
         assert git.rev("new@{upstream}") == git.tip("main")
+
+
+def test_fetch_writes_fetch_head_and_refreshes_the_ref_snapshot(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+
+    with git.snapshot():
+        assert git.rev("refs/remotes/origin/main") != upstream
+
+        git.fetch("origin")
+
+        assert git.rev("refs/remotes/origin/main") == upstream
+        assert repo.git("rev-parse", "FETCH_HEAD") == upstream
+
+
+def test_fetch_names_the_failed_remote(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="fetching missing failed"):
+        git.fetch("missing")
+
+
+def test_fetch_refspecs_leave_fetch_head_alone(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("fetch", "origin")
+    fetch_head = (repo.path / ".git" / "FETCH_HEAD").read_bytes()
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+    destination = "refs/remotes/origin/copied-main"
+
+    git.fetch_refs("origin", ["refs/heads/main"])
+    assert git.rev(upstream) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+    git.fetch_into("origin", {"refs/heads/main": destination})
+    assert git.rev(destination) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+
+def test_delete_branch_reports_the_commit_of_a_symbolic_branch(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+    assert git.delete_branch("alias") == repo.git("rev-parse", "main")
+    assert not git.local_branch_exists("alias")
 
 
 def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: Repo, git_calls: list[GitCall]) -> None:
@@ -998,11 +1065,12 @@ def test_git_runs_in_the_users_locale_with_its_messages_in_english(
     assert by_command["fetch --no-recurse-submodules"]["GIT_TEXTDOMAINDIR"] is None
 
 
-def test_common_dir_at_the_top_of_a_worktree_starts_no_git(repo: Repo, git_calls: list[GitCall]) -> None:
+def test_common_dir_of_a_linked_worktree_is_one_git(repo: Repo, git_calls: list[GitCall]) -> None:
+    """The library answers a linked worktree's common directory with git (in process, it knows only the main one)."""
     repo.git("worktree", "add", "--quiet", "-b", "elsewhere", str(repo.tmp / "elsewhere"))
 
     assert same_file(GitClient(repo.tmp / "elsewhere", process_env=ProcessEnv()).common_dir(), repo.path / ".git")
-    assert git_calls == []
+    assert [call[0] for call in git_calls] == ["rev-parse"]
 
 
 def test_common_dir_from_a_subdirectory(repo: Repo) -> None:
@@ -1122,6 +1190,59 @@ def test_toplevel_respects_a_linked_worktree_config(repo: Repo) -> None:
 def test_toplevel_requires_a_working_tree(repo: Repo) -> None:
     with pytest.raises(StackError, match="must be run in a work tree"):
         GitClient(repo.path / ".git", process_env=ProcessEnv()).toplevel()
+
+
+def test_a_push_is_one_git_push_whose_leases_decide_it(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:"],
+        ["refs/heads/topic:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=True,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert repo.config("topic", "remote") == "origin"
+
+    # The lease is a commit the remote doesn't have: refused, the remote untouched, and the refusal named.
+    assert not git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:" + "1" * 40],
+        ["refs/heads/main:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=False,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert "main -> topic" in capsys.readouterr().err
+
+
+def test_deleting_a_remote_branch_needs_its_tip(repo: Repo) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    repo.git("push", "--quiet", "origin", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert not git.delete_remote_branch("origin", "refs/heads/topic", "1" * 40)
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert git.delete_remote_branch("origin", "refs/heads/topic", tip)
+    assert repo.git("branch", "--list", "topic", cwd=repo.origin) == ""
+
+
+def test_a_push_to_a_remote_that_cant_be_reached_fails_without_raising(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    assert not git.push(
+        "nowhere",
+        ["--force-with-lease=refs/heads/main:"],
+        ["refs/heads/main:refs/heads/x"],
+        no_verify=False,
+        set_upstream=False,
+    )
 
 
 @pytest.mark.parametrize(

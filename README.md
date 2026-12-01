@@ -144,8 +144,8 @@ selected by `-C`. Use a regular file dedicated to performance reports.
 
 The timeline lists Git and `gh` launches in start order with their offsets and
 elapsed times. A persistent `git cat-file` launch has a zero-duration entry. Its
-active work appears separately and contributes to Git time. Native object and
-ancestry reads appear as `native` entries and contribute to the remaining wall
+active work appears separately and contributes to Git time. Reads py-git-client
+answers in process start no launch, so they appear in no entry and count as remaining wall
 time. Inline GraphQL query bodies are abbreviated. Reports show total wall time,
 time in Git and `gh`, time spent elsewhere, and any overlap between the two tools.
 
@@ -1799,8 +1799,8 @@ Dependabot proposes new versions weekly. Arguments are passed to pytest, so
 `python3 dev.py check -k sync` runs only the tests whose names contain `sync`.
 git-stack uses [py-git-client](https://github.com/benekastah/py-git-client)
 to run the installed Git for repository changes, network operations, and reads
-that depend on Git's configuration or revision syntax. Local object and ancestry
-queries can use [pygit2](https://www.pygit2.org/) in process.
+that depend on Git's configuration or revision syntax. It never uses libgit2 itself:
+py-git-client answers reads in process where it can.
 
 The tests run in parallel, with one worker per CPU (pytest-xdist's
 `--numprocesses auto`; in CI, 8). Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to use another

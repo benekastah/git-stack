@@ -45,6 +45,7 @@ from git_stack.core import (
     is_glob,
 )
 from git_stack.errors import BrokenStackError, StackError
+from git_stack.evidence import Evidence, ask
 from git_stack.git import DEFAULT_REMOTE, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
@@ -404,6 +405,17 @@ class SyncState:
     pushable: list[str] = field(default_factory=list)
     unpushed: list[str] = field(default_factory=list)
     retry_groups: dict[str, dict[str, str]] = field(default_factory=dict)
+    # What the adapter says of each (branch, parent), asked of every branch before the first is synced
+    # (see StackClient.classify), so the reads they need are made together.
+    merge_states: dict[tuple[str, str], MergeState] = field(default_factory=dict)
+    # The branches that took commits from their upstream, which changes what their children's
+    # merge_states were asked against (a child may have been merged in the commits pulled), unlike a
+    # restack, which keeps every patch.
+    changed: set[str] = field(default_factory=set)
+    # The branches whose restack was put off (see StackClient.sync_unmerged), in order, to be
+    # restacked together by flush_restacks, which the next branch that isn't put off, and the end of
+    # the stacks sync_selected goes through, ask for.
+    deferred: list[str] = field(default_factory=list)
 
 
 class StackClient(StackCore):
@@ -1349,7 +1361,18 @@ class StackClient(StackCore):
     ) -> list[str]:
         """Leave merged branches out of branches (parent-before-child), moving
         their children down in stacks (see Stacks.drop). Leave reverted ones
-        out too, with the branches stacked on them, as sync does."""
+        out too, with the branches stacked on them, as sync does.
+
+        The branches whose parent has moved since they were based on it are asked against the
+        parent they have now, all together (see classify_together): only those have anything to
+        read, and a Plan costs a process or two of its own. One whose parent is dropped as merged
+        is asked again against its new one."""
+        branches = list(branches)
+
+        def adapter_of(branch: str) -> GitAdapter:
+            return branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
+
+        known = self.classify_together([(branch, stacks.parent(branch), adapter_of(branch)) for branch in branches])
         remaining: list[str] = []
         skipped: set[str] = set()
         for branch in branches:
@@ -1358,8 +1381,8 @@ class StackClient(StackCore):
                 self.emit(events.ParentSkipped(branch, parent))
                 skipped.add(branch)
                 continue
-            branch_adapter = branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
-            state = branch_adapter.merge_state(branch, parent)
+            branch_adapter = adapter_of(branch)
+            state = known.get((branch, parent)) or branch_adapter.merge_state(branch, parent)
             if state is MergeState.MERGED:
                 self.emit(events.SkippedMerged(branch, parent))
                 stacks.drop(branch)
@@ -2438,17 +2461,120 @@ class StackClient(StackCore):
             state.retry_groups,
             delete_local=bool(state.delete and state.delete.deletes_local),
         )
+        self.classify(adapter, sources, state)
         for branch in sources:
             self.sync_branch(branch, adapter, state, preserve_source)
+        self.flush_restacks(state)
         if selection.integrations:
             self.restore_checkout(state.original)
         failed = dict.fromkeys([*state.blocked, *state.broken])
         if failed:
             raise StackError(f"couldn't update selected integration source stacks: {', '.join(failed)}")
         verified = self.refresh_integrations(selection, state.remote, expected, fetch=True)
+        self.classify(adapter, remaining, state)
         for branch in remaining:
             self.sync_branch(branch, adapter, state, preserve_source)
+        self.flush_restacks(state)
         return verified
+
+    def flush_restacks(self, state: SyncState) -> None:
+        """Restack the branches sync_unmerged put off, parent before child, those that follow one another
+        with one rebase (see restack_all), and note which of them now differ from their upstream and so
+        need pushing, as sync_unmerged does for one it restacks itself."""
+        branches, state.deferred = state.deferred, []
+        if not branches:
+            return
+        wanted = set(branches)
+        done: set[str] = set()
+        for branch in branches:
+            if branch in done:
+                continue
+            parent = state.stacks.parent(branch)
+            if parent in state.skipped:
+                self.emit(events.ParentSkipped(branch, parent))
+                state.skipped.add(branch)
+                if parent in state.blocked:
+                    state.blocked.append(branch)
+            elif chain := self.chain_to_restack(branch, wanted, state.stacks, state.latest):
+                self.restack_chain(chain, state.stacks)
+                done.update(chain)
+                for name in chain:
+                    self.note_if_unpushed(name, state)
+            elif self.restack_one(branch, parent, state):
+                self.note_if_unpushed(branch, state)
+
+    def restack_one(self, branch: str, parent: str, state: SyncState) -> bool:
+        """restack_branch for sync: a broken stack is reported, and a branch left alone because another
+        worktree has it is noted as blocked. Whether it was restacked."""
+        try:
+            restacked = self.restack_branch(branch, parent, state.latest)
+        except BrokenStackError as e:
+            self.emit(events.BrokenBranch(branch, str(e)))
+            state.broken.append(branch)
+            restacked = False
+        if not restacked:
+            state.skipped.add(branch)
+            # Restacking only fails without an error for another worktree.
+            if self.git.other_worktree_of(branch) is not None:
+                state.blocked.append(branch)
+        return restacked
+
+    def note_if_unpushed(self, branch: str, state: SyncState) -> None:
+        """Note, for a branch sync has brought up to date, whether it now differs from its upstream, and
+        so would be pushed, or only differs."""
+        git = self.git
+        upstream_tip = git.rev(f"{branch}@{{upstream}}")
+        if upstream_tip and upstream_tip != git.rev(f"refs/heads/{branch}"):
+            if state.push and git.remote_branch(branch) is not None:
+                state.pushable.append(branch)
+            else:
+                state.unpushed.append(branch)
+
+    def classify(self, adapter: GitAdapter, branches: Sequence[str], state: SyncState) -> None:
+        """Ask the adapter whether each of branches has landed in its parent, all together: the reads
+        that take a git process each (merges, patch ids, changed files) are answered for every branch
+        at once, by one Plan a round (see git_stack.evidence), where one branch at a time each would
+        start its own. Each is judged against the commits it has now, not those its parent has
+        by the time sync reaches it (restacked, or taken from its upstream), which don't change what
+        landed. A branch whose parent gets untracked is asked again, against its new parent, by
+        sync_branch.
+
+        A branch whose check fails is left to sync_branch, which asks it again when it's its turn and
+        raises what it raises then."""
+        state.merge_states.update(
+            self.ask_merge_states(
+                {
+                    (branch, parent): functools.partial(
+                        adapter.merge_state, branch, parent, ignore_revert=branch in state.ignore_reverts
+                    )
+                    for branch in branches
+                    for parent in [state.stacks.parent(branch)]
+                }
+            )
+        )
+
+    def classify_together(self, pairs: Sequence[tuple[str, str, GitAdapter]]) -> dict[tuple[str, str], MergeState]:
+        """The merge state of each (branch, parent) pair whose parent has moved since the branch was based on
+        it (the others have nothing to read), asked together (see ask_merge_states)."""
+        git = self.git
+        return self.ask_merge_states(
+            {
+                (branch, parent): functools.partial(adapter.merge_state, branch, parent)
+                for branch, parent, adapter in pairs
+                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
+            }
+        )
+
+    def ask_merge_states(
+        self, checks: dict[tuple[str, str], Callable[[], MergeState]]
+    ) -> dict[tuple[str, str], MergeState]:
+        """Run the merge-state checks of several (branch, parent) pairs together: the reads that take a git
+        process each are answered for every branch at once, a round at a time (see git_stack.evidence). A
+        pair whose check fails is left out, for its caller to ask when it's its turn and raise what it
+        raises then."""
+        if len(checks) < 2:
+            return {}
+        return ask(Evidence(self.git.plan), self.git, checks)
 
     def source_retirement(
         self,
@@ -2661,19 +2787,25 @@ class StackClient(StackCore):
         sync_unmerged), unless its parent was skipped."""
         parent = state.stacks.parent(branch)
         if parent in state.skipped:
+            self.flush_restacks(state)
             self.emit(events.ParentSkipped(branch, parent))
             state.skipped.add(branch)
             if parent in state.blocked:
                 state.blocked.append(branch)
             return
-        merge_state = adapter.merge_state(branch, parent, ignore_revert=branch in state.ignore_reverts)
+        merge_state = None if parent in state.changed else state.merge_states.get((branch, parent))
+        if merge_state is None:
+            merge_state = adapter.merge_state(branch, parent, ignore_revert=branch in state.ignore_reverts)
         if merge_state is MergeState.MERGED:
+            self.flush_restacks(state)
             self.sync_merged(branch, parent, adapter, state, preserve_source)
         elif merge_state is MergeState.MERGED_WITH_NEW_COMMITS:
+            self.flush_restacks(state)
             # Restacking would replay the merged commits onto parent.
             self.emit(events.MergedWithNewCommits(branch, parent))
             state.skipped.add(branch)
         elif merge_state is MergeState.REVERTED:
+            self.flush_restacks(state)
             self.emit(self.reverted(branch, state.stacks, adapter))
             state.skipped.add(branch)
         else:
@@ -2746,29 +2878,25 @@ class StackClient(StackCore):
             )
         if git.upstream_gone(branch):
             self.emit(events.UpstreamGone(branch, parent))
-        self.take_upstream_rebase(branch, parent, state.remote, allow_rewritten=state.rewritten_upstream)
-        self.ensure_upstream_not_rewritten(branch, parent, state.remote, state.rewritten_upstream, state.command)
-        try:
-            restacked = self.restack_branch(branch, parent, state.latest)
-        except BrokenStackError as e:
-            self.emit(events.BrokenBranch(branch, str(e)))
-            state.broken.append(branch)
-            restacked = False
-        if not restacked:
-            state.skipped.add(branch)
-            # Restacking only fails without an error for another worktree.
-            if git.other_worktree_of(branch) is not None:
-                state.blocked.append(branch)
+        # With nothing in its upstream to take or pull (it is where the branch is), what's left is the
+        # restack, which a chain of such branches does with one rebase (flush_restacks).
+        upstream_tip = git.rev(f"{branch}@{{upstream}}")
+        if upstream_tip is None or upstream_tip == git.rev(f"refs/heads/{branch}"):
+            state.deferred.append(branch)
             return
-        if not self.pull_upstream(branch, parent, state.remote, state.pull_tracked_upstream, state.command):
+        self.flush_restacks(state)
+        took = self.take_upstream_rebase(branch, parent, state.remote, allow_rewritten=state.rewritten_upstream)
+        self.ensure_upstream_not_rewritten(branch, parent, state.remote, state.rewritten_upstream, state.command)
+        if not self.restack_one(branch, parent, state):
+            return
+        restacked_tip = git.rev(f"refs/heads/{branch}")
+        pulled = self.pull_upstream(branch, parent, state.remote, state.pull_tracked_upstream, state.command)
+        if took or git.rev(f"refs/heads/{branch}") != restacked_tip:
+            state.changed.add(branch)
+        if not pulled:
             state.blocked.append(branch)
             return
-        upstream_tip = git.rev(f"{branch}@{{upstream}}")
-        if upstream_tip and upstream_tip != git.rev(f"refs/heads/{branch}"):
-            if state.push and git.remote_branch(branch) is not None:
-                state.pushable.append(branch)
-            else:
-                state.unpushed.append(branch)
+        self.note_if_unpushed(branch, state)
 
     @exclusive
     def clean(

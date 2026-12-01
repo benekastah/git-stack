@@ -1139,14 +1139,11 @@ class StackCore:
             if not git.is_ancestor(old, new):
                 self.emit(events.TrunkDiverged(root, upstream))
                 continue
-            if root == current:
-                git.merge_ff_only(new)
-            elif (worktree := git.worktree_of(root)) is not None:
+            if root != current and (worktree := git.worktree_of(root)) is not None:
                 # Moving the branch would leave that worktree's files behind.
                 self.emit(events.TrunkInOtherWorktree(root, upstream, str(worktree)))
                 continue
-            else:
-                git.update_branch(root, new, old)
+            git.fast_forward_trunk(root, old, new, checked_out=root == current)
             self.emit(events.FastForwarded(root, upstream))
 
     def forget(self, branch: str) -> None:
@@ -1189,12 +1186,11 @@ class StackCore:
                 ),
                 None,
             )
-            if target is not None:
-                git.switch(target)
-            else:
-                git.detach(f"refs/heads/{new_parent}")
-        tip = git.tip(branch)
-        git.delete_branch(branch)
+            tip = git.delete_branch(
+                branch, switch_to=target, detach_at=f"refs/heads/{new_parent}" if target is None else None
+            )
+        else:
+            tip = git.delete_branch(branch)
         self.save(stacks)
         self.emit(events.Untracked(branch, new_parent, children, deleted_tip=tip))
 

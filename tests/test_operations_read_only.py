@@ -23,23 +23,23 @@ def below_the_last(chain: list[str]) -> str:
 #
 # Each of these starts Git to read config and refs. Stopped worktree operations and
 # the ancestry check for base are handled in-process.
-@expect_operations(git=2)
+@expect_operations(git=3)
 def test_parent_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> None:
     assert repo.stack_process("parent").stdout == f"{below_the_last(chain)}\n"
 
 
-@expect_operations(git=2)
+@expect_operations(git=3)
 def test_show_stack_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> None:
     assert repo.stack_process("show-stack").stdout == "".join(f"{branch}\n" for branch in chain)
 
 
-@expect_operations(git=2)
+@expect_operations(git=3)
 def test_base_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> None:
     assert repo.stack_process("base").stdout.strip() == repo.git("rev-parse", below_the_last(chain))
 
 
 # ...and prev and next also `git switch` to the branch.
-@expect_operations(git=3)
+@expect_operations(git=4)
 def test_prev_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> None:
     repo.stack_process("prev")
 
@@ -50,7 +50,7 @@ def test_next_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> 
     # The chain's last branch is checked out and has no next one: step back first, outside the block.
     repo.stack_process("prev")
 
-    with expect_operations(git=3):
+    with expect_operations(git=4):
         repo.stack_process("next")
 
     assert repo.git("branch", "--show-current") == chain[-1]
@@ -58,7 +58,7 @@ def test_next_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> 
 
 # `info` reads config and refs, and asks `git config --get-colorbool` whether to color its tree;
 # `info --json` prints no tree, so it doesn't ask.
-INFO = {"info": 3, "info-all": 3, "info-json": 2}
+INFO = {"info": 4, "info-all": 4, "info-json": 3}
 
 
 def test_the_first_info_checks_each_branch_for_having_landed_in_its_parent(repo: Repo, chain: list[str]) -> None:
