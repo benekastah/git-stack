@@ -68,16 +68,13 @@ from git_client import (
     merge_tree,
     parse_revision,
     patch_id,
-    rebase,
     reflog,
-    reset,
     rev_list,
     rev_parse,
     revert,
     status,
     switch,
     symbolic_ref,
-    update_ref,
     worktree_add,
     worktree_list,
     worktree_remove,
@@ -85,19 +82,22 @@ from git_client import (
 from git_client import branch as git_branch
 from git_client import ref_transaction as git_ref_transaction
 from git_client import remote as git_remote
-from git_client.plan import DiffTree as DiffTreeNode
 from git_client.plan import (
+    CherryPick,
     ExecutionException,
     Fetch,
     Merge,
     OperationStopped,
     Plan,
     Push,
+    Rebase,
+    Reset,
     RevCount,
     RevList,
     UpdateRef,
     WriteConfig,
 )
+from git_client.plan import DiffTree as DiffTreeNode
 from git_client.plan import MergeTree as MergeTreeNode
 from git_client.plan import PatchId as PatchIdNode
 
@@ -1683,66 +1683,63 @@ class GitClient:
     def rebase(self, base: str, branch: str, *, onto: str, update_refs: bool) -> bool:
         """Rebase the commits of branch after base onto onto, with git's output going to the terminal.
         Whether it finished: False if it stopped, e.g. on a conflict."""
+        plan = self.plan()
+        plan.add(
+            Rebase(
+                parse_revision(base),
+                branch,
+                onto=parse_revision(onto),
+                update_refs=update_refs,
+                inherit_output=True,
+                stdout=self.passthrough_stdout,
+            )
+        )
         try:
-            with git_errors():
-                rebase(
-                    self._git,
-                    parse_revision(base),
-                    branch,
-                    onto=parse_revision(onto),
-                    update_refs=update_refs,
-                    inherit_output=True,
-                    stdout=self.passthrough_stdout,
-                )
+            self.execute_write_plan(plan, ("rebase",))
         except StackError:
             return False
-        finally:
-            self._ran(("rebase",))
         return True
 
     def cherry_pick(self, commits: Sequence[str]) -> bool:
         """Cherry-pick commits, fast-forwarding where it can, with git's output going to the terminal.
         Whether it finished."""
+        plan = self.plan()
+        plan.add(
+            CherryPick(
+                *(parse_revision(c) for c in commits),
+                ff=True,
+                inherit_output=True,
+                stdout=self.passthrough_stdout,
+            )
+        )
         try:
-            with git_errors():
-                cherry_pick(
-                    self._git,
-                    *(parse_revision(c) for c in commits),
-                    ff=True,
-                    inherit_output=True,
-                    stdout=self.passthrough_stdout,
-                )
+            self.execute_write_plan(plan, ("cherry-pick",))
         except StackError:
             return False
-        finally:
-            self._ran(("cherry-pick",))
         return True
 
     def reset_keep(self, commit: str) -> None:
         """Move HEAD and its branch to commit, keeping uncommitted changes or failing without touching them."""
-        self._ran(("reset",))
-        with git_errors():
-            reset(self._git, parse_revision(commit), mode="keep", quiet=True)
+        plan = self.plan()
+        plan.add(Reset(parse_revision(commit), mode="keep"))
+        self.execute_write_plan(plan, ("reset",))
 
     def update_branch(self, branch: str, new: str, old: str | None = None) -> None:
         """Point branch at new, if it's at old (wherever it is, by default)."""
-        self._ran(("update-ref",))
-        with git_errors():
-            update_ref(
-                self._git,
-                [RefUpdate(f"refs/heads/{branch}", parse_revision(new), parse_revision(old) if old else None)],
-            )
+        plan = self.plan()
+        plan.add(
+            UpdateRef(RefUpdate(f"refs/heads/{branch}", parse_revision(new), parse_revision(old) if old else None))
+        )
+        self.execute_write_plan(plan, ("update-ref",))
 
     def fast_forward_trunk(self, branch: str, old: str, new: str, *, checked_out: bool) -> None:
         """Fast-forward a local trunk, updating its worktree when checked out here."""
+        if not checked_out:
+            self.update_branch(branch, new, old)
+            return
         plan = self.plan()
-        target = parse_revision(new)
-        if checked_out:
-            plan.add(Merge(target, ff="only"))
-            self.execute_write_plan(plan, ("merge",))
-        else:
-            plan.add(UpdateRef(RefUpdate(f"refs/heads/{branch}", target, parse_revision(old))))
-            self.execute_write_plan(plan, ("update-ref",))
+        plan.add(Merge(parse_revision(new), ff="only"))
+        self.execute_write_plan(plan, ("merge",))
 
     def detach(self, rev: str) -> None:
         """Detach HEAD at rev."""

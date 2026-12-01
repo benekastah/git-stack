@@ -1,5 +1,6 @@
 """git stack sync."""
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -71,15 +72,21 @@ def test_sync_reuses_ref_snapshot_for_unchanged_trunk(
     assert not any("main@{upstream}" in call and call[0] == "rev-parse" for call in git_calls)
 
 
-def test_pull_updates_local_branch_without_pushing(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_pull_updates_local_branch_without_pushing(repo: Repo, client: StackClient, json_mode: bool) -> None:
     client.branch("pr1")
     repo.commit("a", "initial\n", "initial")
     client.push()
     repo.commit("b", "local\n", "local")
-    repo.commit_on_forge("pr1", "c", "remote\n", "remote")
+    repo.commit_on_forge("pr1", "c", "remote\n", "upstream patch summary")
     remote = repo.git("rev-parse", "pr1", cwd=repo.origin)
 
-    repo.stack("pull")
+    result = repo.stack("pull", *(["--json"] if json_mode else []))
+
+    if json_mode:
+        assert json.loads(result.stdout.splitlines()[-1])["type"] == "result"
+        assert all(isinstance(json.loads(line), dict) for line in result.stdout.splitlines())
+        assert "upstream patch summary" in result.stderr
 
     assert repo.git("show", "pr1:c") == "remote"
     assert repo.git("show", "pr1:b") == "local"

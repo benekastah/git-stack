@@ -170,6 +170,10 @@ tests for `sync` (with the pins left where they are) and a test that runs `sync`
 branch of the classification (merged, reverted, landed as patches, blocked by a worktree, pulled,
 pushed), so the port is checked against what it does today.
 
+The ordinary rebase and cherry-pick writes use live-output Plan nodes. git-stack retains
+the recovery records and checks the repository for an operation in progress after failure.
+In JSON mode, subprocess stdout goes to stderr so each stdout line stays machine-readable.
+
 ## After the port: less performance testing
 
 (The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,
