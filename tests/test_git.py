@@ -119,7 +119,7 @@ def test_failing_to_read_the_refs_is_a_stack_error(repo: Repo, monkeypatch: pyte
         command = ("for-each-ref",)
         raise GitError(command, 128, "fatal: refs broke")
 
-    monkeypatch.setattr("git_stack.git.for_each_ref", failing)
+    monkeypatch.setattr("git_client.plan.refs.for_each_ref", failing)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="refs broke"), git.snapshot():
         git.local_branches()
@@ -129,7 +129,7 @@ def test_missing_git_answer_is_a_stack_error(repo: Repo, monkeypatch: pytest.Mon
     def timed_out(*args: Any, **kwargs: Any) -> None:
         raise GitTimeoutError(("for-each-ref",), None, "")
 
-    monkeypatch.setattr("git_stack.git.for_each_ref", timed_out)
+    monkeypatch.setattr("git_client.plan.refs.for_each_ref", timed_out)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="timed out"), git.snapshot():
         git.local_branches()

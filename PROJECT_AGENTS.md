@@ -73,8 +73,9 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
   `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
   for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
-  write goes through py-git-client, which answers in process where it can. The
-  snapshot also owns the library's cache for Git metadata queries. Per-command
+  write goes through py-git-client, which answers in process where it can. Sync and
+  pull run Git operations through Plan nodes, including reads outside the batched
+  merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
   reference caches live in `GitClient`. Text `info` overlaps the color query with
   collecting branches.
   GitClient uses py-git-client's descriptor isolation for every launch, including

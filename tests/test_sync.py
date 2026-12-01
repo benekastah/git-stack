@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import Merge, UpdateRef
+from git_client.plan import ConfigList, ForEachRef, Merge, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -128,7 +128,10 @@ def test_fast_forward_trunk_runs_the_write_in_a_plan(
         client.fast_forward_trunks(["main"])
         assert git.tip("main") == upstream
 
-    [write] = plan.state().ran
+    ran = plan.state().ran
+    assert any(isinstance(node, ConfigList) for node in ran)
+    assert any(isinstance(node, ForEachRef) for node in ran)
+    [write] = [node for node in ran if isinstance(node, Merge | UpdateRef)]
     assert isinstance(write, Merge if checked_out else UpdateRef)
     assert (repo.path / "a").read_text(encoding="utf-8") == ("upstream\n" if checked_out else before)
     assert emitted[-1] == events.FastForwarded("main", "origin/main")

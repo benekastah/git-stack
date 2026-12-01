@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Paul Harper", email = "benekastah@gmail.com" }]
 requires-python = ">=3.15"
 dependencies = [
-    "py-git-client @ git+https://github.com/benekastah/py-git-client@40b123ebbc9b0fa39657d91976669912d7b1757e",
+    "py-git-client @ git+https://github.com/benekastah/py-git-client@2f36e5b055527c5e6c40078d1cb2ec40d02372f3",
 ]
 
 [project.scripts]
