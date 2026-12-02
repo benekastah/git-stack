@@ -734,9 +734,9 @@ with the remote:
 4. Push the branches that differ from the remote branch they already have,
    like `push` does.
 
-Use `git stack sync -n` (or `--dry-run`) to print the initial fetch plan. The preview uses
-local stack metadata and stops before fetching, since the remaining steps depend on the
-fetched refs. It makes no repository changes or GitHub requests.
+Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes. The preview contacts
+the Git remotes and can download objects. It leaves refs, FETCH_HEAD, the checkout, and
+GitHub unchanged. The preview currently covers fetches only.
 
 Pass `--no-verify` to skip the local pre-push hook.
 

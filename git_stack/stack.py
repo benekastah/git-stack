@@ -344,7 +344,7 @@ class SyncResult:
 
 @dataclass(frozen=True)
 class SyncPreview:
-    """The initial Git plan and the decision that needs a real fetch."""
+    """The Git plan preview and the reason it stops."""
 
     plan: str
     stop_reason: str
@@ -2118,7 +2118,7 @@ class StackClient(StackCore):
         only_remote: bool = False,
         allow_shared: bool = False,
     ) -> SyncPreview:
-        """Show the initial fetches using local stack metadata."""
+        """Preview the fetched updates without moving refs."""
         stacks = self.stacks()
         selection = self.refresh_selection(branches, groups, stacks, "sync")
         self.ensure_owned(selection.branches, stacks, allow_shared, "sync")
@@ -2127,10 +2127,9 @@ class StackClient(StackCore):
         root_remotes = self.upstream_remotes(self.sync_roots_to_update(selection, roots, remote, only_remote))
         push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
         remotes = sorted({push_remote} | upstream_remotes | root_remotes, key=lambda name: (name != remote, name))
-        return SyncPreview(
-            str(self.git.fetch_plan(remotes)),
-            "The rest of sync depends on the fetch results. No fetch was run.",
-        )
+        plan = self.git.fetch_plan(remotes)
+        self.git.execute_plan(plan, dry_run=True)
+        return SyncPreview(str(plan), "This preview covers fetches only.")
 
     @exclusive
     def sync(

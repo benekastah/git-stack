@@ -1030,11 +1030,11 @@ pushed).
 Push the branches that differ from the remote branch they already have,
 like \f[CR]push\f[R] does.
 .PP
-Use \f[CR]git stack sync \-n\f[R] (or \f[CR]\-\-dry\-run\f[R]) to print
-the initial fetch plan.
-The preview uses local stack metadata and stops before fetching, since
-the remaining steps depend on the fetched refs.
-It makes no repository changes or GitHub requests.
+Use \f[CR]git stack sync \-n\f[R] (or \f[CR]\-\-dry\-run\f[R]) to
+preview fetched ref changes.
+The preview contacts the Git remotes and can download objects.
+It leaves refs, FETCH_HEAD, the checkout, and GitHub unchanged.
+The preview currently covers fetches only.
 .PP
 Pass \f[CR]\-\-no\-verify\f[R] to skip the local pre\-push hook.
 .PP

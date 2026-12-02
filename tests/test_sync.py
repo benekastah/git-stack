@@ -19,7 +19,7 @@ from tests.helpers import Repo, install_command
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
-def test_sync_dry_run_plans_fetch_without_changing_repository(
+def test_sync_dry_run_fetches_without_moving_refs(
     repo: Repo, client: StackClient, git_calls: list[GitCall], json_mode: bool
 ) -> None:
     repo.make_stack()
@@ -39,11 +39,17 @@ def test_sync_dry_run_plans_fetch_without_changing_repository(
         assert preview["type"] == "result"
         assert "Fetch origin" in preview["plan"]
         assert "fetch" in preview["stop_reason"]
+        rendered = preview["plan"]
     else:
-        assert "Plan (predicted)" in result.stdout
         assert "Fetch origin" in result.stdout
-        assert "depends on the fetch results" in result.stdout
-    assert not any(call[0] in {"fetch", "push", "rebase", "switch", "update-ref"} for call in git_calls)
+        assert "This preview covers fetches only." in result.stdout
+        rendered = result.stdout
+    fetches = [call for call in git_calls if "fetch" in call]
+    assert fetches and all("--dry-run" in call for call in fetches)
+    major, minor, *_ = repo.git("--version").split()[2].split(".")
+    if (int(major), int(minor)) >= (2, 41):
+        assert "update refs/remotes/origin/main" in rendered
+    assert not any(call[0] in {"push", "rebase", "switch", "update-ref"} for call in git_calls)
     assert repo.git("show-ref") == refs
     assert repo.git("symbolic-ref", "HEAD") == checkout
     assert repo.git("config", "--local", "--list") == config

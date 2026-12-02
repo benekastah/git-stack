@@ -38,7 +38,7 @@ def register(subparsers: Subparsers) -> None:
         "it, pull in commits others pushed, and push the branches that already have a remote branch",
     )
     add_stack_arguments(p, "sync", optional_group=True)
-    p.add_argument("-n", "--dry-run", action="store_true", help="show the initial fetch plan without running it")
+    p.add_argument("-n", "--dry-run", action="store_true", help="preview fetched ref changes without moving refs")
     p.add_argument("--remote", help="only sync branches tracking this remote")
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
     p.add_argument(

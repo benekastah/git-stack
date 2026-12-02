@@ -189,8 +189,8 @@ be possible to retain a handled failure for reporting and advance without retryi
 Integration worktrees and remote probes with temporary Git config also need to keep
 their own Git context inside the shared Plan.
 
-`sync --dry-run` displays the initial fetch schedule without executing it. Later decisions
-need fetched refs, and Git's fetch simulation can still download objects.
+`sync --dry-run` executes the fetch nodes in dry-run mode. Git may download objects and
+reports the ref updates it would make. The preview currently ends after the fetches.
 
 ## `sync` as one Plan, with a full dry run
 
@@ -228,7 +228,7 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   A dry run runs those reads too; the GitHub writes (retargets, descriptions) are not made in one.
 - *The full dry run's fetch.* `fetch --dry-run --porcelain` does fetch the objects but moves no
   remote-tracking ref, so in a dry run the reads after it that may read what it moves are *unknown*
-  (`not run, after <the fetch>`), and a dry run stops at the fetch, as `sync --dry-run` does now.
+  (`not run, after <the fetch>`) without an overlay.
   The objects are there, though, and the porcelain report gives each ref's old and new id. To go on,
   the library gives the reads after the fetch those ids as the would-be values of the remote-tracking
   refs (a `ForEachRef`, `RevParse` or `Reflog` of one) and lets the reads of the new commits run on the

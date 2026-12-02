@@ -362,11 +362,11 @@ class GitClient:
                 self._git.forget()
             self._forget_refs(worktrees=worktrees)
 
-    def execute_plan(self, plan: Plan, *commands: tuple[str, ...]) -> None:
+    def execute_plan(self, plan: Plan, *commands: tuple[str, ...], dry_run: bool = False) -> None:
         """Execute a plan, translating Git failures and invalidating snapshots for its writes."""
         try:
             with record_phase("plan", "execute"):
-                plan.execute()
+                plan.execute(dry_run=dry_run)
         except ExecutionException as failed:
             cause = failed.__cause__
             if isinstance(cause, OperationStopped):
