@@ -411,14 +411,13 @@ def test_sync_keeps_github_landing_and_protection_on_the_command_plan(
     client.sync()
 
     [plan] = plans
-    queries = [
-        query.describe()
+    batches = [
+        [query.describe() for query in node.get().ran if query.describe().startswith("GitHub ")]
         for node in plan.state().ran
         if isinstance(node, ErrorBoundary)
-        for query in node.get().ran
-        if query.describe().startswith("GitHub ")
     ]
-    assert sum("headRefName=pr3" in query for query in queries) == 2
+    assert any(sum("headRefName=pr3" in query for query in batch) == 2 for batch in batches)
+    queries = [query for batch in batches for query in batch]
     assert any("baseRefName" in query for query in queries)
     assert any("qualifiedName" in query for query in queries)
     assert repo.remote_subject("pr3") == "update pr3"

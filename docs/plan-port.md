@@ -229,7 +229,8 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   where sync reaches it, with the old method kept as `run(form())` for the commands not converted.
 - *GitHub.* Merge state asks GitHub (`gh`) for each branch's pull request before the decision, and
   protection and retargets run before the push. The sync Plan batches typed GitHub page nodes
-  for landing candidates and ref protection. Each connection follows its own cursor.
+  for landing candidates and ref protection. Expanding Maps follow each connection's cursor
+  inside its query checkpoint, so additional pages need no separate Plan execution.
   Git-stack applies the existing PR selection and protection policies to the node results.
   If a merged PR's head object is missing, an optional fetch on the same Plan retrieves it.
   The full dry run should run these reads while leaving retargets and descriptions untouched.

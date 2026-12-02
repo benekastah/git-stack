@@ -8,11 +8,18 @@ import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import batched
 from typing import Literal, Self
 
-from git_client.plan import ErrorBoundary, Node, Plan
-from git_client.plan.github import GitHubQueries, GitHubQueryError, LandingPullRequest, ProtectedPullRequest
+from git_client.plan import ErrorBoundary, Map, Node, Plan, Value
+from git_client.plan.github import (
+    GitHubQueries,
+    GitHubQueryError,
+    LandingPullRequest,
+    ProtectedPullRequest,
+    PullRequestPage,
+)
 
 from git_stack import events, stack_section
 from git_stack.adapters.git import ApplyPushRetargets, GitAdapter, PullRequestLink, PullRequestState
@@ -144,6 +151,31 @@ def landing_pull_request(pr: LandingPullRequest) -> PullRequest:
         pr.base,
         pr.merge_commit_oid,
     )
+
+
+def pull_request_pages[T](
+    read: Callable[[str | None], Node[PullRequestPage[T] | None]],
+    label: str,
+    *,
+    follow: Node[bool],
+    stop: Callable[[T], bool] = lambda _: False,
+) -> Node[tuple[T, ...]]:
+    """Expand one connection's pages in the Plan, stopping on a match or at the end."""
+
+    def collect(
+        found: tuple[T, ...], seen: frozenset[str], page: PullRequestPage[T] | None, follow_next: bool
+    ) -> Node[tuple[T, ...]]:
+        if page is None or not follow_next:
+            return Value(found)
+        results = found + page.nodes
+        after = page.end_cursor
+        if not page.has_next_page or after is None or any(map(stop, page.nodes)):
+            return Value(results)
+        if after in seen:
+            raise StackError(f"GitHub repeated a pull request page for {label}")
+        return Map(partial(collect, results, seen | {after}), read(after), Value(True))
+
+    return Map(partial(collect, (), frozenset()), read(None), follow)
 
 
 def protection_fields(pr: ProtectedPullRequest) -> dict[str, object]:
@@ -450,36 +482,28 @@ class GitHubAdapter(GitAdapter):
     ) -> None:
         """Add each protection page (including follow-up cursors) to the command Plan."""
         queries = self.query_nodes()
-        pending: dict[tuple[str, str], str | None] = dict.fromkeys(targets)
-        seen: set[tuple[str, str, str]] = set()
         include_reviews = self.protection.protect
-        while pending:
-            pages = {
-                (ref, side): (
+        pages = {
+            (ref, side): pull_request_pages(
+                lambda after, ref=ref, side=side: (
                     queries.open_pull_requests_for_ref(
                         f"refs/heads/{ref}", after=after, include_reviews=include_reviews
                     )
                     if side == "head"
                     else queries.open_pull_requests_by_base(ref, after=after, include_reviews=include_reviews)
+                ),
+                f"{side} {ref}",
+                follow=Value(True),
+            )
+            for ref, side in targets
+        }
+        self.execute_queries(plan, pages.values())
+        for (ref, side), node in pages.items():
+            for pr in node.get():
+                own_repo = pr.repository.casefold() == f"{self.owner}/{self.name}".casefold()
+                self.check_ref_pr(
+                    protection_fields(pr), pr.repository, ref, side, not (own_repo and allow_number), errors
                 )
-                for (ref, side), after in pending.items()
-            }
-            self.execute_queries(plan, pages.values())
-            pending.clear()
-            for (ref, side), node in pages.items():
-                page = node.get()
-                if page is None:
-                    continue
-                for pr in page.nodes:
-                    own_repo = pr.repository.casefold() == f"{self.owner}/{self.name}".casefold()
-                    self.check_ref_pr(
-                        protection_fields(pr), pr.repository, ref, side, not (own_repo and allow_number), errors
-                    )
-                if page.has_next_page and (after := page.end_cursor) is not None:
-                    if (ref, side, after) in seen:
-                        raise StackError(f"GitHub repeated a pull request page for {side} {ref}")
-                    seen.add((ref, side, after))
-                    pending[ref, side] = after
 
     def check_ref_pr(self, pr: object, repo: str, ref: str, side: str, foreign: bool, errors: list[str]) -> None:
         try:
@@ -654,37 +678,26 @@ class GitHubAdapter(GitAdapter):
         repository = queries.repository_id()
         default_branch = queries.default_branch()
         heads = {branch: self.git.remote_branch_name(branch, self.remote) for branch in branches}
-        pending: dict[str, str | None] = dict.fromkeys(heads)
-        seen: set[tuple[str, str]] = set()
-        found: dict[str, list[PullRequest]] = {}
         states: tuple[Literal["OPEN"], ...] | None = ("OPEN",) if open_only else None
-        while pending:
-            pages = {
-                branch: queries.pull_requests_by_head(heads[branch], states=states, after=after)
-                for branch, after in pending.items()
-            }
-            metadata = () if repository.done else (repository, default_branch)
-            self.execute_queries(plan, (*metadata, *pages.values()))
-            default_name = default_branch.get()
-            pending.clear()
-            for branch, node in pages.items():
-                if heads[branch] == default_name:
-                    continue
-                page = node.get()
-                prs = found.setdefault(branch, [])
-                prs.extend(landing_pull_request(pr) for pr in page.nodes)
-                if (
-                    page.has_next_page
-                    and (after := page.end_cursor) is not None
-                    and not any(pr.state is GitHubState.OPEN and not pr.cross_repository for pr in prs)
-                ):
-                    if (branch, after) in seen:
-                        raise StackError(f"GitHub repeated a pull request page for {branch}")
-                    seen.add((branch, after))
-                    pending[branch] = after
+        pages = {
+            branch: pull_request_pages(
+                lambda after, head=head: queries.pull_requests_by_head(head, states=states, after=after),
+                branch,
+                follow=Map[bool](lambda default, head=head: head != default, default_branch),
+                stop=lambda pr: pr.state == "OPEN" and not pr.cross_repository,
+            )
+            for branch, head in heads.items()
+        }
+        self.execute_queries(plan, (repository, default_branch, *pages.values()))
         self._repository_id = repository.get()
         self._default_branch = default_branch.get()
-        return {branch: pr for branch, prs in found.items() if (pr := self.pick_pull_request(branch, prs)) is not None}
+        found: dict[str, PullRequest] = {}
+        for branch, node in pages.items():
+            if (prs := node.get()) and (
+                pr := self.pick_pull_request(branch, [landing_pull_request(item) for item in prs])
+            ) is not None:
+                found[branch] = pr
+        return found
 
     def pick_pull_request(self, branch: str, prs: list[PullRequest]) -> PullRequest | None:
         """branch's pull request among prs (newest first): its open one, or else
