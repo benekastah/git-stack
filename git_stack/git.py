@@ -60,6 +60,7 @@ from git_client.plan import (
     ConfigColorbool,
     ConfigList,
     ConfigValue,
+    ErrorBoundary,
     ExecutionException,
     Fetch,
     ForEachRef,
@@ -299,8 +300,8 @@ class GitClient:
         self.passthrough_stdout: TextIO | None = None
         # While checks are asked together (see git_stack.evidence), the batch their reads are made in.
         self._evidence = _EvidenceContext()
-        # The command's Plan that publication joins, if there is one (see use_publication_plan).
-        self._publication_plan: Plan | None = None
+        # The command's Plan that replay and publication join, if there is one (see use_sync_plan).
+        self._sync_plan: Plan | None = None
 
     @property
     def evidence(self) -> Evidence | None:
@@ -1399,14 +1400,14 @@ class GitClient:
         return updates
 
     @contextmanager
-    def use_publication_plan(self, plan: Plan) -> Generator[None]:
-        """Append publication to the command's existing Plan."""
-        previous = self._publication_plan
-        self._publication_plan = plan
+    def use_sync_plan(self, plan: Plan) -> Generator[None]:
+        """Append replay and publication to the command's existing Plan."""
+        previous = self._sync_plan
+        self._sync_plan = plan
         try:
             yield
         finally:
-            self._publication_plan = previous
+            self._sync_plan = previous
 
     def _push_updates(
         self,
@@ -1421,7 +1422,7 @@ class GitClient:
         of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
         (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
         is a StackError."""
-        plan = self._publication_plan if self._publication_plan is not None else self.plan()
+        plan = self._sync_plan if self._sync_plan is not None else self.plan()
         pushes = [
             plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
             for update in updates
@@ -1676,8 +1677,7 @@ class GitClient:
     def rebase(self, base: str, branch: str, *, onto: str, update_refs: bool) -> bool:
         """Rebase the commits of branch after base onto onto, with git's output going to the terminal.
         Whether it finished: False if it stopped, e.g. on a conflict."""
-        plan = self.plan()
-        plan.add(
+        return self._replay(
             Rebase(
                 parse_revision(base),
                 branch,
@@ -1685,28 +1685,39 @@ class GitClient:
                 update_refs=update_refs,
                 inherit_output=True,
                 stdout=self.passthrough_stdout,
-            )
+            ),
+            "rebase",
         )
-        try:
-            self.execute_plan(plan, ("rebase",))
-        except StackError:
-            return False
-        return True
 
     def cherry_pick(self, commits: Sequence[str]) -> bool:
         """Cherry-pick commits, fast-forwarding where it can, with git's output going to the terminal.
         Whether it finished."""
-        plan = self.plan()
-        plan.add(
+        return self._replay(
             CherryPick(
                 *(parse_revision(c) for c in commits),
                 ff=True,
                 inherit_output=True,
                 stdout=self.passthrough_stdout,
-            )
+            ),
+            "cherry-pick",
         )
+
+    def _replay(self, node: Rebase | CherryPick, command: str) -> bool:
+        """Retain a stopped replay in the shared Plan for sync's recovery logic."""
+        if self._sync_plan is None:
+            plan = self.plan()
+            plan.add(node)
+        else:
+            plan = self._sync_plan
+            plan.add(ErrorBoundary([node]))
         try:
-            self.execute_plan(plan, ("cherry-pick",))
+            self.execute_plan(plan, (command,))
+            cause = node.error
+            if isinstance(cause, OperationStopped):
+                cause = cause.error
+            if cause is not None:
+                with git_errors():
+                    raise cause
         except StackError:
             return False
         return True

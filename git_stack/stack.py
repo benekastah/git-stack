@@ -2346,7 +2346,8 @@ class StackClient(StackCore):
             state.defer_delete = defer
         published: set[str] = set()
         try:
-            verified = self.sync_selected(selection, expected, adapter, state, network_plan)
+            with self.git.use_sync_plan(network_plan):
+                verified = self.sync_selected(selection, expected, adapter, state, network_plan)
             self.restore_checkout(state.original)
             failed = [b for b in dict.fromkeys([*state.blocked, *state.broken]) if state.stacks.root(b) in leases]
             if failed:
@@ -2356,7 +2357,7 @@ class StackClient(StackCore):
                 for name, (target, remote_tip) in leases.items()
             ]
             deletions = self.ready_remote_deletions(pending, state, adapter)
-            with self.git.use_publication_plan(network_plan):
+            with self.git.use_sync_plan(network_plan):
                 self.push_branches(
                     state.pushable,
                     state.stacks,

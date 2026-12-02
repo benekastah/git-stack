@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Plan, Push, UpdateRef
+from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Plan, Push, Rebase, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -56,7 +56,7 @@ def test_sync_dry_run_fetches_without_moving_refs(
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
 
 
-def test_sync_keeps_fetches_trunk_updates_classification_and_publication_in_one_plan(
+def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_in_one_plan(
     repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
@@ -74,18 +74,19 @@ def test_sync_keeps_fetches_trunk_updates_classification_and_publication_in_one_
 
     monkeypatch.setattr(Plan, "execute", record)
 
-    client.sync()
+    client.sync(latest=True)
 
     [plan] = network_plans
     assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
 
     ran = list(plan.state().ran)
     [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
-    [classification] = [node for node in ran if isinstance(node, ErrorBoundary)]
+    classification, *replays = [node for node in ran if isinstance(node, ErrorBoundary)]
     assert ran.index(trunk_update) < ran.index(classification)
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
     assert len(classification.body) == 3
     assert all(node in classification.get().ran for node in classification.body)
+    assert any(isinstance(node, Rebase) for replay in replays for node in replay.get().ran)
     assert any(isinstance(node, Push) for node in plan.state().ran)
 
 
