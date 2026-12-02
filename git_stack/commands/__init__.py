@@ -40,7 +40,7 @@ class PRProtectionArgs(argparse.Namespace):
 
 
 def add_pr_access_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--prs", action="store_true", help="enable pull request integration for this command")
+    parser.add_argument("-p", "--prs", action="store_true", help="enable pull request integration for this command")
 
 
 def add_pr_protection_arguments(parser: argparse.ArgumentParser) -> None:

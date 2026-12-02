@@ -491,7 +491,7 @@ git stack rename add-api api-v2
   Delete the old remote branch yourself (`git push origin :add-api`) if you
   no longer want it.
 
-### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [--prs] [--line-counts]`
+### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [-p] [-l]`
 
 Show the current stack (or the ones named, see [Groups](#groups)) as a tree,
 with its root (e.g. `main`) on top and the branches built on it below.
@@ -508,7 +508,7 @@ a name.
 **When would I use it?** When you want to see your stacks and what needs doing:
 which branches depend on which, which need a restack, and which were merged.
 It's a good first step before `restack`, `sync` or `push`.
-`info` checks local history by default. Add `--prs` to look up pull request
+`info` checks local history by default. Add `--prs` (or `-p`) to look up pull request
 links and merge status with the [GitHub adapter](#github).
 
 ```sh
@@ -520,7 +520,7 @@ git stack info --prs --line-counts
 ```
 
 - `*` marks the current branch.
-- With `--line-counts`, `+N/-N` counts text lines added and deleted between the branch's recorded
+- With `--line-counts` (or `-l`), `+N/-N` counts text lines added and deleted between the branch's recorded
   base and its committed tip. The slashes align across branches. The counts
   exclude binary diffs and changes to existing submodules. For detected file
   renames, only edits within the file count.

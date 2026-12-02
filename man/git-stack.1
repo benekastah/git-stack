@@ -706,7 +706,7 @@ The renamed branch\(aqs upstream is unset, so the next
 open its pull request again.
 Delete the old remote branch yourself
 (\f[CR]git push origin :add\-api\f[R]) if you no longer want it.
-.SS \f[CR]git stack info [<branch|glob>...] [\-g [<group>]] [\-a] [\-\-json] [\-\-prs] [\-\-line\-counts]\f[R]
+.SS \f[CR]git stack info [<branch|glob>...] [\-g [<group>]] [\-a] [\-\-json] [\-p] [\-l]\f[R]
 Show the current stack (or the ones named, see Groups) as a tree, with
 its root (e.g.
 \f[CR]main\f[R]) on top and the branches built on it below.
@@ -730,8 +730,8 @@ which were merged.
 It\(aqs a good first step before \f[CR]restack\f[R], \f[CR]sync\f[R] or
 \f[CR]push\f[R].
 \f[CR]info\f[R] checks local history by default.
-Add \f[CR]\-\-prs\f[R] to look up pull request links and merge status
-with the GitHub adapter.
+Add \f[CR]\-\-prs\f[R] (or \f[CR]\-p\f[R]) to look up pull request links
+and merge status with the GitHub adapter.
 .IP
 .EX
 git stack info \-\-prs \-\-line\-counts
@@ -743,9 +743,9 @@ git stack info \-\-prs \-\-line\-counts
 .IP \(bu 2
 \f[CR]*\f[R] marks the current branch.
 .IP \(bu 2
-With \f[CR]\-\-line\-counts\f[R], \f[CR]+N/\-N\f[R] counts text lines
-added and deleted between the branch\(aqs recorded base and its
-committed tip.
+With \f[CR]\-\-line\-counts\f[R] (or \f[CR]\-l\f[R]), \f[CR]+N/\-N\f[R]
+counts text lines added and deleted between the branch\(aqs recorded
+base and its committed tip.
 The slashes align across branches.
 The counts exclude binary diffs and changes to existing submodules.
 For detected file renames, only edits within the file count.

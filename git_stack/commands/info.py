@@ -81,12 +81,13 @@ def register(subparsers: Subparsers) -> None:
     add_stack_arguments(p, "show", optional_group=True)
     p.add_argument("-a", "--all", action="store_true", help="show every tracked stack")
     p.add_argument(
+        "-p",
         "--prs",
         action="store_true",
         help="look up pull request links and merge status on GitHub",
     )
     # For compatibility, info prints a JSON list through its show function.
-    p.add_argument("--line-counts", action="store_true", help="count added and deleted lines")
+    p.add_argument("-l", "--line-counts", action="store_true", help="count added and deleted lines")
     p.set_defaults(run=run, show=show, json_list=True)
 
 

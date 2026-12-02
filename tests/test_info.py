@@ -17,6 +17,16 @@ from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo
 
 
+def test_info_accepts_short_line_counts_and_pr_options(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+
+    output = repo.stack("info", "-alp").stdout
+
+    assert "+1/-1" in output
+    assert "/pull/" in output
+
+
 def test_info_line_counts_are_opt_in(repo: Repo, git_calls: list[GitCall]) -> None:
     repo.make_stack()
     git_calls.clear()

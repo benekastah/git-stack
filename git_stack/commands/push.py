@@ -38,6 +38,7 @@ def register(subparsers: Subparsers) -> None:
         "have, or update queued pull requests. Still checks the lease",
     )
     p.add_argument(
+        "-p",
         "--prs",
         "--pr",
         action="store_true",
