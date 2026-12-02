@@ -194,6 +194,24 @@ def test_fast_forward_trunk_runs_the_write_in_a_plan(
     assert emitted[-1] == events.FastForwarded("main", "origin/main")
 
 
+def test_fast_forwarding_several_trunks_runs_one_update_ref(
+    repo: Repo, client: StackClient, emitted: list[events.Event], git_calls: list[GitCall]
+) -> None:
+    client.branch("topic")
+    repo.git("branch", "--track", "first", "origin/main")
+    repo.commit_on_forge("main", "added", "upstream\n", "main moved")
+    repo.git("fetch", "--quiet", "origin")
+    upstream = repo.git("rev-parse", "refs/remotes/origin/main")
+    git_calls.clear()
+
+    with client.git.snapshot():
+        client.fast_forward_trunks(["first", "main"])
+        assert (client.git.tip("first"), client.git.tip("main")) == (upstream, upstream)
+
+    assert [call[0] for call in git_calls].count("update-ref") == 1
+    assert emitted == [events.FastForwarded("first", "origin/main"), events.FastForwarded("main", "origin/main")]
+
+
 def test_failed_trunk_fast_forward_preserves_the_earlier_update(
     repo: Repo, client: StackClient, emitted: list[events.Event]
 ) -> None:

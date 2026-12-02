@@ -5,9 +5,10 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import Any
 
 from git_client import Revisions
-from git_client.plan import Plan
+from git_client.plan import Node, Plan
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
@@ -1130,22 +1131,36 @@ class StackCore:
         return upstream.ref
 
     def fast_forward_trunks(self, roots: Iterable[str]) -> None:
-        """Fast-forward untracked local parents (e.g. main) to their upstreams."""
+        """Fast-forward untracked local parents (e.g. main) to their upstreams, all in one Plan.
+
+        What each root's decision says is reported in the order of roots, as the writes finish: a
+        root that was fast-forwarded is reported once its write is done, and a failed write ends the
+        report there, with the roots before it already reported."""
         git = self.git
         current = git.current_branch()
+        plan = git.plan()
+        report: list[tuple[events.Event, Node[Any] | None]] = []
         for root in roots:
             if (found := self.trunk_upstream(root)) is None:
                 continue
             upstream, old, new = found.name, found.old, found.new
             if not git.is_ancestor(old, new):
-                self.emit(events.TrunkDiverged(root, upstream))
+                report.append((events.TrunkDiverged(root, upstream), None))
                 continue
             if root != current and (worktree := git.worktree_of(root)) is not None:
                 # Moving the branch would leave that worktree's files behind.
-                self.emit(events.TrunkInOtherWorktree(root, upstream, str(worktree)))
+                report.append((events.TrunkInOtherWorktree(root, upstream, str(worktree)), None))
                 continue
-            git.fast_forward_trunk(root, old, new, checked_out=root == current)
-            self.emit(events.FastForwarded(root, upstream))
+            write = git.fast_forward_node(plan, root, old, new, checked_out=root == current)
+            report.append((events.FastForwarded(root, upstream), write))
+        try:
+            if any(write is not None for _, write in report):
+                git.execute_plan(plan, ("merge",), ("update-ref",))
+        finally:
+            for event, write in report:
+                if write is not None and not write.done:
+                    break
+                self.emit(event)
 
     def forget(self, branch: str) -> None:
         """Remove all of branch's stack metadata: each of its settings that

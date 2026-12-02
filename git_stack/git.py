@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from typing import Literal, NamedTuple, TextIO
+from typing import Any, Literal, NamedTuple, TextIO
 
 from git_client import (
     Backend,
@@ -1725,14 +1725,12 @@ class GitClient:
         )
         self.execute_plan(plan, ("update-ref",))
 
-    def fast_forward_trunk(self, branch: str, old: str, new: str, *, checked_out: bool) -> None:
-        """Fast-forward a local trunk, updating its worktree when checked out here."""
-        if not checked_out:
-            self.update_branch(branch, new, old)
-            return
-        plan = self.plan()
-        plan.add(Merge(parse_revision(new), ff="only"))
-        self.execute_plan(plan, ("merge",))
+    def fast_forward_node(self, plan: Plan, branch: str, old: str, new: str, *, checked_out: bool) -> Node[Any]:
+        """Add to plan the fast-forward of a local trunk, which updates its worktree when it's checked out
+        here. Run it with execute_plan, naming the commands it ran (("merge",) or ("update-ref",))."""
+        if checked_out:
+            return plan.add(Merge(parse_revision(new), ff="only"))
+        return plan.add(UpdateRef(RefUpdate(f"refs/heads/{branch}", parse_revision(new), parse_revision(old))))
 
     def detach(self, rev: str) -> None:
         """Detach HEAD at rev."""
