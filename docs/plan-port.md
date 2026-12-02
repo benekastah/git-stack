@@ -244,17 +244,17 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   `CherryPick` that stops ends the write stage (`OperationStopped`); the recovery records are
   written by the nodes before it, as today (`settle` reads them), so a rerun continues. The plan's
   later writes (the `Push`) don't run, as now.
-- *The checkout.* `Plan(git, restore_checkout=True)` returns the caller to the branch it started on
-  (or the commit, if detached) after the run, even a failed one, and leaves it alone in a dry run. It
-  isn't enough for a sync that stops on a conflict and is finished by a later run: that run starts
-  where the stopped one left the checkout (the branch being rebased), so it would "restore" there.
-  (Today it does the same: `sync` ends on the conflicted branch after a resumed run.) A real run
-  therefore records its starting checkout (branch, or commit if detached, and the worktree) in a
-  setting in the plan before its first write, and removes it in the plan's last node after the
-  restore; a run that finds the setting restores to it instead of to the current checkout, where the
-  branch still exists (else the commit, as `restore_checkout` does now). A process that's killed
-  leaves the setting, as it does `stackPendingRestack`; the next run takes it, and clears it when it
-  finishes. git-stack's `restore_pending_checkout`, for an integration's recorded checkout, is the
+- *The checkout.* Not `Plan(git, restore_checkout=True)`: it returns the caller to the branch the plan
+  started on, but a sync that stops on a conflict is finished by a later run, which starts where the
+  stopped one left the checkout (the branch being rebased), and the checkout to return to may be the
+  one a setting recorded. (Today `sync` ends on the conflicted branch after a resumed run.) So a
+  real run records its starting checkout (branch, or commit if detached, and the worktree) in a
+  setting in the plan before its first write, and the plan ends with an explicit switch, decided by
+  a `Map` that reads the setting: to the recorded checkout if there is one and its branch still
+  exists (else its commit), otherwise to the checkout the run started on, then the setting is
+  removed, only after the switch succeeded. A killed process leaves the setting, as it does
+  `stackPendingRestack`; the next run takes it. A dry run leaves the checkout alone and records
+  nothing. git-stack's `restore_pending_checkout`, for an integration's recorded checkout, is the
   same idea and stays.
 
 **Order of work** (each its own commit, process-count pins lowered as they drop): (1) one Plan for the
