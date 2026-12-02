@@ -222,21 +222,18 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   form that returns nodes (`fetch_plan` and `use_publication_plan` are the first). Each is converted
   where sync reaches it, with the old method kept as `run(form())` for the commands not converted.
 - *GitHub.* Merge state asks GitHub (`gh`) for each branch's pull request before the decision, and
-  protection and retargets run before the push. The Plan has no node for that: py-git-client's
-  roadmap has "Plugin nodes for services such as GitHub" (its `batch_key`, `execute_group` hooks made
-  public). Until then, the `gh` reads run before the plan is built, as now, and everything after
-  them is one Plan; the GitHub writes after the push stay after it.
-- *The full dry run's fetch.* In a dry run the `Fetch` runs `fetch --dry-run --porcelain`, which says
-  which refs it would move but downloads nothing, and reads after it that may read what it moves are
-  *unknown* (`not run, after <the fetch>`), so the checks and the decision can't run and a dry run
-  stops at the first fetch, as `sync --dry-run` does now. To go further the library needs a fetch that
-  makes the new commits readable without moving a ref: fetch the objects only (the refspec's
-  destination empty, no `FETCH_HEAD`), and give the reads after it the *would-be* values of the
-  remote-tracking refs (the porcelain report has each old and new id). Then the checks run on the
-  new commits, the decision runs, and the dry run lists the writes sync would make. It leaves the
-  fetched objects in the object store (unreachable, so `git gc` removes them); no ref, config or
-  branch changes. That is the library change to ask for, and a decision for the maintainer: a dry
-  run that downloads objects.
+  protection and retargets run before the push. The Plan has no GitHub nodes yet (py-git-client's
+  roadmap has them), so those requests go in `Map` nodes, which git-stack batches itself (one request
+  for every branch's pull request, as `lookup_branches` does now) so the Map isn't a call per branch.
+  A dry run runs those reads too; the GitHub writes (retargets, descriptions) are not made in one.
+- *The full dry run's fetch.* `fetch --dry-run --porcelain` does fetch the objects but moves no
+  remote-tracking ref, so in a dry run the reads after it that may read what it moves are *unknown*
+  (`not run, after <the fetch>`), and a dry run stops at the fetch, as `sync --dry-run` does now.
+  The objects are there, though, and the porcelain report gives each ref's old and new id. To go on,
+  the library gives the reads after the fetch those ids as the would-be values of the remote-tracking
+  refs (a `ForEachRef`, `RevParse` or `Reflog` of one) and lets the reads of the new commits run on the
+  fetched objects. Then the checks run, the decision runs, and the dry run lists the writes sync
+  would make. That is the library change to ask for.
 - *Stops on conflicts.* A `Rebase` or `CherryPick` that stops on a conflict ends the write stage
   (`OperationStopped`); the recovery records are written by the nodes before it, as today (`settle`
   reads them), so a rerun continues. The plan's later writes (the `Push`) don't run, as now.
@@ -248,8 +245,8 @@ the line counts) becomes a node the decision adds or a read it takes as input.
 reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
 (2) the checks added to it as `Map`s; (3) `Map(decide)` for the classification (merged, reverted,
 blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
-same plan, with the checkout restored last; (5) the full dry run, when the library's object-only fetch
-and would-be refs exist.
+same plan, with the checkout restored last; (5) the full dry run, when the library gives reads after a dry-run fetch
+the would-be remote-tracking refs.
 
 ## After the port: less performance testing
 
