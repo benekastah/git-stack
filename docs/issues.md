@@ -50,6 +50,14 @@ an exception) after untracking the group's last work on the integration, before
 that point, nothing is recorded, and a later group sync leaves the integration
 unpublished. Retry with `git stack sync <integration>`, naming it.
 
+## Creating an integration with explicit sources needs two
+
+`git stack integrate <name> <source> <source>...` refuses fewer than two distinct sources ("an
+integration needs at least 2 distinct local sources"; the README documents the rule). An existing
+integration can be reconfigured down to one source, and a group with one eligible leaf can be made
+from one, so only creating one by naming its sources can't. It should be valid to make an integration
+branch with a single source.
+
 ## A push URL that failed outright can look finished
 
 When a remote has several push URLs and the push fails, git-stack reports each
