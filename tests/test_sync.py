@@ -56,13 +56,14 @@ def test_sync_dry_run_fetches_without_moving_refs(
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
 
 
-def test_sync_keeps_fetches_classification_and_publication_in_one_plan(
+def test_sync_keeps_fetches_trunk_updates_classification_and_publication_in_one_plan(
     repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
     repo.git("remote", "add", "mirror", str(repo.origin))
     repo.git("push", "--quiet", "--set-upstream", "mirror", "pr1", "pr2", "pr3")
     repo.commit("a", "local work\n", "local work")
+    repo.commit_on_forge("main", "trunk-only", "upstream\n", "advance trunk")
     execute = Plan.execute
     network_plans: list[Plan] = []
 
@@ -78,7 +79,11 @@ def test_sync_keeps_fetches_classification_and_publication_in_one_plan(
     [plan] = network_plans
     assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
 
-    [classification] = [node for node in plan.state().ran if isinstance(node, ErrorBoundary)]
+    ran = list(plan.state().ran)
+    [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
+    [classification] = [node for node in ran if isinstance(node, ErrorBoundary)]
+    assert ran.index(trunk_update) < ran.index(classification)
+    assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
     assert len(classification.body) == 3
     assert all(node in classification.get().ran for node in classification.body)
     assert any(isinstance(node, Push) for node in plan.state().ran)

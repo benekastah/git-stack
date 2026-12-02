@@ -2236,7 +2236,7 @@ class StackClient(StackCore):
         integration_leases = self.integration_leases(selection, push_remote, force, protected_roots) if push else {}
         # A group's stacks can be on different roots.
         self.preflight_integration_worktrees(selection, expected, roots_to_update)
-        self.fast_forward_trunks(sorted(roots_to_update))
+        self.fast_forward_trunks(sorted(roots_to_update), plan=network_plan)
 
         state = SyncState(
             original,

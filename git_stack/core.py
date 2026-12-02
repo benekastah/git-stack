@@ -1130,7 +1130,7 @@ class StackCore:
             return None
         return upstream.ref
 
-    def fast_forward_trunks(self, roots: Iterable[str]) -> None:
+    def fast_forward_trunks(self, roots: Iterable[str], *, plan: Plan | None = None) -> None:
         """Fast-forward untracked local parents (e.g. main) to their upstreams, all in one Plan.
 
         What each root's decision says is reported in the order of roots, as the writes finish: a
@@ -1138,7 +1138,8 @@ class StackCore:
         report there, with the roots before it already reported."""
         git = self.git
         current = git.current_branch()
-        plan = git.plan()
+        if plan is None:
+            plan = git.plan()
         report: list[tuple[events.Event, Node[Any] | None]] = []
         for root in roots:
             if (found := self.trunk_upstream(root)) is None:
