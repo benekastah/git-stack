@@ -330,6 +330,7 @@ class GitHubAdapter(GitAdapter):
         super().__init__(core)
         self.remote = remote
         self.fetch = fetch
+        self.fetch_dry_run = False
         self._lookup_branches = tuple(lookup_branches) if lookup_branches is not None else None
         self.host, self.owner, self.name = host, owner, name
         self.repo = f"{host}/{owner}/{name}"
@@ -736,7 +737,7 @@ class GitHubAdapter(GitAdapter):
             return
         refs = [f"refs/pull/{number}/head" for number, oid in heads if not self.git.rev(oid)]
         if refs:
-            self.git.fetch_refs(self.remote, refs, plan=self.command_plan)
+            self.git.fetch_refs(self.remote, refs, plan=self.command_plan, dry_run=self.fetch_dry_run)
 
     @property
     def default_branch(self) -> str | None:

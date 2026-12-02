@@ -1232,8 +1232,9 @@ Use \f[CR]git stack push \-n\f[R] (or \f[CR]\-\-dry\-run\f[R]) to list
 the remote branches Git would create, advance, or force\-update for an
 ordinary stack.
 It contacts the push destination and checks leases.
-It skips local hooks, remote writes, upstream configuration, and pull
-request updates.
+Checking GitHub merge evidence may download missing PR objects.
+The preview skips local hooks, remote writes, upstream configuration,
+and pull request updates.
 Integration builds, GitHub PR protection, and server\-side push checks
 are outside this preview.
 .PP

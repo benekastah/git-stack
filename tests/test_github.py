@@ -612,6 +612,17 @@ def merge_pr1_after_update_branch(repo: Repo, gh: FakeGitHub) -> str:
     return updated_head
 
 
+def test_push_preview_fetches_missing_pr_objects_without_updating_refs(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    head = merge_pr1_after_update_branch(repo, gh)
+    repo.git("config", "--add", "remote.origin.fetch", "+refs/pull/*:refs/remotes/origin/pull/*")
+    repo.git("tag", "preview-only", head, cwd=repo.origin)
+    refs = repo.git("show-ref")
+    repo.stack("push", "--dry-run", expect_success=False)
+    assert repo.git("show-ref") == refs
+    assert repo.git("cat-file", "-t", head) == "commit"
+
+
 def test_sync_fetches_head_of_merged_pr_whose_branch_was_deleted(
     repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

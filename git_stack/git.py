@@ -1285,16 +1285,17 @@ class GitClient:
         except StackError:
             return False
 
-    def fetch_refs(self, remote: str, refs: Sequence[str], *, plan: Plan | None = None) -> None:
+    def fetch_refs(self, remote: str, refs: Sequence[str], *, plan: Plan | None = None, dry_run: bool = False) -> None:
         """Fetch refs without touching FETCH_HEAD, ignoring a failure."""
         fetch = Fetch(remote, (FetchRefspec(ref) for ref in refs))
-        if plan is None:
+        # A later live checkpoint would rerun a previewed Fetch as a write.
+        if plan is None or dry_run:
             plan = self.plan()
             plan.add(fetch)
         else:
             plan.add(ErrorBoundary([fetch]))
         with suppress(StackError):
-            self.execute_plan(plan, ("fetch",))
+            self.execute_plan(plan, ("fetch",), dry_run=dry_run)
             if fetch.error is not None:
                 with git_errors():
                     raise fetch.error

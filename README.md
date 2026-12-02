@@ -887,7 +887,8 @@ see [Groups](#groups)), and set each one's upstream.
 
 Use `git stack push -n` (or `--dry-run`) to list the remote branches Git would
 create, advance, or force-update for an ordinary stack. It contacts the push
-destination and checks leases. It skips local hooks, remote writes, upstream
+destination and checks leases. Checking GitHub merge evidence may download
+missing PR objects. The preview skips local hooks, remote writes, upstream
 configuration, and pull request updates. Integration builds, GitHub PR
 protection, and server-side push checks are outside this preview.
 

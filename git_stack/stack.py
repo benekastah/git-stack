@@ -3123,7 +3123,9 @@ class StackClient(StackCore):
         if any(Integrations(self).read(root) is not None for root in roots):
             raise StackError("can't preview this push: publishing an integration requires rebuilding and restacking it")
         plan = self.git.plan()
-        adapter = self.checked_push_adapter(push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan)
+        adapter = self.checked_push_adapter(
+            push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan, preview=True
+        )
         candidates = self.skip_merged(stack, stacks, adapter)
         if not candidates:
             return PushPreview(push_remote, [], 0)
@@ -3131,10 +3133,8 @@ class StackClient(StackCore):
         tips = {branch: self.git.tip(branch) for branch in candidates}
         if not force:
             for branch in candidates:
-                if (
-                    self.git.other_worktree_of(branch) is None
-                    and (target := self.upstream_rebase_target(branch, stacks.parent(branch), push_remote)) is not None
-                ):
+                target = self.upstream_rebase_target(branch, stacks.parent(branch), push_remote)
+                if target is not None and self.git.other_worktree_of(branch) is None:
                     tips[branch] = target[1]
         leases, refspecs = self.push_refspecs(candidates, stacks, push_remote, force, True, tips)
         report = self.git.preview_push(plan, push_remote, leases, refspecs)
@@ -3256,11 +3256,13 @@ class StackClient(StackCore):
         force: bool,
         *,
         plan: Plan | None = None,
+        preview: bool = False,
     ) -> GitAdapter:
         """Validate discovery, destination and the checkout before preparing a push."""
         adapter = make_adapter(self, remote, fetch=True, lookup_branches=lookup_branches)
         if isinstance(adapter, GitHubAdapter):
             adapter.command_plan = plan
+            adapter.fetch_dry_run = preview
         check_worktree = bool(selection.integrations)
         # Status reads the checkout. Discovery may fetch objects, but leaves
         # the checkout and index alone. Report destination errors first.
