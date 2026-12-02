@@ -337,9 +337,9 @@ class Repo:
     def own_commits(self, branch: str, parent: str) -> list[str]:
         return self.git("log", "--format=%s", f"{parent}..{branch}").splitlines()
 
-    def branch_info(self, name: str) -> BranchInfo:
+    def branch_info(self, name: str, *, count_lines: bool = False) -> BranchInfo:
         """name's entry in client.info()."""
-        return next(branch for branch in self.client.info() if branch.name == name)
+        return next(branch for branch in self.client.info(count_lines=count_lines) if branch.name == name)
 
     def assert_untracked(self, branch: str) -> None:
         """branch still exists but is no longer in a stack."""

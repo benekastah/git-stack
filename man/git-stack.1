@@ -250,11 +250,15 @@ The timeline lists Git and \f[CR]gh\f[R] launches in start order with
 their offsets and elapsed times.
 A persistent \f[CR]git cat\-file\f[R] launch has a zero\-duration entry.
 Its active work appears separately and contributes to Git time.
-Reads py\-git\-client answers in process start no launch, so they appear
-in no entry and count as remaining wall time.
+The timeline also shows typed Git reads, Plan execution, and evidence
+callbacks.
+Those entries are inclusive.
+The totals attribute each interval once, in order of subprocess work,
+reads, callbacks, and Plan execution.
+The Plan total is execution time outside the recorded Git reads,
+subprocesses, and callbacks.
+Reports show any overlap between Git and \f[CR]gh\f[R].
 Inline GraphQL query bodies are abbreviated.
-Reports show total wall time, time in Git and \f[CR]gh\f[R], time spent
-elsewhere, and any overlap between the two tools.
 .SS Groups
 When a branch on \f[CR]main\f[R] merges, the branches stacked on it each
 become the bottom of a stack of their own.
@@ -702,7 +706,7 @@ The renamed branch\(aqs upstream is unset, so the next
 open its pull request again.
 Delete the old remote branch yourself
 (\f[CR]git push origin :add\-api\f[R]) if you no longer want it.
-.SS \f[CR]git stack info [<branch|glob>...] [\-g [<group>]] [\-a] [\-\-json] [\-\-prs]\f[R]
+.SS \f[CR]git stack info [<branch|glob>...] [\-g [<group>]] [\-a] [\-\-json] [\-\-prs] [\-\-line\-counts]\f[R]
 Show the current stack (or the ones named, see Groups) as a tree, with
 its root (e.g.
 \f[CR]main\f[R]) on top and the branches built on it below.
@@ -730,7 +734,7 @@ Add \f[CR]\-\-prs\f[R] to look up pull request links and merge status
 with the GitHub adapter.
 .IP
 .EX
-git stack info \-\-prs
+git stack info \-\-prs \-\-line\-counts
 \f[I]# main\f[R]
 \f[I]# └─ add\-api *                  +42/\-7  https://github.com/acme/widgets/pull/12\f[R]
 \f[I]#    ├─ use\-api (needs restack) +18/\-3  https://github.com/acme/widgets/pull/13\f[R]
@@ -739,8 +743,9 @@ git stack info \-\-prs
 .IP \(bu 2
 \f[CR]*\f[R] marks the current branch.
 .IP \(bu 2
-\f[CR]+N/\-N\f[R] counts text lines added and deleted between the
-branch\(aqs recorded base and its committed tip.
+With \f[CR]\-\-line\-counts\f[R], \f[CR]+N/\-N\f[R] counts text lines
+added and deleted between the branch\(aqs recorded base and its
+committed tip.
 The slashes align across branches.
 The counts exclude binary diffs and changes to existing submodules.
 For detected file renames, only edits within the file count.
@@ -848,7 +853,8 @@ other branches.
 \f[CR]integration_needs_restack\f[R] says whether the integration needs
 refreshing.
 \f[CR]additions\f[R] and \f[CR]deletions\f[R] are the branch\(aqs line
-counts, or \f[CR]null\f[R] when the counts are unavailable.
+counts, or \f[CR]null\f[R] when \f[CR]\-\-line\-counts\f[R] was omitted
+or the counts are unavailable.
 \f[CR]pr\f[R] is the branch\(aqs pull request\(aqs \f[CR]number\f[R],
 \f[CR]url\f[R] and \f[CR]state\f[R] (\f[CR]open\f[R], \f[CR]draft\f[R]
 or \f[CR]merged\f[R]) when requested with \f[CR]\-\-prs\f[R].

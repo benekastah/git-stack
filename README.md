@@ -144,10 +144,12 @@ selected by `-C`. Use a regular file dedicated to performance reports.
 
 The timeline lists Git and `gh` launches in start order with their offsets and
 elapsed times. A persistent `git cat-file` launch has a zero-duration entry. Its
-active work appears separately and contributes to Git time. Reads py-git-client
-answers in process start no launch, so they appear in no entry and count as remaining wall
-time. Inline GraphQL query bodies are abbreviated. Reports show total wall time,
-time in Git and `gh`, time spent elsewhere, and any overlap between the two tools.
+active work appears separately and contributes to Git time. The timeline also shows typed
+Git reads, Plan execution, and evidence callbacks. Those entries are inclusive. The totals
+attribute each interval once, in order of subprocess work, reads, callbacks, and Plan
+execution. The Plan total is execution time outside the recorded Git reads, subprocesses,
+and callbacks. Reports show any overlap between Git and `gh`. Inline GraphQL query bodies
+are abbreviated.
 
 ### Groups
 
@@ -489,7 +491,7 @@ git stack rename add-api api-v2
   Delete the old remote branch yourself (`git push origin :add-api`) if you
   no longer want it.
 
-### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [--prs]`
+### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [--prs] [--line-counts]`
 
 Show the current stack (or the ones named, see [Groups](#groups)) as a tree,
 with its root (e.g. `main`) on top and the branches built on it below.
@@ -510,7 +512,7 @@ It's a good first step before `restack`, `sync` or `push`.
 links and merge status with the [GitHub adapter](#github).
 
 ```sh
-git stack info --prs
+git stack info --prs --line-counts
 # main
 # └─ add-api *                  +42/-7  https://github.com/acme/widgets/pull/12
 #    ├─ use-api (needs restack) +18/-3  https://github.com/acme/widgets/pull/13
@@ -518,7 +520,7 @@ git stack info --prs
 ```
 
 - `*` marks the current branch.
-- `+N/-N` counts text lines added and deleted between the branch's recorded
+- With `--line-counts`, `+N/-N` counts text lines added and deleted between the branch's recorded
   base and its committed tip. The slashes align across branches. The counts
   exclude binary diffs and changes to existing submodules. For detected file
   renames, only edits within the file count.
@@ -587,7 +589,7 @@ git stack info --prs
   included tip landed on the root, or is `null` for other branches.
   `integration_needs_restack` says whether the integration needs refreshing.
   `additions` and `deletions` are the branch's line counts, or `null` when
-  the counts are unavailable.
+  `--line-counts` was omitted or the counts are unavailable.
   `pr` is the branch's pull request's `number`, `url` and `state` (`open`,
   `draft` or `merged`) when requested with `--prs`. It is `null` for roots and
   when no pull request information is available.

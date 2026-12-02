@@ -17,6 +17,16 @@ from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo
 
 
+def test_info_line_counts_are_opt_in(repo: Repo, git_calls: list[GitCall]) -> None:
+    repo.make_stack()
+    git_calls.clear()
+
+    assert "+1/-1" not in repo.stack("info", "-a").stdout
+    rows = json.loads(repo.stack("info", "-a", "--json").stdout)
+    assert all(row["additions"] is None and row["deletions"] is None for row in rows)
+    assert not any("--numstat" in call for call in git_calls)
+
+
 def test_info_counts_each_branch_from_its_recorded_base(
     repo: Repo, client: StackClient, git_calls: list[GitCall]
 ) -> None:
@@ -27,12 +37,12 @@ def test_info_counts_each_branch_from_its_recorded_base(
     repo.git("switch", "--quiet", "first")
     repo.commit("b", "later\n", "parent moves")
 
-    rows = json.loads(repo.stack("info", "--json").stdout)
+    rows = json.loads(repo.stack("info", "--line-counts", "--json").stdout)
     branches = {row["name"]: row for row in rows}
     assert (branches["first"]["additions"], branches["first"]["deletions"]) == (13, 2)
     assert (branches["second"]["additions"], branches["second"]["deletions"]) == (1, 11)
     assert branches["main"]["additions"] is branches["main"]["deletions"] is None
-    _, first, second = repo.stack("info").stdout.splitlines()
+    _, first, second = repo.stack("info", "--line-counts").stdout.splitlines()
     assert first.endswith("+13/-2")
     assert second.endswith("+1/-11")
     assert first.rindex("/") == second.rindex("/")
@@ -48,7 +58,7 @@ def test_info_counts_only_edits_to_renamed_files(repo: Repo) -> None:
     repo.git("mv", "a", "new name")
     repo.commit("new name", original.replace("line 10 contains unchanged text", "an edited line"), "rename source")
 
-    branch = repo.branch_info("rename")
+    branch = repo.branch_info("rename", count_lines=True)
     assert (branch.additions, branch.deletions) == (1, 1)
 
 
@@ -60,14 +70,14 @@ def test_info_counts_net_text_changes_and_handles_missing_base(repo: Repo, clien
     repo.git("add", "binary")
     repo.git("commit", "--quiet", "-m", "add binary")
 
-    branch = repo.branch_info("feature")
+    branch = repo.branch_info("feature", count_lines=True)
     assert (branch.additions, branch.deletions) == (0, 0)
-    assert "feature * +0/-0" in repo.stack("info").stdout
+    assert "feature * +0/-0" in repo.stack("info", "--line-counts").stdout
 
     repo.git("config", "--unset", "branch.feature.stackBase")
-    branch = repo.branch_info("feature")
+    branch = repo.branch_info("feature", count_lines=True)
     assert branch.additions is branch.deletions is None
-    assert "+0/-0" not in repo.stack("info").stdout
+    assert "+0/-0" not in repo.stack("info", "--line-counts").stdout
 
 
 def test_info_skips_patch_comparison_when_branch_already_contains_parent(
@@ -93,7 +103,7 @@ def test_info_lists_every_stack_parent_before_child(repo: Repo, client: StackCli
     repo.git("switch", "--quiet", "main")
     client.branch("solo")
 
-    assert client.info() == [
+    assert client.info(count_lines=True) == [
         BranchInfo("main", None, None, current=False),
         BranchInfo("pr1", "main", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1),
         BranchInfo("pr2", "pr1", BranchStatus.NEEDS_RESTACK, current=False, additions=1, deletions=1),
@@ -339,7 +349,10 @@ def test_info_reads_its_settings_with_the_config(repo: Repo, git_calls: list[Git
     repo.git("config", "stack.orientation", "root-at-bottom")
     git_calls.clear()
 
-    assert repo.stack("info").stdout == "      ┌─ pr3 * +1/-1\n   ┌─ pr2      +1/-1\n┌─ pr1         +1/-1\nmain\n"
+    assert (
+        repo.stack("info", "--line-counts").stdout
+        == "      ┌─ pr3 * +1/-1\n   ┌─ pr2      +1/-1\n┌─ pr1         +1/-1\nmain\n"
+    )
 
     assert [call[:2] for call in git_calls if call[0] == "config"] == [["config", "--get-colorbool"]]
 
@@ -356,11 +369,11 @@ def test_info_overlaps_color_lookup_with_collecting_branches(repo: Repo, monkeyp
         return True
 
     def collect(
-        stack: StackClient, branches: list[str], groups: list[str], *, offline: bool, current: bool
+        stack: StackClient, branches: list[str], groups: list[str], *, offline: bool, current: bool, count_lines: bool
     ) -> list[BranchInfo]:
         collecting.set()
         assert checking_color.wait(timeout=3)
-        return original(stack, branches, groups, offline=offline, current=current)
+        return original(stack, branches, groups, offline=offline, current=current, count_lines=count_lines)
 
     monkeypatch.setattr(info, "use_color", color)
     monkeypatch.setattr(StackClient, "info", collect)

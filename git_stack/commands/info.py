@@ -69,6 +69,7 @@ class Args(argparse.Namespace):
     json: bool
     prs: bool
     all: bool
+    line_counts: bool
 
 
 def register(subparsers: Subparsers) -> None:
@@ -85,6 +86,7 @@ def register(subparsers: Subparsers) -> None:
         help="look up pull request links and merge status on GitHub",
     )
     # For compatibility, info prints a JSON list through its show function.
+    p.add_argument("--line-counts", action="store_true", help="count added and deleted lines")
     p.set_defaults(run=run, show=show, json_list=True)
 
 
@@ -193,8 +195,8 @@ def run(stack: StackClient, args: Args) -> Info:
 
     def collect() -> list[BranchInfo]:
         if args.all:
-            return stack.info(offline=not args.prs)
-        return stack.info(args.branches, args.groups, offline=not args.prs, current=True)
+            return stack.info(offline=not args.prs, count_lines=args.line_counts)
+        return stack.info(args.branches, args.groups, offline=not args.prs, current=True, count_lines=args.line_counts)
 
     if args.json or os.environ.get("NO_COLOR"):
         return Info(collect())

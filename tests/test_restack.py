@@ -472,9 +472,7 @@ def test_conflict_resolved_with_rebase_continue_records_new_base(repo: Repo, cli
     repo.write("b", "resolved\n")
     repo.git("add", "b")
     repo.git("rebase", "--continue")
-    assert repo.branch_info("pr2") == BranchInfo(
-        "pr2", "pr1", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr2") == BranchInfo("pr2", "pr1", BranchStatus.UP_TO_DATE, current=False)
     client.restack()
 
     repo.assert_stacked("pr1", "main", ["pr1 touches b", "pr1 c2", "pr1 c1"])
@@ -569,9 +567,7 @@ def test_aborted_restack_keeps_previous_base(repo: Repo, client: StackClient) ->
 
     # The rebase of the chain pr1, pr2, pr3 started from pr3, where we were taken to leave pr1 alone for
     # `--update-refs` to move.
-    assert repo.branch_info("pr1") == BranchInfo(
-        "pr1", "main", BranchStatus.NEEDS_RESTACK, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr1") == BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, current=False)
     assert repo.config("pr1", "stackBase") == old_base
 
 
@@ -789,9 +785,7 @@ def test_a_conflict_in_a_chain_moves_no_branch_until_it_is_resolved_and_continue
     repo.write("c", "resolved\n")
     repo.git("add", "c")
     assert continue_rebase(repo)
-    assert repo.branch_info("pr2") == BranchInfo(
-        "pr2", "pr1", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr2") == BranchInfo("pr2", "pr1", BranchStatus.UP_TO_DATE, current=False)
     client.restack()
 
     repo.assert_stacked("pr2", "pr1", ["pr2 c1"])

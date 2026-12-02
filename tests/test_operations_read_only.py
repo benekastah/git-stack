@@ -58,7 +58,7 @@ def test_next_runs_the_same_for_any_stack_size(repo: Repo, chain: list[str]) -> 
 
 # `info` reads config and refs, and asks `git config --get-colorbool` whether to color its tree;
 # `info --json` prints no tree, so it doesn't ask.
-INFO = {"info": 4, "info-all": 4, "info-json": 3}
+INFO = {"info": 3, "info-all": 3, "info-json": 2}
 
 
 def test_the_first_info_checks_each_branch_for_having_landed_in_its_parent(repo: Repo, chain: list[str]) -> None:

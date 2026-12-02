@@ -36,7 +36,7 @@ SYNC_BOTTOM_MERGED = {1: (28, 1), 3: (47, 13), 10: (61, 13)}
 # gh is asked twice, however many pull requests there are.
 IMPORT = {1: (9, 2), 3: (13, 2), 10: (27, 2)}
 # info asks GitHub about all the branches in one request.
-INFO = {1: (4, 1), 3: (4, 1), 10: (4, 1)}
+INFO = {1: (3, 1), 3: (3, 1), 10: (3, 1)}
 
 
 # The tests also check what the command did, since running fewer operations than allotted only

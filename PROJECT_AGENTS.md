@@ -143,7 +143,8 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   its commit IDs describe an unmodified history graph.
 - `info` uses the evidence Plan for branch details so merge and patch checks can batch
   across branches. Evidence belongs to the executing thread, leaving concurrent integration
-  root reporting and GitHub lookup independent.
+  root reporting and GitHub lookup independent. Line counts are computed only when requested
+  with `--line-counts`.
 - `git_stack/evidence.py` puts checks that read git into a `GitClient.plan()` (a py-git-client `Plan`) as
   nodes, so their reads are answered together, with each other's and the plan's. A check is an
   ordinary function (`GitAdapter.merge_state`) that reads through `GitClient`; while

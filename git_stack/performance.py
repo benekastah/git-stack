@@ -20,7 +20,7 @@ from git_stack.file_lock import file_lock
 if TYPE_CHECKING:
     from git_stack.git import GitClient
 
-Tool = Literal["git", "gh", "cat-file"]
+Tool = Literal["git", "gh", "cat-file", "read", "plan", "callback"]
 MAX_PERFORMANCE_LOG_BYTES = 1_000_000
 LOG_PATH_SETTING = "stack.perfLog"
 LOG_LIMIT_SETTING = "stack.perfLogMaxBytes"
@@ -188,7 +188,7 @@ class Timeline:
             active_timeline.reset(token)
 
     @contextmanager
-    def record(self, tool: Literal["gh"], *args: str) -> Generator[None]:
+    def record(self, tool: Tool, *args: str) -> Generator[None]:
         if tool == "gh" and args[:2] == ("api", "graphql"):
             args = tuple("query=<omitted>" if arg.startswith("query=") else arg for arg in args)
         with self._lock:
@@ -214,26 +214,40 @@ class Timeline:
 
         git = _occupied_time([call for call in calls if call.tool in {"git", "cat-file"}])
         gh = _occupied_time([call for call in calls if call.tool == "gh"])
-        busy = _occupied_time(calls)
+        counted = [call for call in calls if call.tool in {"git", "cat-file", "gh"}]
+        busy = _occupied_time(counted)
+        overlap = git + gh - busy
 
         def percent(seconds: float) -> str:
             return f"{(seconds / total if total else 0):.1%}"
 
         lines.append(f"  {'Total':<10} {total:7.3f}s")
-        for name, seconds in (("Git", git), ("gh", gh), ("Other", max(0.0, total - busy))):
+        for name, seconds in (("Git", git), ("gh", gh)):
             lines.append(f"  {name:<10} {seconds:7.3f}s ({percent(seconds)})")
-        overlap = git + gh - busy
+        # Detail spans are inclusive. The summary counts each interval once,
+        # attributing time to subprocesses before the work that called them.
+        for tool, name in (("read", "Reads"), ("callback", "Callbacks"), ("plan", "Plan")):
+            detail = [call for call in calls if call.tool == tool]
+            if detail:
+                counted.extend(detail)
+                combined = _occupied_time(sorted(counted, key=lambda call: call.start))
+                elapsed = max(0.0, combined - busy)
+                lines.append(f"  {name:<10} {elapsed:7.3f}s ({percent(elapsed)})")
+                busy = combined
+        other = max(0.0, total - busy)
+        lines.append(f"  {'Other':<10} {other:7.3f}s ({percent(other)})")
         # Ignore roundoff when the tool intervals are disjoint.
         if overlap > 1e-9:
             lines.append(f"  {'Git and gh':<10} {overlap:7.3f}s ({percent(overlap)} overlap)")
         return "\n".join(lines)
 
     def _git_calls(self, total: float) -> Generator[_Call]:
-        # With a Git client, typed read events already include the subprocess intervals.
         for event in self.git.events:
             start = event.start - self._start
             end = total if event.end is None else event.end - self._start
-            if event.kind == "process" and event.pid is not None:
+            if event.kind == "read":
+                yield _Call("read", (event.name,), start, end)
+            elif event.kind == "process" and event.pid is not None:
                 # CatFile's launch counts once. Its separate work intervals exclude idle time.
                 yield _Call("git", event.args, start, start if event.persistent else end)
             elif event.kind == "process_work":
@@ -246,3 +260,9 @@ active_timeline: ContextVar[Timeline | None] = ContextVar("active_timeline", def
 def measure_gh(args: tuple[str, ...]) -> AbstractContextManager[None]:
     timeline = active_timeline.get()
     return timeline.record("gh", *args) if timeline is not None else nullcontext()
+
+
+def record_phase(tool: Literal["plan", "callback"], name: str) -> AbstractContextManager[None]:
+    """Record a phase while a command has opted in to performance logging."""
+    timeline = active_timeline.get()
+    return timeline.record(tool, name) if timeline is not None else nullcontext()

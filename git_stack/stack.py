@@ -1147,7 +1147,13 @@ class StackClient(StackCore):
 
     @snapshot
     def info(
-        self, branches: Sequence[str] = (), groups: Sequence[str] = (), offline: bool = False, current: bool = False
+        self,
+        branches: Sequence[str] = (),
+        groups: Sequence[str] = (),
+        offline: bool = False,
+        current: bool = False,
+        *,
+        count_lines: bool = False,
     ) -> list[BranchInfo]:
         """Every tracked stack (or the stacks of the branches that branches and
         groups name, see named), as a list of BranchInfo: each stack's root, then its
@@ -1173,7 +1179,7 @@ class StackClient(StackCore):
             integration_roots,
             show_single_groups=True,
             overlap_root_info=True,
-            count_lines=True,
+            count_lines=count_lines,
             batch_checks=True,
         )
 

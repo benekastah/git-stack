@@ -441,3 +441,29 @@ def test_cat_file_work_counts_toward_git_time(monkeypatch: pytest.MonkeyPatch) -
     report = timeline.render()
     assert "  Git          4.000s (50.0%)" in report
     assert "  Other        4.000s (50.0%)" in report
+
+
+def test_read_intervals_only_count_time_outside_git_and_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = iter([0.0, 0.5, 1.0, 8.5, 9.5, 10.0])
+    timeline = Timeline(clock=lambda: next(clock))
+    monkeypatch.setattr(
+        PerformanceRecorder,
+        "events",
+        (
+            PerformanceEvent("read", "rev_list", 1.0, 6.0),
+            PerformanceEvent("read", "merge_base", 4.0, 8.0),
+            PerformanceEvent("process", "git", 2.0, 5.0, ("rev-list",), pid=1),
+        ),
+    )
+
+    with timeline.record("plan", "execute"), timeline.record("callback", "evidence.check"):
+        pass
+
+    report = timeline.render()
+
+    assert "read rev_list" in report
+    assert "  Git          3.000s (30.0%)" in report
+    assert "  Reads        4.000s (40.0%)" in report
+    assert "  Callbacks    0.500s (5.0%)" in report
+    assert "  Plan         1.500s (15.0%)" in report
+    assert "  Other        1.000s (10.0%)" in report

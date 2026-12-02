@@ -103,7 +103,7 @@ from git_client.plan import Status as StatusNode
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence
 from git_stack.git_command import ProcessEnv, find_git
-from git_stack.performance import active_timeline
+from git_stack.performance import active_timeline, record_phase
 
 DEFAULT_REMOTE = "origin"
 # The git commands git-stack runs that never move a ref or HEAD, or change a
@@ -363,7 +363,8 @@ class GitClient:
     def execute_plan(self, plan: Plan, *commands: tuple[str, ...]) -> None:
         """Execute a plan, translating Git failures and invalidating snapshots for its writes."""
         try:
-            plan.execute()
+            with record_phase("plan", "execute"):
+                plan.execute()
         except ExecutionException as failed:
             cause = failed.__cause__
             if isinstance(cause, OperationStopped):

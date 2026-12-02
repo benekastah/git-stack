@@ -28,6 +28,8 @@ from typing import Any, Protocol, cast
 
 from git_client.plan import ExecutionException, Map, Node, Plan
 
+from git_stack.performance import record_phase
+
 
 class NeedsEvidence(Exception):
     """A read the check needs isn't in the Evidence yet: it's been noted, to be asked with the others'."""
@@ -105,7 +107,8 @@ def add_checks[K, T](
     def run(check: Callable[[], T]) -> T | Failed | Node[Any]:
         client.evidence = evidence
         try:
-            return check()
+            with record_phase("callback", "evidence.check"):
+                return check()
         except NeedsEvidence:
             wanted = evidence.take()
             return Map(
@@ -140,7 +143,8 @@ def ask[K, T](evidence: Evidence, client: Client, checks: dict[K, Callable[[], T
     nodes = add_checks(plan, evidence, client, checks)
     failed = False
     try:
-        plan.execute()
+        with record_phase("plan", "evidence.execute"):
+            plan.execute()
     except ExecutionException:
         failed = True
         evidence.disabled = True
