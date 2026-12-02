@@ -234,17 +234,28 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   refs (a `ForEachRef`, `RevParse` or `Reflog` of one) and lets the reads of the new commits run on the
   fetched objects. Then the checks run, the decision runs, and the dry run lists the writes sync
   would make. That is the library change to ask for.
-- *Stops on conflicts.* Only a real run can stop on one. A dry run skips the writes (a `Rebase` or
-  `CherryPick` is not made), so it can't conflict and writes no recovery record; it could say which
-  branches *would* conflict from the `MergeTree` reads, which are pure. In a real run, a `Rebase` or
-  `CherryPick` that stops ends the write stage (`OperationStopped`); the recovery records are written
-  by the nodes before it, as today (`settle` reads them), so a rerun continues. The plan's later
-  writes (the `Push`) don't run, as now.
+- *Stops on conflicts.* In a dry run no write is made, so no rebase stops and no recovery record is
+  written. It reports which branches would conflict instead, from the `MergeTree` reads, which are
+  pure: git-stack's existing "would this branch conflict on its new parent" check (the one `info`
+  shows), added to the plan for each branch the dry run would restack, and listed in the dry run's
+  output as "would conflict". That is a merge of the branch's tip onto the new parent, so it can
+  miss a conflict that only an intermediate commit of the rebase has, or flag one the rebase's
+  commit-by-commit replay wouldn't; the output says it's a prediction. In a real run, a `Rebase` or
+  `CherryPick` that stops ends the write stage (`OperationStopped`); the recovery records are
+  written by the nodes before it, as today (`settle` reads them), so a rerun continues. The plan's
+  later writes (the `Push`) don't run, as now.
 - *The checkout.* `Plan(git, restore_checkout=True)` returns the caller to the branch it started on
   (or the commit, if detached) after the run, even a failed one, and leaves it alone in a dry run. It
-  replaces `current_checkout()` and `restore_checkout(original)` where the plan is the whole command;
-  git-stack's own `restore_pending_checkout`, for an integration's recorded checkout after a
-  killed run, stays.
+  isn't enough for a sync that stops on a conflict and is finished by a later run: that run starts
+  where the stopped one left the checkout (the branch being rebased), so it would "restore" there.
+  (Today it does the same: `sync` ends on the conflicted branch after a resumed run.) A real run
+  therefore records its starting checkout (branch, or commit if detached, and the worktree) in a
+  setting in the plan before its first write, and removes it in the plan's last node after the
+  restore; a run that finds the setting restores to it instead of to the current checkout, where the
+  branch still exists (else the commit, as `restore_checkout` does now). A process that's killed
+  leaves the setting, as it does `stackPendingRestack`; the next run takes it, and clears it when it
+  finishes. git-stack's `restore_pending_checkout`, for an integration's recorded checkout, is the
+  same idea and stays.
 
 **Order of work** (each its own commit, process-count pins lowered as they drop): (1) one Plan for the
 reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
