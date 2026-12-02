@@ -9,9 +9,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from itertools import batched
-from typing import Self
+from typing import Literal, Self
 
-from git_client.plan.github import GitHubQueries
+from git_client.plan import ErrorBoundary, Node, Plan
+from git_client.plan.github import GitHubQueries, GitHubQueryError, LandingPullRequest, ProtectedPullRequest
 
 from git_stack import events, stack_section
 from git_stack.adapters.git import ApplyPushRetargets, GitAdapter, PullRequestLink, PullRequestState
@@ -131,6 +132,35 @@ class PullRequest:
             base=field(data, "baseRefName", str),
             merge_oid=field(merge_commit, "oid", str) if merge_commit is not None else None,
         )
+
+
+def landing_pull_request(pr: LandingPullRequest) -> PullRequest:
+    return PullRequest(
+        pr.number,
+        github_state({"state": pr.state}),
+        pr.draft,
+        pr.cross_repository,
+        pr.head_oid,
+        pr.base,
+        pr.merge_commit_oid,
+    )
+
+
+def protection_fields(pr: ProtectedPullRequest) -> dict[str, object]:
+    """Supply the existing push protection policy with the fields of a Plan result."""
+    result: dict[str, object] = {"number": pr.number, "state": pr.state, "isInMergeQueue": pr.in_merge_queue}
+    if (review := pr.review) is not None:
+        result.update(
+            isDraft=review.draft,
+            baseRefName=review.base,
+            reviewDecision=review.decision,
+            mergeStateStatus=review.merge_state_status,
+            latestOpinionatedReviews={
+                "nodes": [{"state": state} for state in review.states],
+                "pageInfo": {"hasNextPage": review.has_next_page},
+            },
+        )
+    return result
 
 
 @dataclass(frozen=True)
@@ -281,6 +311,7 @@ class GitHubAdapter(GitAdapter):
         self._viewer: str | None = None
         self.protection = PRProtection()
         self.close_orphaned_prs = False
+        self.command_plan: Plan | None = None
 
     def run_gh(self, args: tuple[str, ...], input: str | None = None) -> subprocess.CompletedProcess[bytes]:
         """Run `gh <args>`, as every gh command git-stack runs starts, with
@@ -323,6 +354,15 @@ class GitHubAdapter(GitAdapter):
             raise StackError("\n".join(errors))
         return result
 
+    def execute_queries(self, plan: Plan, nodes: Iterable[Node[object]]) -> None:
+        # A failed repository check must not poison later checks on the shared Plan.
+        boundary = plan.add(ErrorBoundary(nodes))
+        self.git.execute_plan(plan)
+        for error in boundary.get().failed.values():
+            if isinstance(error, GitHubQueryError):
+                raise StackError(str(error)) from error
+            raise error
+
     def protect_ref_updates(self, refs: Iterable[str], *, allow_number: bool = True) -> None:
         """Check open PRs whose head or base ref the push would change."""
         if self.protection.force and not self.protection.protect:
@@ -338,6 +378,14 @@ class GitHubAdapter(GitAdapter):
 
     def protect_ref_batch(self, targets: list[tuple[str, str]], *, allow_number: bool, errors: list[str]) -> None:
         """Check a bounded batch of ref connections, following their independent cursors."""
+        if self.command_plan is not None:
+            self.protect_ref_pages(self.command_plan, targets, allow_number=allow_number, errors=errors)
+        else:
+            self.protect_ref_batch_unplanned(targets, allow_number=allow_number, errors=errors)
+
+    def protect_ref_batch_unplanned(
+        self, targets: list[tuple[str, str]], *, allow_number: bool, errors: list[str]
+    ) -> None:
         pending: dict[tuple[str, str], str | None] = dict.fromkeys(targets)
         seen: set[tuple[str, str, str]] = set()
         while pending:
@@ -396,6 +444,42 @@ class GitHubAdapter(GitAdapter):
                     seen.add((ref, side, after))
                     remaining[ref, side] = after
             pending = remaining
+
+    def protect_ref_pages(
+        self, plan: Plan, targets: list[tuple[str, str]], *, allow_number: bool, errors: list[str]
+    ) -> None:
+        """Add each protection page (including follow-up cursors) to the command Plan."""
+        queries = self.query_nodes()
+        pending: dict[tuple[str, str], str | None] = dict.fromkeys(targets)
+        seen: set[tuple[str, str, str]] = set()
+        include_reviews = self.protection.protect
+        while pending:
+            pages = {
+                (ref, side): (
+                    queries.open_pull_requests_for_ref(
+                        f"refs/heads/{ref}", after=after, include_reviews=include_reviews
+                    )
+                    if side == "head"
+                    else queries.open_pull_requests_by_base(ref, after=after, include_reviews=include_reviews)
+                )
+                for (ref, side), after in pending.items()
+            }
+            self.execute_queries(plan, pages.values())
+            pending.clear()
+            for (ref, side), node in pages.items():
+                page = node.get()
+                if page is None:
+                    continue
+                for pr in page.nodes:
+                    own_repo = pr.repository.casefold() == f"{self.owner}/{self.name}".casefold()
+                    self.check_ref_pr(
+                        protection_fields(pr), pr.repository, ref, side, not (own_repo and allow_number), errors
+                    )
+                if page.has_next_page and (after := page.end_cursor) is not None:
+                    if (ref, side, after) in seen:
+                        raise StackError(f"GitHub repeated a pull request page for {side} {ref}")
+                    seen.add((ref, side, after))
+                    pending[ref, side] = after
 
     def check_ref_pr(self, pr: object, repo: str, ref: str, side: str, foreign: bool, errors: list[str]) -> None:
         try:
@@ -480,6 +564,11 @@ class GitHubAdapter(GitAdapter):
         branches = [b for b in candidates if self.git.config_get(b, "remote") == self.remote]
         if not branches:
             return {}
+        if self.command_plan is not None:
+            return self.look_up_pull_request_pages(self.command_plan, branches, open_only=open_only)
+        return self.look_up_pull_requests_unplanned(branches, open_only=open_only)
+
+    def look_up_pull_requests_unplanned(self, branches: list[str], *, open_only: bool) -> dict[str, PullRequest]:
         states = "states: OPEN, " if open_only else ""
         # Branch names are passed as variables, so they needn't be escaped.
         fields = " ".join(
@@ -559,6 +648,44 @@ class GitHubAdapter(GitAdapter):
         self._default_branch = default_name
         return pull_requests
 
+    def look_up_pull_request_pages(self, plan: Plan, branches: list[str], *, open_only: bool) -> dict[str, PullRequest]:
+        """Read paginated landing candidates on the command Plan before checking Git history."""
+        queries = self.query_nodes()
+        repository = queries.repository_id()
+        default_branch = queries.default_branch()
+        heads = {branch: self.git.remote_branch_name(branch, self.remote) for branch in branches}
+        pending: dict[str, str | None] = dict.fromkeys(heads)
+        seen: set[tuple[str, str]] = set()
+        found: dict[str, list[PullRequest]] = {}
+        states: tuple[Literal["OPEN"], ...] | None = ("OPEN",) if open_only else None
+        while pending:
+            pages = {
+                branch: queries.pull_requests_by_head(heads[branch], states=states, after=after)
+                for branch, after in pending.items()
+            }
+            metadata = () if repository.done else (repository, default_branch)
+            self.execute_queries(plan, (*metadata, *pages.values()))
+            default_name = default_branch.get()
+            pending.clear()
+            for branch, node in pages.items():
+                if heads[branch] == default_name:
+                    continue
+                page = node.get()
+                prs = found.setdefault(branch, [])
+                prs.extend(landing_pull_request(pr) for pr in page.nodes)
+                if (
+                    page.has_next_page
+                    and (after := page.end_cursor) is not None
+                    and not any(pr.state is GitHubState.OPEN and not pr.cross_repository for pr in prs)
+                ):
+                    if (branch, after) in seen:
+                        raise StackError(f"GitHub repeated a pull request page for {branch}")
+                    seen.add((branch, after))
+                    pending[branch] = after
+        self._repository_id = repository.get()
+        self._default_branch = default_branch.get()
+        return {branch: pr for branch, prs in found.items() if (pr := self.pick_pull_request(branch, prs)) is not None}
+
     def pick_pull_request(self, branch: str, prs: list[PullRequest]) -> PullRequest | None:
         """branch's pull request among prs (newest first): its open one, or else
         its newest merged one.
@@ -596,7 +723,7 @@ class GitHubAdapter(GitAdapter):
             return
         refs = [f"refs/pull/{number}/head" for number, oid in heads if not self.git.rev(oid)]
         if refs:
-            self.git.fetch_refs(self.remote, refs)
+            self.git.fetch_refs(self.remote, refs, plan=self.command_plan)
 
     @property
     def default_branch(self) -> str | None:

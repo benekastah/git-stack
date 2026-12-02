@@ -225,13 +225,14 @@ the line counts) becomes a node the decision adds or a read it takes as input.
 **What stops it today, in the order to take it:**
 
 - *`GitClient` methods that run their own Plan.* A method that decides something by reading needs a
-  form that returns nodes (`fetch_plan` and `use_publication_plan` are the first). Each is converted
+  form that returns nodes (`fetch_plan` and `use_sync_plan` are the first). Each is converted
   where sync reaches it, with the old method kept as `run(form())` for the commands not converted.
 - *GitHub.* Merge state asks GitHub (`gh`) for each branch's pull request before the decision, and
-  protection and retargets run before the push. Py-git-client has repository default and
-  PR-by-number nodes. Sync's landing and protection checks still need branch-based, paginated
-  queries with additional PR fields. Existing adapter queries batch those requests.
-  A dry run runs those reads too; the GitHub writes (retargets, descriptions) are not made in one.
+  protection and retargets run before the push. The sync Plan batches typed GitHub page nodes
+  for landing candidates and ref protection. Each connection follows its own cursor.
+  Git-stack applies the existing PR selection and protection policies to the node results.
+  If a merged PR's head object is missing, an optional fetch on the same Plan retrieves it.
+  The full dry run should run these reads while leaving retargets and descriptions untouched.
 - *The full dry run's fetch.* `fetch --dry-run --porcelain` can download the objects without
   moving remote-tracking refs. The pinned library exposes the proposed tips to supported
   post-fetch reads when they use fully qualified ref names. Take the ref inventory before

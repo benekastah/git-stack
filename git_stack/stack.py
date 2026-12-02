@@ -1349,12 +1349,16 @@ class StackClient(StackCore):
             stacks.restricted(s for b in branches if b in stacks for s in stacks.stack_of(b, groups=False)), adapter
         )
 
-    def checked_adapter(self, remote: str, *, lookup_branches: Iterable[str] | None = None) -> GitAdapter:
+    def checked_adapter(
+        self, remote: str, *, lookup_branches: Iterable[str] | None = None, plan: Plan | None = None
+    ) -> GitAdapter:
         """The adapter for sync and clean. Fails unless it can say which
         branches were merged, since
         checking locally instead could untrack (or delete) a branch whose pull
         request is open, or restack one that was merged."""
         adapter = make_adapter(self, remote, fetch=True, lookup_branches=lookup_branches)
+        if isinstance(adapter, GitHubAdapter):
+            adapter.command_plan = plan
         self.ensure_adapter_available(adapter)
         return adapter
 
@@ -2219,7 +2223,8 @@ class StackClient(StackCore):
         roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
         root_remotes = self.upstream_remotes(roots_to_update)
         push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
-        adapter = self.checked_adapter(push_remote, lookup_branches=stack)
+        network_plan = self.git.plan()
+        adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
         self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
         protection = self.configure_pr_protection(adapter, protection, force)
         known_default = (
@@ -2234,7 +2239,6 @@ class StackClient(StackCore):
         )
         original = self.current_checkout()
         remotes = {push_remote} | upstream_remotes | root_remotes
-        network_plan = self.git.plan()
         for name in sorted(remotes, key=lambda name: (name != remote, name)):
             self.fetch(name, plan=network_plan)
         # Fetch may reveal a newer fork before the local trunk moves.
@@ -3489,6 +3493,7 @@ class StackClient(StackCore):
             # Bare PR numbers refer to the selected repository, even if Git
             # pushes to a different repository or clean deletes other refs.
             github.protection = protection
+            github.command_plan = adapter.command_plan
             try:
                 github.protect_ref_updates(heads, allow_number=primary_remote and github.repo == number_repo)
             except FileNotFoundError as error:

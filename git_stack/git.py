@@ -1262,12 +1262,19 @@ class GitClient:
         except StackError:
             return False
 
-    def fetch_refs(self, remote: str, refs: Sequence[str]) -> None:
-        """Fetch refs from remote, without touching FETCH_HEAD, ignoring a failure."""
-        plan = self.plan()
-        plan.add(Fetch(remote, (FetchRefspec(ref) for ref in refs)))
+    def fetch_refs(self, remote: str, refs: Sequence[str], *, plan: Plan | None = None) -> None:
+        """Fetch refs without touching FETCH_HEAD, ignoring a failure."""
+        fetch = Fetch(remote, (FetchRefspec(ref) for ref in refs))
+        if plan is None:
+            plan = self.plan()
+            plan.add(fetch)
+        else:
+            plan.add(ErrorBoundary([fetch]))
         with suppress(StackError):
             self.execute_plan(plan, ("fetch",))
+            if fetch.error is not None:
+                with git_errors():
+                    raise fetch.error
 
     def fetch_url(self, remote: str) -> str:
         """The URL remote is fetched from, as git rewrites it, or "" if there's no such remote."""

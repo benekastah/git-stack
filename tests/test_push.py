@@ -1161,7 +1161,8 @@ def test_fork_pr_requires_consent_scoped_to_its_base_repo(repo: Repo, gh: FakeGi
     assert repo.remote_subject("pr3") == "update fork"
 
 
-def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub) -> None:
+@pytest.mark.parametrize("command", ["push", "sync"])
+def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub, command: str) -> None:
     repo.make_stack()
     repo.stack("push")
     for number in range(1, 12):
@@ -1176,7 +1177,7 @@ def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub) -> 
         )
     repo.commit("c", "advance\n", "update pr3")
 
-    result = repo.stack("push", expect_success=False)
+    result = repo.stack(command, expect_success=False)
 
     assert "PR #1: it is in the merge queue" in result.stderr
     assert repo.remote_subject("pr3") == "pr3 c1"

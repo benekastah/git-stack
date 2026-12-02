@@ -27,6 +27,9 @@ GitHub-backed `push`, `sync`, and remote `clean` consult live PR state before
 changing refs. Other commands access GitHub only with `--prs` or when they are
 GitHub-specific. The Git adapter never starts `gh`. Protected writes require
 `--force`, and tests must cover approved and queued PRs and unavailable checks.
+Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
+check does not poison later checks. The adapter still owns the pagination and
+checks the results before syncing writes or publishing.
 
 ## Shape of the code
 

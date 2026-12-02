@@ -5,6 +5,7 @@ import subprocess
 from typing import Any
 
 import pytest
+from git_client.plan import ErrorBoundary, Fetch, Plan
 
 from git_stack import events
 from git_stack.adapters import github
@@ -612,13 +613,28 @@ def merge_pr1_after_update_branch(repo: Repo, gh: FakeGitHub) -> str:
 
 
 def test_sync_fetches_head_of_merged_pr_whose_branch_was_deleted(
-    repo: Repo, gh: FakeGitHub, client: StackClient
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
     merge_pr1_after_update_branch(repo, gh)
+    execute = Plan.execute
+    plans: set[Plan] = set()
 
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, Fetch) and not node.refspecs for node in plan.state().ran):
+            plans.add(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
     client.sync()
 
+    [plan] = plans
+    assert any(
+        isinstance(query, Fetch) and query.refspecs
+        for node in plan.state().ran
+        if isinstance(node, ErrorBoundary)
+        for query in node.get().ran
+    )
     repo.assert_untracked("pr1")
     repo.assert_stacked("pr2", "main", ["pr2 c1"])
 
@@ -1077,7 +1093,7 @@ def test_refuses_to_sync_when_pr_lookup_answer_is_malformed(repo: Repo, gh: Fake
     client.push()
     gh.add_pr(number=5, state="MERGED", headRefName="pr1", headRefOid=None, baseRefName="main", mergeCommit=None)
 
-    with pytest.raises(StackError, match="expected headRefOid to be a str"):
+    with pytest.raises(StackError, match="Invalid GitHub field headRefOid"):
         client.sync()
 
 

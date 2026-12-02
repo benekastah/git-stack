@@ -15,7 +15,7 @@ from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
 from git_stack.stacks import Ownership
 from tests.git_support import GitCall
-from tests.helpers import Repo, install_command
+from tests.helpers import FakeGitHub, Repo, install_command
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -385,6 +385,43 @@ def test_sync_reuses_the_github_default_only_over_direct_https(
     assert any(call[0] == "ls-remote" for call in git_calls) == probe
     # Which remotes are probed mustn't depend on the system's ssh.
     assert not ssh_log.exists()
+
+
+def test_sync_keeps_github_landing_and_protection_on_the_command_plan(
+    repo: Repo, client: StackClient, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    client.push()
+    head = repo.git("rev-parse", "pr3")
+    for number in range(1, 12):
+        gh.add_pr(
+            number=number, state="CLOSED", headRefName="pr3", baseRefName="pr2", headRefOid=head, mergeCommit=None
+        )
+    repo.commit("c", "updated\n", "update pr3")
+    execute = Plan.execute
+    plans: set[Plan] = set()
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, Fetch) for node in plan.state().ran):
+            plans.add(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
+
+    client.sync()
+
+    [plan] = plans
+    queries = [
+        query.describe()
+        for node in plan.state().ran
+        if isinstance(node, ErrorBoundary)
+        for query in node.get().ran
+        if query.describe().startswith("GitHub ")
+    ]
+    assert sum("headRefName=pr3" in query for query in queries) == 2
+    assert any("baseRefName" in query for query in queries)
+    assert any("qualifiedName" in query for query in queries)
+    assert repo.remote_subject("pr3") == "update pr3"
 
 
 def test_sync_checks_protected_destination_before_changing_group(repo: Repo, client: StackClient) -> None:
