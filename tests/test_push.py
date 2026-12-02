@@ -28,6 +28,67 @@ def publication_calls(calls: list[GitCall]) -> list[list[str]]:
     return [[command, *args] for command, args in commands if command == "push"]
 
 
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_dry_run_lists_only_changed_and_new_branches(
+    repo: Repo, git_calls: list[GitCall], json_mode: bool
+) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.git("switch", "--quiet", "pr2")
+    repo.commit("b", "updated\n", "update pr2")
+    repo.stack("create", "pr4")
+    repo.commit("c", "new\n", "new branch")
+    refs = repo.git("show-ref")
+    remote_refs = repo.git("show-ref", cwd=repo.origin)
+    config = repo.git("config", "--local", "--list")
+    git_calls.clear()
+
+    preview = repo.stack("push", "--dry-run", *(["--json"] if json_mode else []))
+
+    if json_mode:
+        result = json.loads(preview.stdout.splitlines()[-1])
+        assert [(item["branch"], item["action"]) for item in result["updates"]] == [
+            ("pr2", "update"),
+            ("pr4", "create"),
+        ]
+    else:
+        assert "Would update origin/pr2" in preview.stdout
+        assert "Would create origin/pr4" in preview.stdout
+        assert "origin/pr1" not in preview.stdout
+        assert "origin/pr3" not in preview.stdout
+    [push] = publication_calls(git_calls)
+    assert {"--dry-run", "--no-verify"} <= set(push)
+    assert repo.git("show-ref") == refs
+    assert repo.git("show-ref", cwd=repo.origin) == remote_refs
+    assert repo.git("config", "--local", "--list") == config
+
+
+def test_push_dry_run_with_prs_leaves_up_to_date_branches_and_prs_alone(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    before = gh.load()["prs"]
+    gh.clear_calls()
+
+    preview = repo.stack("push", "--dry-run", "--prs")
+
+    assert "No remote branches would change." in preview.stdout
+    assert gh.load()["prs"] == before
+    assert not gh.calls("pr", "edit")
+
+
+def test_push_dry_run_reports_a_stale_lease_instead_of_a_change(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit("c", "local update\n", "local work")
+    repo.commit_on_forge("pr3", "c", "remote update\n", "remote work")
+
+    preview = repo.stack("push", "--dry-run", expect_success=False)
+
+    assert "pr3" in preview.stderr and "stale info" in preview.stderr
+    assert "Would update" not in preview.stdout
+    assert repo.remote_subject("pr3") == "remote work"
+
+
 @pytest.mark.parametrize("queued", [False, True])
 def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
     repo.make_stack()

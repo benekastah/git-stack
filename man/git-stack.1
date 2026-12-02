@@ -1224,9 +1224,18 @@ well as PR edits made by git\-stack, including changes to GitHub stack
 membership.
 Review the affected branches and PRs before publishing a stack.
 A remote PR\(aqs status can change between a check and the update.
-.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-\-remote <name>] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-allow\-shared]\f[R]
+.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-n] [\-\-remote <name>] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-allow\-shared]\f[R]
 Force\-push (with lease) every branch in the current stack (or the ones
 named, see Groups), and set each one\(aqs upstream.
+.PP
+Use \f[CR]git stack push \-n\f[R] (or \f[CR]\-\-dry\-run\f[R]) to list
+the remote branches Git would create, advance, or force\-update for an
+ordinary stack.
+It contacts the push destination and checks leases.
+It skips local hooks, remote writes, upstream configuration, and pull
+request updates.
+Integration builds, GitHub PR protection, and server\-side push checks
+are outside this preview.
 .PP
 \f[B]When would I use it?\f[R] Whenever the remote should match your
 local branches: after committing, after a \f[CR]restack\f[R], and for a
@@ -1890,6 +1899,14 @@ T}@T{
 (\f[CR]null\f[R] without it, or if it couldn\(aqt open pull requests).
 \f[CR]error\f[R] is why it couldn\(aqt, when it pushed but failed, or
 \f[CR]null\f[R]
+T}
+T{
+\f[CR]push \-\-dry\-run\f[R]
+T}@T{
+\f[CR]remote\f[R], \f[CR]destinations\f[R] (number of push destinations
+checked), and \f[CR]updates\f[R] (changed destination branches with
+\f[CR]branch\f[R], \f[CR]action\f[R], and 1\-based
+\f[CR]destination\f[R])
 T}
 T{
 \f[CR]prs\f[R]

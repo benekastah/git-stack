@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from typing import Literal, NamedTuple, TextIO
+from typing import Literal, NamedTuple, Self, TextIO, override
 
 from git_client import (
     Backend,
@@ -52,6 +52,7 @@ from git_client import (
     switch,
 )
 from git_client import branch as git_branch
+from git_client import push as git_push
 from git_client.plan import (
     BranchDelete,
     BranchSetUpstream,
@@ -237,6 +238,28 @@ class LineCountTrees(NamedTuple):
 
     before: str
     after: str
+
+
+class _PreviewPush(Node[PushResult]):
+    """Read Git's porcelain report using an atomic, hook-free push dry run."""
+
+    def __init__(self, remote: str, updates: Sequence[PushUpdate]) -> None:
+        self.remote = remote
+        self.updates = updates
+
+    @override
+    def describe(self) -> str:
+        return f"Preview push to {self.remote}"
+
+    @override
+    @classmethod
+    def execute_group(cls, nodes: Sequence[Self], plan: Plan) -> None:
+        [node] = nodes  # Each preview has its own group.
+        try:
+            result = git_push(plan.git, node.remote, node.updates, atomic=True, dry_run=True, no_verify=True)
+        except PushRejectedError as error:
+            result = error.result
+        plan.set_result(node, result)
 
 
 class _EvidenceContext(threading.local):
@@ -1405,6 +1428,11 @@ class GitClient:
                 source = target = f"refs/heads/{source}"
             updates.append(PushUpdate(target, parse_revision(source) if source else None, lease=old))
         return updates
+
+    def preview_push(self, plan: Plan, remote: str, leases: Sequence[str], refspecs: Sequence[str]) -> PushResult:
+        report = plan.add(_PreviewPush(remote, self.push_updates(leases, refspecs)))
+        self.execute_plan(plan, dry_run=True)
+        return report.get()
 
     @contextmanager
     def use_sync_plan(self, plan: Plan) -> Generator[None]:

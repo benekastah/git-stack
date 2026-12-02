@@ -1037,36 +1037,9 @@ class StackCore:
         checked out in another worktree.
         """
         git = self.git
-        if not git.tracks_same_name(branch, remote):
+        if (target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten)) is None:
             return False
-        tip = git.tip(branch)
-        upstream_tip = git.rev(f"{branch}@{{upstream}}")
-        base = git.config_get(branch, BASE_KEY)
-        if upstream_tip in (None, tip) or base is None or git.config_get(branch, PULLED_KEY) != tip:
-            return False
-        own = git.identity_counts(Revisions(tip, exclude=base))
-        # The upstream may be on commits the local parent doesn't have yet,
-        # e.g. main's latest, when it hasn't been fetched and fast-forwarded.
-        forks = (git.merge_base(ref, upstream_tip) for ref in (f"refs/heads/{parent}", f"{parent}@{{upstream}}"))
-        new_base = next(
-            (f for f in forks if f and git.identity_counts(Revisions(upstream_tip, exclude=f)) == own), None
-        )
-        if not own or new_base is None:
-            return False
-        if git.has_merges(tip, base) or git.has_merges(upstream_tip, new_base):
-            raise StackError(
-                f"{remote}/{branch} may be a rebased copy of {branch}, but contains merge commits; "
-                "inspect both histories before deciding how to proceed"
-            )
-        if not git.is_rebased_copy(base, tip, new_base, upstream_tip):
-            if allow_rewritten:
-                return False
-            raise StackError(
-                f"{remote}/{branch} has commits matching {branch}'s authors, dates and subjects "
-                "but different changes; inspect both histories. To replay the upstream changes, run "
-                "`git stack pull --rewritten-upstream`; to replace the remote history, "
-                "run `git stack push --force`"
-            )
+        tip, upstream_tip, new_base = target
         if branch == git.current_branch():
             # Like a fast-forward, it keeps uncommitted changes, or fails
             # without touching them.
@@ -1081,6 +1054,43 @@ class StackCore:
             git.config_set(branch, PULLED_UPSTREAM_KEY, identity)
         self.emit(events.TookUpstreamRebase(branch, f"{remote}/{branch}"))
         return True
+
+    def upstream_rebase_target(
+        self, branch: str, parent: str, remote: str, allow_rewritten: bool = False
+    ) -> tuple[str, str, str] | None:
+        """Find the local tip, rebased upstream tip, and new base without moving the branch."""
+        git = self.git
+        if not git.tracks_same_name(branch, remote):
+            return None
+        tip = git.tip(branch)
+        upstream_tip = git.rev(f"{branch}@{{upstream}}")
+        base = git.config_get(branch, BASE_KEY)
+        if upstream_tip in (None, tip) or base is None or git.config_get(branch, PULLED_KEY) != tip:
+            return None
+        own = git.identity_counts(Revisions(tip, exclude=base))
+        # The upstream may be on commits the local parent doesn't have yet,
+        # e.g. main's latest, when it hasn't been fetched and fast-forwarded.
+        forks = (git.merge_base(ref, upstream_tip) for ref in (f"refs/heads/{parent}", f"{parent}@{{upstream}}"))
+        new_base = next(
+            (f for f in forks if f and git.identity_counts(Revisions(upstream_tip, exclude=f)) == own), None
+        )
+        if not own or new_base is None:
+            return None
+        if git.has_merges(tip, base) or git.has_merges(upstream_tip, new_base):
+            raise StackError(
+                f"{remote}/{branch} may be a rebased copy of {branch}, but contains merge commits; "
+                "inspect both histories before deciding how to proceed"
+            )
+        if not git.is_rebased_copy(base, tip, new_base, upstream_tip):
+            if allow_rewritten:
+                return None
+            raise StackError(
+                f"{remote}/{branch} has commits matching {branch}'s authors, dates and subjects "
+                "but different changes; inspect both histories. To replay the upstream changes, run "
+                "`git stack pull --rewritten-upstream`; to replace the remote history, "
+                "run `git stack push --force`"
+            )
+        return tip, upstream_tip, new_base
 
     def stopped(self, what: str, command: str, then: str) -> StackError:
         """The error for a rebase or cherry-pick (command) that stopped partway

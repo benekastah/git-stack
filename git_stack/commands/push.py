@@ -8,7 +8,7 @@ from git_stack.commands import (
 from git_stack.commands.info import print_tree
 from git_stack.commands.prs import show_steps
 from git_stack.git import DEFAULT_REMOTE
-from git_stack.stack import PushResult, StackClient
+from git_stack.stack import PushPreview, PushResult, StackClient
 
 
 class Args(PRProtectionArgs):
@@ -20,6 +20,7 @@ class Args(PRProtectionArgs):
     prs: bool
     allow_shared: bool
     no_verify: bool
+    dry_run: bool
 
 
 def register(subparsers: Subparsers) -> None:
@@ -29,6 +30,7 @@ def register(subparsers: Subparsers) -> None:
         "named), refusing if that would drop commits on the remote",
     )
     add_stack_arguments(p, "push", optional_group=True)
+    p.add_argument("-n", "--dry-run", action="store_true", help="show which remote branches would change")
     p.add_argument("--remote", help="only push branches for this remote")
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
     p.add_argument(
@@ -45,10 +47,19 @@ def register(subparsers: Subparsers) -> None:
         help="then open and update pull requests for them",
     )
     add_allow_shared_argument(p)
-    p.set_defaults(run=run, show=show, error=lambda result: result.error)
+    p.set_defaults(run=run, show=show, error=lambda result: result.error if isinstance(result, PushResult) else None)
 
 
-def run(stack: StackClient, args: Args) -> PushResult:
+def run(stack: StackClient, args: Args) -> PushResult | PushPreview:
+    if args.dry_run:
+        return stack.preview_push(
+            args.branches,
+            args.groups,
+            remote=args.remote or DEFAULT_REMOTE,
+            only_remote=args.remote is not None,
+            force=args.force,
+            allow_shared=args.allow_shared,
+        )
     return stack.push(
         args.branches,
         args.groups,
@@ -63,7 +74,14 @@ def run(stack: StackClient, args: Args) -> PushResult:
     )
 
 
-def show(stack: StackClient, args: Args, result: PushResult) -> None:
+def show(stack: StackClient, args: Args, result: PushResult | PushPreview) -> None:
+    if isinstance(result, PushPreview):
+        for update in result.updates:
+            destination = f" (push destination {update.destination})" if result.destinations > 1 else ""
+            print(f"Would {update.action} {result.remote}/{update.branch}{destination}")
+        if not result.updates:
+            print("No remote branches would change.")
+        return
     if result.steps is not None:
         show_steps(stack, result.steps, result.branches, dry_run=False)
     elif result.branches:

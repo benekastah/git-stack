@@ -271,6 +271,13 @@ reads and the fetch, with `--dry-run` printing it (the first two commits of `syn
 blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
 same plan, with the checkout restored last; (5) the full dry run, carrying predicted ref updates through the subsequent reads and decisions.
 
+## Push preview
+
+`push --dry-run` puts Git's atomic dry-run porcelain report on the Plan, using the
+same destinations and leases as a push. The preview skips hooks and publication
+side effects. Once py-git-client's `Push` supports executing its own dry run and
+returning per-destination results, the preview can use that node directly.
+
 ## After the port: less performance testing
 
 (The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,

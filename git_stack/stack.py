@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
+from git_client import PushStatus
 from git_client.plan import Plan
 from git_client.plan.github import GitHubQueryError
 
@@ -363,6 +364,20 @@ class PushResult:
     branches: list[BranchInfo] = field(metadata=json_name("stacks"))
     steps: list[PullRequestStep] | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class PushPreviewRef:
+    branch: str
+    action: str
+    destination: int
+
+
+@dataclass(frozen=True)
+class PushPreview:
+    remote: str
+    updates: list[PushPreviewRef]
+    destinations: int
 
 
 @dataclass
@@ -3073,6 +3088,75 @@ class StackClient(StackCore):
         if current in stacks.roots() or (delete is not None and delete.deletes_local and current in stacks):
             self.ensure_clean_worktree()
 
+    def select_push_remote(
+        self, selected: list[str], stacks: Stacks, remote: str, only_remote: bool
+    ) -> tuple[list[str], str]:
+        stack = [
+            branch for branch in selected if not only_remote or self.git.config_get(branch, "remote") in (None, remote)
+        ]
+        if not stack:
+            raise StackError(f"none of the selected branches can be pushed to {remote}")
+        remotes = self.upstream_remotes(stack)
+        if len(remotes) > 1:
+            raise StackError("can't push branches on multiple remotes atomically; select one with --remote")
+        roots = {stacks.root(branch) for branch in stack}
+        return stack, remote if only_remote else self.stack_remote(remotes, self.upstream_remotes(roots))
+
+    @snapshot
+    def preview_push(
+        self,
+        branches: Sequence[str] = (),
+        groups: Sequence[str] = (),
+        *,
+        remote: str = DEFAULT_REMOTE,
+        only_remote: bool = False,
+        force: bool = False,
+        allow_shared: bool = False,
+    ) -> PushPreview:
+        """Preview the remote branch changes of a push without applying them."""
+        self.ensure_no_operation_in_progress()
+        stacks = self.stacks()
+        selected = self.selected_stacks(branches, groups, stacks, "push")
+        self.ensure_owned(selected, stacks, allow_shared, "push")
+        stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
+        roots = {stacks.root(branch) for branch in stack}
+        if any(Integrations(self).read(root) is not None for root in roots):
+            raise StackError("can't preview this push: publishing an integration requires rebuilding and restacking it")
+        plan = self.git.plan()
+        adapter = self.checked_push_adapter(push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan)
+        candidates = self.skip_merged(stack, stacks, adapter)
+        if not candidates:
+            return PushPreview(push_remote, [], 0)
+        self.ensure_remote_branches_ours(candidates, push_remote)
+        tips = {branch: self.git.tip(branch) for branch in candidates}
+        if not force:
+            for branch in candidates:
+                if (
+                    self.git.other_worktree_of(branch) is None
+                    and (target := self.upstream_rebase_target(branch, stacks.parent(branch), push_remote)) is not None
+                ):
+                    tips[branch] = target[1]
+        leases, refspecs = self.push_refspecs(candidates, stacks, push_remote, force, True, tips)
+        report = self.git.preview_push(plan, push_remote, leases, refspecs)
+        if report.returncode:
+            rejected = [
+                f"{ref.target.removeprefix('refs/heads/')}: {ref.summary}"
+                for destination in report.destinations
+                for ref in destination.refs
+                if ref.status is PushStatus.REJECTED
+            ]
+            detail = "\n".join(rejected) or (report.stderr or "").strip() or "Git did not report the ref outcomes"
+            raise StackError(f"push preview failed: {detail}")
+        actions = {PushStatus.CREATED: "create", PushStatus.FAST_FORWARD: "update", PushStatus.FORCED: "force-update"}
+        targets = {spec.partition(":")[2] for spec in refspecs}
+        updates = [
+            PushPreviewRef(ref.target.removeprefix("refs/heads/"), actions[ref.status], index)
+            for index, destination in enumerate(report.destinations, start=1)
+            for ref in destination.refs
+            if ref.target in targets and ref.status in actions
+        ]
+        return PushPreview(push_remote, updates, len(report.destinations))
+
     @exclusive
     def push(
         self,
@@ -3106,14 +3190,7 @@ class StackClient(StackCore):
         stacks = self.stacks()
         selected = self.selected_stacks(branches, groups, stacks, "push")
         self.ensure_owned(selected, stacks, allow_shared, "push")
-        stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
-        if not stack:
-            raise StackError(f"none of the selected branches can be pushed to {remote}")
-        remotes = self.upstream_remotes(stack)
-        if len(remotes) > 1:
-            raise StackError("can't push branches on multiple remotes atomically; select one with --remote")
-        roots = {stacks.root(b) for b in stack}
-        push_remote = remote if only_remote else self.stack_remote(remotes, self.upstream_remotes(roots))
+        stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
         if only_remote:
             for branch in stack:
                 self.settle(branch)
@@ -3171,10 +3248,19 @@ class StackClient(StackCore):
         return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
 
     def checked_push_adapter(
-        self, remote: str, lookup_branches: Iterable[str], selection: RefreshSelection, roots: set[str], force: bool
+        self,
+        remote: str,
+        lookup_branches: Iterable[str],
+        selection: RefreshSelection,
+        roots: set[str],
+        force: bool,
+        *,
+        plan: Plan | None = None,
     ) -> GitAdapter:
         """Validate discovery, destination and the checkout before preparing a push."""
         adapter = make_adapter(self, remote, fetch=True, lookup_branches=lookup_branches)
+        if isinstance(adapter, GitHubAdapter):
+            adapter.command_plan = plan
         check_worktree = bool(selection.integrations)
         # Status reads the checkout. Discovery may fetch objects, but leaves
         # the checkout and index alone. Report destination errors first.
@@ -3267,13 +3353,18 @@ class StackClient(StackCore):
             remote_tip = git.rev(f"refs/remotes/{remote}/{target}")
             if use_upstreams and git.config_get(b, "remote") == remote and remote_tip is None:
                 raise StackError(f"{b}'s upstream {remote}/{target} is unavailable; refusing to push")
-            if remote_tip and not force and self.unpulled_commits(b, stacks.parent(b), remote_tip):
+            source = work_tips[b] if work_tips is not None else f"refs/heads/{b}"
+            if (
+                remote_tip
+                and source != remote_tip
+                and not force
+                and self.unpulled_commits(b, stacks.parent(b), remote_tip)
+            ):
                 raise StackError(
                     f"{remote}/{target} has commits that {b} doesn't; run `git stack sync` "
                     f"to pull them in first, or push with --force to drop them"
                 )
             leases.append(f"--force-with-lease=refs/heads/{target}:{remote_tip or ''}")
-            source = work_tips[b] if work_tips is not None else f"refs/heads/{b}"
             refspecs.append(f"{source}:refs/heads/{target}" if use_upstreams else b)
         return leases, refspecs
 
