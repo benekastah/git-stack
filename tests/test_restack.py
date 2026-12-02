@@ -665,6 +665,26 @@ def test_restack_onto_suggests_tracking_untracked_branch(repo: Repo, client: Sta
         client.restack(onto="main")
 
 
+def test_restack_named_branch_preserves_ancestors_and_siblings(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.branch("sibling", from_branch="pr1")
+    repo.commit("c", "sibling\n", "sibling work")
+    sibling = repo.git("rev-parse", "sibling")
+    repo.git("switch", "--quiet", "pr1")
+    repo.commit("a", "fix\n", "review fix")
+    parent = repo.git("rev-parse", "pr1")
+    repo.git("switch", "--quiet", "main")
+    repo.commit("a", "trunk conflict\n", "advance trunk")
+
+    repo.stack("restack", "pr2")
+
+    assert repo.git("rev-parse", "pr1") == parent
+    assert repo.git("rev-parse", "sibling") == sibling
+    repo.assert_stacked("pr2", "pr1", ["pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert repo.git("branch", "--show-current") == "main"
+
+
 def test_restack_onto_moves_the_named_branch_without_switching_to_it(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     repo.git("switch", "--quiet", "main")

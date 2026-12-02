@@ -136,7 +136,7 @@ restack together through the same code `restack` uses, pull) before it can follo
 
 ## Restack only part of a stack
 
-`restack` moves a branch and everything stacked above it. With a stack `a -> b -> c -> d -> e`,
+Naming one exact branch in `restack` selects it and its descendants. With a stack `a -> b -> c -> d -> e`,
 there's no good way to restack only `a` and `b` and leave `c`, `d` and `e` where they are (e.g.
 because they're under review, or a conflict above isn't worth resolving yet). There should be one,
 e.g. a way to name the last branch to move (`restack --through b`) or the branches to leave out.

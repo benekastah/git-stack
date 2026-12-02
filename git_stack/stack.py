@@ -1895,6 +1895,17 @@ class StackClient(StackCore):
             verified[name] = integrations.build(name, desired, observed, config, expected[name])
         return verified
 
+    def restack_selection(self, branches: Sequence[str], groups: Sequence[str], stacks: Stacks) -> RefreshSelection:
+        """An exact branch can select its subtree without retargeting it."""
+        if not groups and len(branches) == 1 and (branch := branches[0]) in stacks:
+            return self.restack_subtree(branch, stacks)
+        return self.refresh_selection(branches, groups, stacks, "restack")
+
+    def restack_subtree(self, branch: str, stacks: Stacks) -> RefreshSelection:
+        root = stacks.root(branch)
+        config = Integrations(self).read(root)
+        return RefreshSelection([branch, *stacks.descendants(branch)], {root: config} if config else {})
+
     def validate_restack_selection(self, branches: Sequence[str], groups: Sequence[str], onto: str | None) -> None:
         """Reject invalid selectors before settling interrupted work in other stacks."""
         initial = self.stacks()
@@ -1904,7 +1915,7 @@ class StackClient(StackCore):
             if not branches:
                 self.current_stacked_branch(initial, "restack", hint="use `git stack track` first")
         else:
-            self.refresh_selection(branches, groups, initial, "restack")
+            self.restack_selection(branches, groups, initial)
 
     @exclusive
     def restack(
@@ -1919,7 +1930,8 @@ class StackClient(StackCore):
     ) -> None:
         """Rebase every branch that needs it onto its parent, bottom-up (see
         needs_restack), in the current stack, or in the stacks of the branches
-        that branches and groups name (see named). If a selected stack uses
+        that branches and groups name (see named). One exact branch selects
+        that branch and its descendants. If a selected stack uses
         an integration, first restack the integration's tracked sources and
         their ancestors, then rebuild it.
 
@@ -1958,18 +1970,15 @@ class StackClient(StackCore):
             self.ensure_owned(stacks.stack_of(branch, groups=False), stacks, allow_shared, "restack")
             if onto in stacks:
                 self.ensure_owned(stacks.stack_of(onto, groups=False), stacks, allow_shared, "restack")
-            selected = [branch, *stacks.descendants(branch)]
             # Only in stacks, which isn't saved: restack_branch records the
             # new parent once the rebase has finished.
             was_integrated = self.git.config_get(stacks.root(branch), INTEGRATION_KEY) is not None
             stacks.reparent(branch, onto)
             self.validate_integrations(stacks)
-            root = stacks.root(branch)
-            config = Integrations(self).read(root)
-            selection = RefreshSelection(selected, {root: config} if config else {})
+            selection = self.restack_subtree(branch, stacks)
             latest = latest or was_integrated
         else:
-            selection = self.refresh_selection(branches, groups, stacks, "restack")
+            selection = self.restack_selection(branches, groups, stacks)
         remote = self.default_remote(selection.branches, stacks) if selection.integrations else DEFAULT_REMOTE
         expected = self.preflight_integrations(selection, stacks, force_name)
         dependencies = self.select_restack_dependencies(selection, stacks, remote, prs=prs)

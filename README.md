@@ -679,7 +679,9 @@ permission or a substitute for coordinating with contributors.
 Rebase every branch in the current stack (or the ones named, see
 [Groups](#groups)) onto its parent, bottom-up, except
 that a branch on the stack's root (e.g. `main`) only moves if it conflicts
-with the root's latest commit.
+with the root's latest commit. With one exact tracked branch name and no
+`--group`, restack starts at that branch, using its recorded parent, and
+continues through its descendants.
 
 **When would I use it?** After you commit to a branch that has other branches
 stacked on it, e.g. to address review feedback on PR 1, so the branches above
@@ -694,6 +696,7 @@ to be up to date before they're merged.
 
 ```sh
 git stack restack
+git stack restack pr2                   # start at pr2, using its recorded parent
 git stack restack --onto main           # move the current branch onto main, then restack
 git stack restack pr2 --onto main       # move pr2 onto main, from wherever you are
 git stack restack --latest              # also move the stack onto main's latest commit

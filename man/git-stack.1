@@ -952,6 +952,9 @@ onto its parent, bottom\-up, except that a branch on the stack\(aqs root
 (e.g.
 \f[CR]main\f[R]) only moves if it conflicts with the root\(aqs latest
 commit.
+With one exact tracked branch name and no \f[CR]\-\-group\f[R], restack
+starts at that branch, using its recorded parent, and continues through
+its descendants.
 .PP
 \f[B]When would I use it?\f[R] After you commit to a branch that has
 other branches stacked on it, e.g.
@@ -972,6 +975,7 @@ they\(aqre merged.
 .IP
 .EX
 git stack restack
+git stack restack pr2                   \f[I]# start at pr2, using its recorded parent\f[R]
 git stack restack \-\-onto main           \f[I]# move the current branch onto main, then restack\f[R]
 git stack restack pr2 \-\-onto main       \f[I]# move pr2 onto main, from wherever you are\f[R]
 git stack restack \-\-latest              \f[I]# also move the stack onto main\(aqs latest commit\f[R]
