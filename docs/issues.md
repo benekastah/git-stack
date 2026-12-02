@@ -41,12 +41,6 @@ With a stack `a -> b -> c` and an integration branch built from `c` and
 should replace `c` with `b` as a source and rebuild the integration from
 the updated `b` and `d`.
 
-## An integration branch doesn't show up unless something is stacked on it
-
-An integration branch (see `git stack integrate`) isn't listed (e.g. by `git stack info`) until a branch is
-stacked on it: made alone, it's tracked but not shown, which leaves a user to wonder whether it was made.
-It should be listed with its sources whether or not anything is stacked on it.
-
 ## A killed group sync or pull can lose its integration selector
 
 A group sync or pull records that the group should still select an integration
