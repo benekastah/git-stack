@@ -2121,13 +2121,14 @@ class StackClient(StackCore):
         allow_shared: bool = False,
         prs: bool = False,
     ) -> SyncPreview:
-        """Preview the fetched updates without moving refs."""
+        """Preview fetched updates and trunk fast-forwards without moving refs."""
         stacks = self.stacks()
         selection = self.refresh_selection(branches, groups, stacks, "sync")
         self.ensure_owned(selection.branches, stacks, allow_shared, "sync")
         selection, upstream_remotes = self.sync_selection(selection, stacks, remote, only_remote, SyncCommand.SYNC)
         roots = {stacks.root(branch) for branch in selection.branches} | selection.integrations.keys()
-        root_remotes = self.upstream_remotes(self.sync_roots_to_update(selection, roots, remote, only_remote))
+        roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
+        root_remotes = self.upstream_remotes(roots_to_update)
         push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
         remotes = sorted({push_remote} | upstream_remotes | root_remotes, key=lambda name: (name != remote, name))
         plan = self.git.fetch_plan(remotes)
@@ -2136,14 +2137,15 @@ class StackClient(StackCore):
             adapter = make_adapter(self, push_remote, fetch=False)
             if isinstance(adapter, GitHubAdapter):
                 github_default = plan.add(adapter.query_nodes().default_branch())
+        self.add_trunk_previews(plan, sorted(roots_to_update))
         try:
             self.git.execute_plan(plan, dry_run=True)
         except GitHubQueryError as error:
             raise StackError(f"couldn't query GitHub during sync preview: {error}") from error
         message = (
-            "This preview covers fetches and repository metadata."
+            "This preview covers fetches, trunk fast-forwards, and repository metadata."
             if github_default
-            else "This preview covers fetches only."
+            else "This preview covers fetches and trunk fast-forwards."
         )
         return SyncPreview(str(plan), message, github_default.get() if github_default else None)
 

@@ -1,5 +1,6 @@
 import enum
 import fnmatch
+import functools
 import shlex
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from git_client import Revisions
-from git_client.plan import Node, Plan
+from git_client.plan import IsAncestor, Map, Node, Plan, RevParse
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
@@ -1152,7 +1153,7 @@ class StackCore:
                 # Moving the branch would leave that worktree's files behind.
                 report.append((events.TrunkInOtherWorktree(root, upstream, str(worktree)), None))
                 continue
-            write = git.fast_forward_node(plan, root, old, new, checked_out=root == current)
+            write = plan.add(git.fast_forward_node(root, old, new, checked_out=root == current))
             report.append((events.FastForwarded(root, upstream), write))
         try:
             if any(write is not None for _, write in report):
@@ -1162,6 +1163,36 @@ class StackCore:
                 if write is not None and not write.done:
                     break
                 self.emit(event)
+
+    def add_trunk_previews(self, plan: Plan, roots: Iterable[str]) -> None:
+        """Plan root fast-forwards using upstream tips from the dry-run fetch."""
+        git = self.git
+        current = git.current_branch()
+
+        def decide(root: str, old: str, checked_out: bool, new: str | None) -> Node[Any] | None:
+            if new is None or new == old:
+                return None
+
+            def fast_forward(ancestor: bool) -> Node[Any] | None:
+                return git.fast_forward_node(root, old, new, checked_out=checked_out) if ancestor else None
+
+            return Map(fast_forward, IsAncestor(old, new), adds_writes=True)
+
+        for root in roots:
+            if git.config_get(root, INTEGRATION_KEY) is not None or not git.local_branch_exists(root):
+                continue
+            checked_out = root == current
+            if not checked_out and git.worktree_of(root) is not None:
+                continue
+            upstream = git.upstream_ref(root)
+            if upstream:
+                plan.add(
+                    Map(
+                        functools.partial(decide, root, git.tip(root), checked_out),
+                        RevParse(upstream),
+                        adds_writes=True,
+                    )
+                )
 
     def forget(self, branch: str) -> None:
         """Remove all of branch's stack metadata: each of its settings that

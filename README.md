@@ -734,10 +734,11 @@ with the remote:
 4. Push the branches that differ from the remote branch they already have,
    like `push` does.
 
-Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes. The preview contacts
+Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes and predictable
+trunk fast-forwards. The preview contacts
 the Git remotes and can download objects. It leaves refs, FETCH_HEAD, the checkout, and
 GitHub unchanged. Add `--prs` to also show the GitHub repository's default branch.
-The preview covers fetches and repository metadata.
+Trunk predictions use Git 2.41's fetch report and currently require a locally known upstream ref.
 
 Pass `--no-verify` to skip the local pre-push hook.
 

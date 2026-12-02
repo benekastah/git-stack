@@ -190,7 +190,8 @@ Integration worktrees and remote probes with temporary Git config also need to k
 their own Git context inside the shared Plan.
 
 `sync --dry-run` executes the fetch nodes in dry-run mode. Git may download objects and
-reports the ref updates it would make. With `--prs`, it also reads the repository's
+reports the ref updates it would make. The preview resolves known trunk upstream refs after
+the fetch and adds the predicted fast-forward writes as expanding Maps. With `--prs`, it also reads the repository's
 default branch through a `GitHubQueries` node on the same Plan.
 
 ## `sync` as one Plan, with a full dry run

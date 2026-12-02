@@ -42,7 +42,7 @@ def test_sync_dry_run_fetches_without_moving_refs(
         rendered = preview["plan"]
     else:
         assert "Fetch origin" in result.stdout
-        assert "This preview covers fetches only." in result.stdout
+        assert "This preview covers fetches and trunk fast-forwards." in result.stdout
         rendered = result.stdout
     fetches = [call for call in git_calls if "fetch" in call]
     assert fetches and all("--dry-run" in call for call in fetches)
@@ -54,6 +54,25 @@ def test_sync_dry_run_fetches_without_moving_refs(
     assert repo.git("symbolic-ref", "HEAD") == checkout
     assert repo.git("config", "--local", "--list") == config
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
+
+
+@pytest.mark.parametrize("checked_out", [False, True])
+def test_sync_dry_run_previews_the_trunk_fast_forward_without_updating_it(repo: Repo, checked_out: bool) -> None:
+    major, minor, *_ = repo.git("--version").split()[2].split(".")
+    if (int(major), int(minor)) < (2, 41):
+        pytest.skip("post-fetch prediction needs Git's fetch --porcelain report")
+    repo.make_stack()
+    if checked_out:
+        repo.git("switch", "main")
+    repo.commit_on_forge("main", "d", "upstream\n", "upstream moves")
+    before = repo.git("show-ref")
+
+    result = repo.stack("sync", "--dry-run", "pr1")
+
+    write = "Merge" if checked_out else "UpdateRef"
+    assert any(write in line and "would run" in line for line in result.stdout.splitlines())
+    assert repo.git("show-ref") == before
+    assert not (repo.path / "d").exists()
 
 
 @pytest.mark.usefixtures("gh")
