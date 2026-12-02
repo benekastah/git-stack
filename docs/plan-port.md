@@ -192,6 +192,65 @@ their own Git context inside the shared Plan.
 `sync --dry-run` displays the initial fetch schedule without executing it. Later decisions
 need fetched refs, and Git's fetch simulation can still download objects.
 
+## `sync` as one Plan, with a full dry run
+
+Target (the maintainer's): `Plan(*reads, Map(decide), *writes)`, and `sync --dry-run` runs that plan
+with `plan.execute(dry_run=True)`, which runs every pure node (the reads, the `Map`s, the push
+probes) and skips the writes, so it can say what sync *would* do, not only what it would fetch. Today
+`sync` runs about 110 Plans of its own, nearly all of one or two nodes, because every `GitClient` method
+builds and runs its own; almost no git process starts outside a Plan (the 383 `git switch -c` of
+`switch_create` are the largest exception, with a few single `diff-tree`, `log`, `patch-id` and
+`check-ref-format` calls). So what's left is joining the Plans, not turning calls into nodes.
+
+**The shape.** Each stage is nodes in the one plan, ordered by what they read and write:
+
+1. *Reads*: status, operations in progress, worktrees, refs, config, remote HEADs (`ls-remote`).
+2. *Fetch* of every remote (one `Fetch` each; the library runs them as one `fetch --multiple`).
+3. *Checks*: for every branch, the reads of its merge state (what `evidence.add_checks` already adds as
+   expanding `Map`s), after the fetch where they read refs it moves.
+4. *`Map(decide)`*: Python that reads the checks' results and returns the writes: untracks and deletes,
+   the chain `Rebase`, the pulls, the `WriteConfig`s, the trunk fast-forwards, the `Push`.
+5. *Writes*, added by the `Map` after the reads they depend on.
+
+`decide` is a pure function of its inputs, and returns nodes; it makes no git call of its own, so
+everything `GitClient` does that sync reaches (the `switch_create` of a pulled branch, `valid_branch_name`,
+the line counts) becomes a node the decision adds or a read it takes as input.
+
+**What stops it today, in the order to take it:**
+
+- *`GitClient` methods that run their own Plan.* A method that decides something by reading needs a
+  form that returns nodes (`fetch_plan` and `use_publication_plan` are the first). Each is converted
+  where sync reaches it, with the old method kept as `run(form())` for the commands not converted.
+- *GitHub.* Merge state asks GitHub (`gh`) for each branch's pull request before the decision, and
+  protection and retargets run before the push. The Plan has no node for that: py-git-client's
+  roadmap has "Plugin nodes for services such as GitHub" (its `batch_key`, `execute_group` hooks made
+  public). Until then, the `gh` reads run before the plan is built, as now, and everything after
+  them is one Plan; the GitHub writes after the push stay after it.
+- *The full dry run's fetch.* In a dry run the `Fetch` runs `fetch --dry-run --porcelain`, which says
+  which refs it would move but downloads nothing, and reads after it that may read what it moves are
+  *unknown* (`not run, after <the fetch>`), so the checks and the decision can't run and a dry run
+  stops at the first fetch, as `sync --dry-run` does now. To go further the library needs a fetch that
+  makes the new commits readable without moving a ref: fetch the objects only (the refspec's
+  destination empty, no `FETCH_HEAD`), and give the reads after it the *would-be* values of the
+  remote-tracking refs (the porcelain report has each old and new id). Then the checks run on the
+  new commits, the decision runs, and the dry run lists the writes sync would make. It leaves the
+  fetched objects in the object store (unreachable, so `git gc` removes them); no ref, config or
+  branch changes. That is the library change to ask for, and a decision for the maintainer: a dry
+  run that downloads objects.
+- *Stops on conflicts.* A `Rebase` or `CherryPick` that stops on a conflict ends the write stage
+  (`OperationStopped`); the recovery records are written by the nodes before it, as today (`settle`
+  reads them), so a rerun continues. The plan's later writes (the `Push`) don't run, as now.
+- *The checkout.* `sync` returns the user to the branch it started on; the library lets a plan return the
+  caller to its starting checkout after the writes that move it (py-git-client's "Let plans return callers to
+  their starting checkout"); the exact form is for the stage that adds the writes.
+
+**Order of work** (each its own commit, process-count pins lowered as they drop): (1) one Plan for the
+reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
+(2) the checks added to it as `Map`s; (3) `Map(decide)` for the classification (merged, reverted,
+blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
+same plan, with the checkout restored last; (5) the full dry run, when the library's object-only fetch
+and would-be refs exist.
+
 ## After the port: less performance testing
 
 (The maintainer, after the first three ports.) Once every command runs its git through Plan nodes,
