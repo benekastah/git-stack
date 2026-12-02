@@ -56,6 +56,19 @@ def test_sync_dry_run_fetches_without_moving_refs(
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
 
 
+@pytest.mark.usefixtures("gh")
+def test_sync_dry_run_with_prs_puts_github_metadata_on_the_fetch_plan(repo: Repo) -> None:
+    repo.make_stack()
+
+    result = repo.stack("sync", "--dry-run", "--prs", "--json")
+
+    preview = json.loads(result.stdout.splitlines()[-1])
+    assert preview["type"] == "result"
+    assert "Fetch origin" in preview["plan"]
+    assert "GitHub acme/widgets defaultBranchRef" in preview["plan"]
+    assert preview["github_default_branch"] == "main"
+
+
 def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_in_one_plan(
     repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -5,11 +5,13 @@ import re
 import subprocess
 import threading
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Self
+
+from git_client.plan.github import GitHubQueries
 
 from git_stack import events, stack_section
 from git_stack.adapters.git import ApplyPushRetargets, GitAdapter, PullRequestLink, PullRequestState
@@ -303,6 +305,23 @@ class GitHubAdapter(GitAdapter):
             if error:
                 partial_errors.append(error)
         return result.stdout.decode("utf-8", "replace" if result.returncode else "strict").strip()
+
+    def query_nodes(self) -> GitHubQueries:
+        """Build read nodes authenticated through this adapter's gh transport."""
+        return GitHubQueries(self.request_graphql, self.owner, self.name, host=self.host)
+
+    def request_graphql(self, query: str, variables: Mapping[str, object]) -> Mapping[str, object]:
+        """Return the complete GraphQL envelope, including partial errors for the Plan."""
+        errors: list[str] = []
+        payload = json.dumps({"query": query, "variables": dict(variables)})
+        result = parse_json(
+            self.gh("api", "graphql", "--hostname", self.host, "--input", "-", input=payload, partial_errors=errors)
+        )
+        if not isinstance(result, dict):
+            raise StackError("unexpected response from GitHub: expected a GraphQL response object")
+        if errors and not result.get("errors"):
+            raise StackError("\n".join(errors))
+        return result
 
     def protect_ref_updates(self, refs: Iterable[str], *, allow_number: bool = True) -> None:
         """Check open PRs whose head or base ref the push would change."""

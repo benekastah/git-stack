@@ -70,6 +70,7 @@ def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
             remote=args.remote or DEFAULT_REMOTE,
             only_remote=args.remote is not None,
             allow_shared=args.allow_shared,
+            prs=args.prs,
         )
     return stack.sync(
         args.branches,
@@ -94,6 +95,8 @@ def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
 def show(stack: StackClient, args: Args, result: SyncResult | SyncPreview) -> None:
     if isinstance(result, SyncPreview):
         print(result.plan)
+        if result.github_default_branch is not None:
+            print(f"GitHub default branch is {result.github_default_branch}")
         print(result.stop_reason)
         return
     if result.branches:

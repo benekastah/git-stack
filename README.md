@@ -736,7 +736,8 @@ with the remote:
 
 Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes. The preview contacts
 the Git remotes and can download objects. It leaves refs, FETCH_HEAD, the checkout, and
-GitHub unchanged. The preview currently covers fetches only.
+GitHub unchanged. Add `--prs` to also show the GitHub repository's default branch.
+The preview covers fetches and repository metadata.
 
 Pass `--no-verify` to skip the local pre-push hook.
 
@@ -1319,7 +1320,7 @@ What each command's result has, besides `type` and `events`:
 | `next`, `prev` | the `branch` it switched to |
 | `integrate` | `name` and `tip` (null after abort) |
 | `restack` | nothing; what it did is in its events |
-| `sync --dry-run` | `plan` and `stop_reason` |
+| `sync --dry-run` | `plan`, `stop_reason`, and `github_default_branch` (if queried) |
 | `sync`, `pull` | `stacks`, and `unpushed`, the branches whose remote branch is out of date because they weren't pushed |
 | `clean` | `stacks`: every stack |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |

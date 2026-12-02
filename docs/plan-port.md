@@ -190,7 +190,8 @@ Integration worktrees and remote probes with temporary Git config also need to k
 their own Git context inside the shared Plan.
 
 `sync --dry-run` executes the fetch nodes in dry-run mode. Git may download objects and
-reports the ref updates it would make. The preview currently ends after the fetches.
+reports the ref updates it would make. With `--prs`, it also reads the repository's
+default branch through a `GitHubQueries` node on the same Plan.
 
 ## `sync` as one Plan, with a full dry run
 
@@ -226,9 +227,9 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   form that returns nodes (`fetch_plan` and `use_publication_plan` are the first). Each is converted
   where sync reaches it, with the old method kept as `run(form())` for the commands not converted.
 - *GitHub.* Merge state asks GitHub (`gh`) for each branch's pull request before the decision, and
-  protection and retargets run before the push. The Plan has no GitHub nodes yet (py-git-client's
-  roadmap has them), so those requests go in `Map` nodes, which git-stack batches itself (one request
-  for every branch's pull request, as `lookup_branches` does now) so the Map isn't a call per branch.
+  protection and retargets run before the push. Py-git-client has repository default and
+  PR-by-number nodes. Sync's landing and protection checks still need branch-based, paginated
+  queries with additional PR fields. Existing adapter queries batch those requests.
   A dry run runs those reads too; the GitHub writes (retargets, descriptions) are not made in one.
 - *The full dry run's fetch.* `fetch --dry-run --porcelain` can download the objects without
   moving remote-tracking refs. The pinned library exposes the proposed tips to supported

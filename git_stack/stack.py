@@ -13,6 +13,7 @@ from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
 from git_client.plan import Plan
+from git_client.plan.github import GitHubQueryError
 
 from git_stack import events
 from git_stack.adapters import (
@@ -348,6 +349,7 @@ class SyncPreview:
 
     plan: str
     stop_reason: str
+    github_default_branch: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2117,6 +2119,7 @@ class StackClient(StackCore):
         remote: str = DEFAULT_REMOTE,
         only_remote: bool = False,
         allow_shared: bool = False,
+        prs: bool = False,
     ) -> SyncPreview:
         """Preview the fetched updates without moving refs."""
         stacks = self.stacks()
@@ -2128,8 +2131,21 @@ class StackClient(StackCore):
         push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
         remotes = sorted({push_remote} | upstream_remotes | root_remotes, key=lambda name: (name != remote, name))
         plan = self.git.fetch_plan(remotes)
-        self.git.execute_plan(plan, dry_run=True)
-        return SyncPreview(str(plan), "This preview covers fetches only.")
+        github_default = None
+        if prs:
+            adapter = make_adapter(self, push_remote, fetch=False)
+            if isinstance(adapter, GitHubAdapter):
+                github_default = plan.add(adapter.query_nodes().default_branch())
+        try:
+            self.git.execute_plan(plan, dry_run=True)
+        except GitHubQueryError as error:
+            raise StackError(f"couldn't query GitHub during sync preview: {error}") from error
+        message = (
+            "This preview covers fetches and repository metadata."
+            if github_default
+            else "This preview covers fetches only."
+        )
+        return SyncPreview(str(plan), message, github_default.get() if github_default else None)
 
     @exclusive
     def sync(

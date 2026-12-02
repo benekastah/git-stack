@@ -241,6 +241,8 @@ def link_stack(path: str, numbers: list[int], state: dict[str, Any]) -> str:
 def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]]) -> str:
     """The pull requests of the branches query names, and the default branch."""
     found: dict[str, Any] = {"id": "REPO_ID", "defaultBranchRef": {"name": "main"}}
+    for alias in re.findall(r"(\w+): defaultBranchRef", query):
+        found[alias] = found["defaultBranchRef"]
     connections = [
         (alias, ref_field, variable, False)
         for alias, ref_field, variable in re.findall(r"(\w+): pullRequests\((headRefName|baseRefName): \$(\w+)", query)
@@ -414,8 +416,15 @@ def run(args: list[str], stdin: Callable[[], bytes] = bytes) -> tuple[int, bytes
         try:
             if args[:2] == ["api", "graphql"] and "--input" in args:
                 request = json.loads(read_stdin())
-                handler = create_pull_requests if ": createPullRequest(" in request["query"] else update_pull_requests
-                out = handler(request, state)
+                query = request["query"]
+                if query.startswith("query"):
+                    fields = [
+                        entry for key, value in request["variables"].items() for entry in ("-f", f"{key}={value}")
+                    ]
+                    out = respond_graphql([*fields, "-f", f"query={query}"], state)
+                else:
+                    handler = create_pull_requests if ": createPullRequest(" in query else update_pull_requests
+                    out = handler(request, state)
             else:
                 out = respond(args, state)
         except GhError as e:

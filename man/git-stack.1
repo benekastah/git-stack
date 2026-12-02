@@ -1034,7 +1034,9 @@ Use \f[CR]git stack sync \-n\f[R] (or \f[CR]\-\-dry\-run\f[R]) to
 preview fetched ref changes.
 The preview contacts the Git remotes and can download objects.
 It leaves refs, FETCH_HEAD, the checkout, and GitHub unchanged.
-The preview currently covers fetches only.
+Add \f[CR]\-\-prs\f[R] to also show the GitHub repository\(aqs default
+branch.
+The preview covers fetches and repository metadata.
 .PP
 Pass \f[CR]\-\-no\-verify\f[R] to skip the local pre\-push hook.
 .PP
@@ -1861,7 +1863,8 @@ T}
 T{
 \f[CR]sync \-\-dry\-run\f[R]
 T}@T{
-\f[CR]plan\f[R] and \f[CR]stop_reason\f[R]
+\f[CR]plan\f[R], \f[CR]stop_reason\f[R], and
+\f[CR]github_default_branch\f[R] (if queried)
 T}
 T{
 \f[CR]sync\f[R], \f[CR]pull\f[R]
