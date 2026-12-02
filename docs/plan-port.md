@@ -255,7 +255,9 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   removed, only after the switch succeeded. A killed process leaves the setting, as it does
   `stackPendingRestack`; the next run takes it. A dry run leaves the checkout alone and records
   nothing. git-stack's `restore_pending_checkout`, for an integration's recorded checkout, is the
-  same idea and stays.
+  same idea and stays. In a dry run py-git-client doesn't run a `Switch`, but `CurrentBranch()` and
+  `Head()` answer as if it had, so the reads and decisions after a switch (which branch a deleted
+  branch's children are left on, what `sync` would end on) are predicted, and the plan lists the switch.
 
 **Order of work** (each its own commit, process-count pins lowered as they drop): (1) one Plan for the
 reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
