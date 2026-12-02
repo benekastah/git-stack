@@ -234,12 +234,17 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   refs (a `ForEachRef`, `RevParse` or `Reflog` of one) and lets the reads of the new commits run on the
   fetched objects. Then the checks run, the decision runs, and the dry run lists the writes sync
   would make. That is the library change to ask for.
-- *Stops on conflicts.* A `Rebase` or `CherryPick` that stops on a conflict ends the write stage
-  (`OperationStopped`); the recovery records are written by the nodes before it, as today (`settle`
-  reads them), so a rerun continues. The plan's later writes (the `Push`) don't run, as now.
-- *The checkout.* `sync` returns the user to the branch it started on; the library lets a plan return the
-  caller to its starting checkout after the writes that move it (py-git-client's "Let plans return callers to
-  their starting checkout"); the exact form is for the stage that adds the writes.
+- *Stops on conflicts.* Only a real run can stop on one. A dry run skips the writes (a `Rebase` or
+  `CherryPick` is not made), so it can't conflict and writes no recovery record; it could say which
+  branches *would* conflict from the `MergeTree` reads, which are pure. In a real run, a `Rebase` or
+  `CherryPick` that stops ends the write stage (`OperationStopped`); the recovery records are written
+  by the nodes before it, as today (`settle` reads them), so a rerun continues. The plan's later
+  writes (the `Push`) don't run, as now.
+- *The checkout.* `Plan(git, restore_checkout=True)` returns the caller to the branch it started on
+  (or the commit, if detached) after the run, even a failed one, and leaves it alone in a dry run. It
+  replaces `current_checkout()` and `restore_checkout(original)` where the plan is the whole command;
+  git-stack's own `restore_pending_checkout`, for an integration's recorded checkout after a
+  killed run, stays.
 
 **Order of work** (each its own commit, process-count pins lowered as they drop): (1) one Plan for the
 reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
