@@ -26,7 +26,7 @@ import functools
 from collections.abc import Callable, Hashable, Sequence
 from typing import Any, Protocol, cast
 
-from git_client.plan import ExecutionException, Map, Node, Plan
+from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan
 
 from git_stack.performance import record_phase
 
@@ -104,6 +104,17 @@ def add_checks[K, T](
     """Add each check to plan as a node, whose result is what the check returns, or Failed for one that
     raised. The reads they want are added as they're found, a round at a time."""
 
+    nodes = _check_nodes(evidence, client, checks)
+    for node in nodes.values():
+        plan.add(node)
+    return nodes
+
+
+def _check_nodes[K, T](
+    evidence: Evidence, client: Client, checks: dict[K, Callable[[], T]]
+) -> dict[K, Node[T | Failed]]:
+    """Build the expanding nodes used to ask for each check's evidence."""
+
     def run(check: Callable[[], T]) -> T | Failed | Node[Any]:
         client.evidence = evidence
         try:
@@ -127,11 +138,13 @@ def add_checks[K, T](
 
     return cast(
         "dict[K, Node[T | Failed]]",
-        {key: plan.add(Map(functools.partial(run, check))) for key, check in checks.items()},
+        {key: Map(functools.partial(run, check)) for key, check in checks.items()},
     )
 
 
-def ask[K, T](evidence: Evidence, client: Client, checks: dict[K, Callable[[], T]]) -> dict[K, T]:
+def ask[K, T](
+    evidence: Evidence, client: Client, checks: dict[K, Callable[[], T]], *, plan: Plan | None = None
+) -> dict[K, T]:
     """Run every check, with the reads they want answered together by one plan, and return the results of
     those that finished.
 
@@ -139,14 +152,24 @@ def ask[K, T](evidence: Evidence, client: Client, checks: dict[K, Callable[[], T
     without the Evidence, as they would have, so the error is the one they raise alone. A check that fails
     some other way has no result: the caller runs it itself, when it's its turn, which raises the same
     error then."""
-    plan = evidence.new_plan()
-    nodes = add_checks(plan, evidence, client, checks)
-    failed = False
-    try:
-        with record_phase("plan", "evidence.execute"):
+    with record_phase("plan", "evidence.execute"):
+        if plan is None:
+            plan = evidence.new_plan()
+            nodes = add_checks(plan, evidence, client, checks)
+            try:
+                plan.execute()
+            except ExecutionException:
+                failed = True
+            else:
+                failed = False
+        else:
+            nodes = _check_nodes(evidence, client, checks)
+            # A failed evidence read falls back to the ordinary check. Keep that failure
+            # inside the checkpoint so later sync stages can still use the command Plan.
+            boundary = plan.add(ErrorBoundary(nodes.values()))
             plan.execute()
-    except ExecutionException:
-        failed = True
+            failed = bool(boundary.get().failed)
+    if failed:
         evidence.disabled = True
     results: dict[K, T] = {}
     for key, node in nodes.items():

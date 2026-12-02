@@ -2346,7 +2346,7 @@ class StackClient(StackCore):
             state.defer_delete = defer
         published: set[str] = set()
         try:
-            verified = self.sync_selected(selection, expected, adapter, state)
+            verified = self.sync_selected(selection, expected, adapter, state, network_plan)
             self.restore_checkout(state.original)
             failed = [b for b in dict.fromkeys([*state.blocked, *state.broken]) if state.stacks.root(b) in leases]
             if failed:
@@ -2506,7 +2506,12 @@ class StackClient(StackCore):
         )
 
     def sync_selected(
-        self, selection: RefreshSelection, expected: dict[str, str | None], adapter: GitAdapter, state: SyncState
+        self,
+        selection: RefreshSelection,
+        expected: dict[str, str | None],
+        adapter: GitAdapter,
+        state: SyncState,
+        plan: Plan,
     ) -> dict[str, dict[str, str | None]]:
         """Sync selected sources first, then refresh roots before touching their work branches."""
         sources, remaining = selection.ordered(state.stacks)
@@ -2518,7 +2523,7 @@ class StackClient(StackCore):
             state.retry_groups,
             delete_local=bool(state.delete and state.delete.deletes_local),
         )
-        self.classify(adapter, sources, state)
+        self.classify(adapter, sources, state, plan)
         for branch in sources:
             self.sync_branch(branch, adapter, state, preserve_source)
         self.flush_restacks(state)
@@ -2528,7 +2533,7 @@ class StackClient(StackCore):
         if failed:
             raise StackError(f"couldn't update selected integration source stacks: {', '.join(failed)}")
         verified = self.refresh_integrations(selection, state.remote, expected, fetch=True)
-        self.classify(adapter, remaining, state)
+        self.classify(adapter, remaining, state, plan)
         for branch in remaining:
             self.sync_branch(branch, adapter, state, preserve_source)
         self.flush_restacks(state)
@@ -2587,10 +2592,10 @@ class StackClient(StackCore):
             else:
                 state.unpushed.append(branch)
 
-    def classify(self, adapter: GitAdapter, branches: Sequence[str], state: SyncState) -> None:
+    def classify(self, adapter: GitAdapter, branches: Sequence[str], state: SyncState, plan: Plan) -> None:
         """Ask the adapter whether each of branches has landed in its parent, all together: the reads
         that take a git process each (merges, patch ids, changed files) are answered for every branch
-        at once, by one Plan a round (see git_stack.evidence), where one branch at a time each would
+        at once in the command Plan (see git_stack.evidence), where one branch at a time each would
         start its own. Each is judged against the commits it has now, not those its parent has
         by the time sync reaches it (restacked, or taken from its upstream), which don't change what
         landed. A branch whose parent gets untracked is asked again, against its new parent, by
@@ -2606,7 +2611,8 @@ class StackClient(StackCore):
                     )
                     for branch in branches
                     for parent in [state.stacks.parent(branch)]
-                }
+                },
+                plan=plan,
             )
         )
 
@@ -2623,15 +2629,15 @@ class StackClient(StackCore):
         )
 
     def ask_merge_states(
-        self, checks: dict[tuple[str, str], Callable[[], MergeState]]
+        self, checks: dict[tuple[str, str], Callable[[], MergeState]], *, plan: Plan | None = None
     ) -> dict[tuple[str, str], MergeState]:
         """Run the merge-state checks of several (branch, parent) pairs together: the reads that take a git
         process each are answered for every branch at once, a round at a time (see git_stack.evidence). A
         pair whose check fails is left out, for its caller to ask when it's its turn and raise what it
         raises then."""
-        if len(checks) < 2:
+        if not checks or (plan is None and len(checks) < 2):
             return {}
-        return ask(Evidence(self.git.plan), self.git, checks)
+        return ask(Evidence(self.git.plan), self.git, checks, plan=plan)
 
     def source_retirement(
         self,

@@ -207,7 +207,10 @@ builds and runs its own; almost no git process starts outside a Plan (the 383 `g
 1. *Reads*: status, operations in progress, worktrees, refs, config, remote HEADs (`ls-remote`).
 2. *Fetch* of every remote (one `Fetch` each; the library runs them as one `fetch --multiple`).
 3. *Checks*: for every branch, the reads of its merge state (what `evidence.add_checks` already adds as
-   expanding `Map`s), after the fetch where they read refs it moves.
+   expanding `Map`s), after the fetch where they read refs it moves. Live sync now runs its
+   landing checks inside an error boundary on the fetch and publication Plan. It schedules
+   that checkpoint after trunk updates, and after refreshing integrations for their dependents.
+   A failed batched read is retried individually before moving on.
 4. *`Map(decide)`*: Python that reads the checks' results and returns the writes: untracks and deletes,
    the chain `Rebase`, the pulls, the `WriteConfig`s, the trunk fast-forwards, the `Push`.
 5. *Writes*, added by the `Map` after the reads they depend on.

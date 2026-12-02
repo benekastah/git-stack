@@ -159,7 +159,8 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   Evidence, so the error is the one they raise alone. A check is the
   same function of the same reads, so what it decides doesn't change, only the processes it starts.
   `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
-  the first is synced; a branch is judged against the commits it has then: one whose parent took
+  the first is synced, using an error boundary on the Plan that holds fetch and publication.
+  The boundary keeps batched read failures local so the existing fallback still runs; a branch is judged against the commits it has then: one whose parent took
   commits from its upstream (`SyncState.changed`) or was untracked is asked again when its turn comes.
   `restack` asks the same for the branches it selects, and so do `push`, `prs` and the integration
   refresh (`StackClient.skip_merged`, `classify_together`): the branches whose parent has moved since

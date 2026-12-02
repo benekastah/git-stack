@@ -88,7 +88,10 @@ def test_a_check_that_fails_has_no_answer_for_its_caller_to_ask_again(repo: Repo
     assert ask(evidence, client.git, {"fails": fails, "works": lambda: "yes"}) == {"works": "yes"}
 
 
-def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("reuse_plan", [False, True])
+def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(
+    repo: Repo, client: StackClient, reuse_plan: bool
+) -> None:
     evidence = Evidence(client.git.plan)
     walk = Revisions("refs/heads/nonexistent")
     asked: list[str] = []
@@ -99,9 +102,14 @@ def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(repo: Repo, 
         asked.append("asked")
         return "answered"
 
-    assert ask(evidence, client.git, {"check": check}) == {"check": "answered"}
+    plan = client.git.plan() if reuse_plan else None
+    assert ask(evidence, client.git, {"check": check}, plan=plan) == {"check": "answered"}
     assert evidence.disabled
     assert asked == ["asked"]
+    if plan is not None:
+        head = plan.add(RevParse("refs/heads/main"))
+        plan.execute()
+        assert head.get() == repo.git("rev-parse", "main")
 
 
 def test_a_failing_read_costs_only_the_checks_that_wait_for_it(repo: Repo, client: StackClient) -> None:

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, Fetch, ForEachRef, Merge, Plan, Push, UpdateRef
+from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Plan, Push, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -56,7 +56,7 @@ def test_sync_dry_run_fetches_without_moving_refs(
     assert (fetch_head.read_bytes() if fetch_head.exists() else None) == before
 
 
-def test_sync_keeps_fetches_and_publication_in_one_plan(
+def test_sync_keeps_fetches_classification_and_publication_in_one_plan(
     repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
@@ -78,6 +78,9 @@ def test_sync_keeps_fetches_and_publication_in_one_plan(
     [plan] = network_plans
     assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
 
+    [classification] = [node for node in plan.state().ran if isinstance(node, ErrorBoundary)]
+    assert len(classification.body) == 3
+    assert all(node in classification.get().ran for node in classification.body)
     assert any(isinstance(node, Push) for node in plan.state().ran)
 
 
