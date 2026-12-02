@@ -226,14 +226,12 @@ the line counts) becomes a node the decision adds or a read it takes as input.
   roadmap has them), so those requests go in `Map` nodes, which git-stack batches itself (one request
   for every branch's pull request, as `lookup_branches` does now) so the Map isn't a call per branch.
   A dry run runs those reads too; the GitHub writes (retargets, descriptions) are not made in one.
-- *The full dry run's fetch.* `fetch --dry-run --porcelain` does fetch the objects but moves no
-  remote-tracking ref, so in a dry run the reads after it that may read what it moves are *unknown*
-  (`not run, after <the fetch>`) without an overlay.
-  The objects are there, though, and the porcelain report gives each ref's old and new id. To go on,
-  the library gives the reads after the fetch those ids as the would-be values of the remote-tracking
-  refs (a `ForEachRef`, `RevParse` or `Reflog` of one) and lets the reads of the new commits run on the
-  fetched objects. Then the checks run, the decision runs, and the dry run lists the writes sync
-  would make. That is the library change to ask for.
+- *The full dry run's fetch.* `fetch --dry-run --porcelain` can download the objects without
+  moving remote-tracking refs. The pinned library exposes the proposed tips to supported
+  post-fetch reads when they use fully qualified ref names. Take the ref inventory before
+  fetching and carry it into the checks: a broad ref listing or reflog read after a simulated
+  fetch can still be unknown. Trunk fast-forwards and later ref writes also need to expose their
+  predicted tips before subsequent checks can use them.
 - *Stops on conflicts.* In a dry run no write is made, so no rebase stops and no recovery record is
   written. It reports which branches would conflict instead, from the `MergeTree` reads, which are
   pure: git-stack's existing "would this branch conflict on its new parent" check (the one `info`
@@ -263,8 +261,7 @@ the line counts) becomes a node the decision adds or a read it takes as input.
 reads and the fetch, with `--dry-run` printing it (the first two commits of `sync-plan-preview`);
 (2) the checks added to it as `Map`s; (3) `Map(decide)` for the classification (merged, reverted,
 blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
-same plan, with the checkout restored last; (5) the full dry run, when the library gives reads after a dry-run fetch
-the would-be remote-tracking refs.
+same plan, with the checkout restored last; (5) the full dry run, carrying predicted ref updates through the subsequent reads and decisions.
 
 ## After the port: less performance testing
 
