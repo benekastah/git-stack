@@ -29,6 +29,13 @@ class Fetching:
 
 
 @dataclass(frozen=True)
+class CheckingCleanPreview:
+    """The local merge checks for a clean preview are running."""
+
+    event_type: ClassVar[str] = "checking-clean-preview"
+
+
+@dataclass(frozen=True)
 class LookingUpPullRequests:
     """import is searching GitHub for the open pull requests of author (a
     GitHub login), or if None, the user's: one for each author it searches
@@ -449,6 +456,7 @@ class PullRequestRetargeted:
 type Event = (
     WaitingForLock
     | Fetching
+    | CheckingCleanPreview
     | LookingUpPullRequests
     | LookingUpNamedPullRequests
     | Squashing

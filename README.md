@@ -862,11 +862,10 @@ git stack clean --dry-run -d both
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
 - `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
-- `-n` / `--dry-run` previews fetches and trunk fast-forwards without changing
-  refs, stack settings or the checkout. It lists planned removals when the
-  existing refs suffice to decide them, and gives a reason when it has to stop
-  at the fetch or trunk preview. The JSON result includes `actions` and
-  `stop_reason`.
+- `-n` / `--dry-run` lists planned untracks and deletions, and any local
+  trunks that can fast-forward to their recorded upstreams. The preview uses
+  current local and remote-tracking refs, including those predicted trunk
+  tips. A fresh fetch can change what a real cleanup does.
 - Independent eligible remote deletions on the same remote can share a
   non-atomic push. Git runs the pre-push hook once for that push. A rejected
   remote deletion leaves its local branch tracked. If a local branch or its
@@ -1362,7 +1361,7 @@ What each command's result has, besides `type` and `events`:
 | `sync --dry-run` | `plan`, `stop_reason`, and `github_default_branch` (if queried) |
 | `sync`, `pull` | `stacks`, and `unpushed`, the branches whose remote branch is out of date because they weren't pushed |
 | `clean` | `stacks`: every stack |
-| `clean --dry-run` | `plan`, `actions` with each merged `branch`, its `parent`, whether to `delete_local`, and the remote branch to `delete_upstream` (or `null`). `stop_reason` explains when removals could not be planned, or is `null` |
+| `clean --dry-run` | `plan` summarizes predicted local trunk moves. `actions` lists each merged `branch`, its `parent`, whether to `delete_local`, and the remote branch to `delete_upstream` (or `null`). `stop_reason` explains when removals could not be planned, or is `null` |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |
 | `push --dry-run` | `remote`, `destinations` (number of push destinations checked), and `updates` (changed destination branches with `branch`, `action`, and 1-based `destination`) |
 | `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request) or `no-commits` (skipped, since it has no commits of its own). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |

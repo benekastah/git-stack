@@ -13,7 +13,7 @@ from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
 from git_client import PushStatus
-from git_client.plan import Fetch, Plan
+from git_client.plan import Plan
 from git_client.plan.github import GitHubQueryError
 
 from git_stack import events
@@ -3318,7 +3318,7 @@ class StackClient(StackCore):
         allow_shared: bool,
         protection: PRProtection = DEFAULT_PR_PROTECTION,
     ) -> CleanPreview:
-        """Preview the fetch, trunk moves and removals supported by the current refs."""
+        """Preview trunk moves and removals from refs already in the repository."""
         git = self.git
         with git.snapshot(), git.use_command_plan() as plan, self.read_only_checks():
             self.ensure_no_operation_in_progress()
@@ -3329,43 +3329,38 @@ class StackClient(StackCore):
             self.ensure_clean_worktree_for_clean(stacks, delete)
             self.ensure_ignorable_reverts(ignore_reverts, list(stacks), "any stack")
             roots = stacks.roots()
+            trunks = {
+                root: upstream
+                for root in roots
+                if (upstream := self.trunk_upstream(root)) is not None and self.fast_forward_target(root, upstream)
+            }
+            summary = "\n".join(
+                [
+                    "Preview uses current local and remote-tracking refs. A fetch can change the result.",
+                    *(f"Would fast-forward {root} to {upstream.name}" for root, upstream in trunks.items()),
+                ]
+            )
             reason = self.clean_preview_stop_reason(roots)
-            error = None
             actions: list[CleanAction] = []
-            if reason is None:
+            if reason is None and stacks:
+                self.emit(events.CheckingCleanPreview())
                 adapter = make_adapter(self, remote, fetch=False)
                 if isinstance(adapter, GitHubAdapter):
                     adapter.command_plan = plan
                 self.ensure_adapter_available(adapter)
-                try:
+                with git.preview_branch_tips({root: upstream.new for root, upstream in trunks.items()}):
                     actions, reason = self.preview_clean_removals(
                         plan, stacks, adapter, remote, delete, ignore_reverts, protection
                     )
-                except StackError as failure:
-                    # The fetch can change whether this branch needs the check at all.
-                    error = failure
-            trunks = self.trunk_previews(roots)
-            fetch = plan.add(Fetch(remote, prune=True, write_fetch_head=True))
-            for trunk in trunks:
-                plan.add(trunk)
-            git.execute_plan(plan, dry_run=True)
-            if not fetch.done:
-                reason = "Git does not report the dry-run fetch's ref updates"
-            elif any(ref.ref != "FETCH_HEAD" for ref in fetch.get() or ()):
-                reason = "the fetch would change refs"
-            elif error is not None:
-                raise error
             if reason is not None:
-                return CleanPreview(str(plan), [], f"Clean cannot preview removals because {reason}.")
-            return CleanPreview(str(plan), actions)
+                return CleanPreview(summary, [], f"Clean cannot preview removals because {reason}.")
+            return CleanPreview(summary, actions)
 
     def clean_preview_stop_reason(self, roots: Sequence[str]) -> str | None:
         if self.settle_waiting():
             return "pending stack recovery can change the branches"
         if any(not self.git.local_branch_exists(root) for root in roots):
             return "a stack root is missing and may be recovered"
-        if any(self.fast_forward_target(root, self.trunk_upstream(root)) for root in roots):
-            return "a trunk would fast-forward"
         return None
 
     def preview_clean_removals(

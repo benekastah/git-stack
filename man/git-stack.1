@@ -1206,11 +1206,12 @@ The children are rebased the next time you \f[CR]sync\f[R] or
 \f[CR]\-d\f[R], \f[CR]\-\-no\-verify\f[R] and
 \f[CR]\-\-ignore\-revert\f[R] work as for \f[CR]sync\f[R].
 .IP \(bu 2
-\f[CR]\-n\f[R] / \f[CR]\-\-dry\-run\f[R] previews fetches and trunk
-fast\-forwards without changing refs, stack settings or the checkout.
-It lists planned removals when the existing refs suffice to decide them,
-and gives a reason when it has to stop at the fetch or trunk preview.
-The JSON result includes \f[CR]actions\f[R] and \f[CR]stop_reason\f[R].
+\f[CR]\-n\f[R] / \f[CR]\-\-dry\-run\f[R] lists planned untracks and
+deletions, and any local trunks that can fast\-forward to their recorded
+upstreams.
+The preview uses current local and remote\-tracking refs, including
+those predicted trunk tips.
+A fresh fetch can change what a real cleanup does.
 .IP \(bu 2
 Independent eligible remote deletions on the same remote can share a
 non\-atomic push.
@@ -1935,9 +1936,10 @@ T}
 T{
 \f[CR]clean \-\-dry\-run\f[R]
 T}@T{
-\f[CR]plan\f[R], \f[CR]actions\f[R] with each merged \f[CR]branch\f[R],
-its \f[CR]parent\f[R], whether to \f[CR]delete_local\f[R], and the
-remote branch to \f[CR]delete_upstream\f[R] (or \f[CR]null\f[R]).
+\f[CR]plan\f[R] summarizes predicted local trunk moves.
+\f[CR]actions\f[R] lists each merged \f[CR]branch\f[R], its
+\f[CR]parent\f[R], whether to \f[CR]delete_local\f[R], and the remote
+branch to \f[CR]delete_upstream\f[R] (or \f[CR]null\f[R]).
 \f[CR]stop_reason\f[R] explains when removals could not be planned, or
 is \f[CR]null\f[R]
 T}

@@ -1097,9 +1097,11 @@ class GitHubAdapter(GitAdapter):
         on merged_head, and merges on ref, in neither, with changes of their own
         (see GitClient.merges_with_own_changes)."""
         git = self.git
+        parent_ref = f"refs/heads/{parent}"
+        parent_tip = git.rev(parent_ref) or parent_ref
         unmatched = git.new_patches(merged_head, ref)
-        commits = set(unmatched) & {commit.id for commit in git.commits(ref, [f"refs/heads/{parent}"], merges=False)}
-        return commits | set(git.merges_with_own_changes(ref, [merged_head, f"refs/heads/{parent}"]))
+        commits = set(unmatched) & {commit.id for commit in git.commits(ref, [parent_tip], merges=False)}
+        return commits | set(git.merges_with_own_changes(ref, [merged_head, parent_tip]))
 
     def ensure_pr_parent_remote(self, branch: str, parent: str) -> None:
         base_remote = self.git.config_get(parent, "remote")

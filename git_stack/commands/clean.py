@@ -30,7 +30,9 @@ class Args(PRProtectionArgs):
 def register(subparsers: Subparsers) -> None:
     p = subparsers.add_parser("clean", help="fetch and untrack merged branches in every stack, without restacking")
     p.add_argument("--remote")
-    p.add_argument("-n", "--dry-run", action="store_true", help="preview fetches, trunk moves, and eligible removals")
+    p.add_argument(
+        "-n", "--dry-run", action="store_true", help="preview trunk fast-forwards and removals from local refs"
+    )
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
     add_delete_argument(p)
     add_ignore_revert_argument(p)

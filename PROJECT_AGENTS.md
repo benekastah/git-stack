@@ -178,8 +178,9 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   failure leaves a branch tracked unless its required deletions succeeded.
   Cleanup verifies that the local branch and its parent still have the tips
   used for the merge check after the push and before removing the local branch.
-  `clean --dry-run` previews fetch and trunk writes. It uses the current refs to
-  predict removals when those writes leave the relevant state in place.
+  `clean --dry-run` uses the current refs and already-fetched upstream tips.
+  It projects trunk fast-forwards into its command snapshot before checking
+  removals and reports only the predicted branch changes.
 `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
   (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
   (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't

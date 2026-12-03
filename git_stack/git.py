@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Hashable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from typing import Literal, NamedTuple, Self, TextIO, cast, override
 
 from git_client import (
@@ -553,6 +554,21 @@ class GitClient:
                 self._refs_config = config
                 self._listed_upstreams, self._head = frozenset(upstreams), head
             return self._refs
+
+    @contextmanager
+    def preview_branch_tips(self, tips: Mapping[str, str]) -> Generator[None]:
+        """Use predicted tips for local branches in the current snapshot."""
+        refs = self._snapshot_refs()
+        assert refs is not None
+        self._refs = refs | {
+            name: replace(refs[name], object=tip)
+            for branch, tip in tips.items()
+            if (name := f"refs/heads/{branch}") in refs
+        }
+        try:
+            yield
+        finally:
+            self._refs = refs
 
     def cacheable_history(self) -> bool:
         """Whether commit IDs describe the same graph across commands."""

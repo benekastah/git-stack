@@ -161,10 +161,8 @@ def test_clean_keeps_a_branch_that_advances_during_the_deletion_push(
 def test_clean_dry_run_shows_merges_without_removing_anything(
     repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
 ) -> None:
-    major, minor, *_ = repo.git("--version").split()[2].split(".")
-    if (int(major), int(minor)) < (2, 41):
-        pytest.skip("previewing removals needs Git's fetch --porcelain report")
-    repo.git("pull", "--quiet", "--ff-only")
+    # origin/main has the merges, but the local trunk hasn't fast-forwarded.
+    repo.git("fetch", "--quiet", "origin")
     checkout = repo.git("symbolic-ref", "HEAD")
     refs = repo.git("show-ref")
     remote_refs = repo.git("show-ref", cwd=repo.origin)
@@ -179,14 +177,13 @@ def test_clean_dry_run_shows_merges_without_removing_anything(
 
     preview = json.loads(result.stdout.splitlines()[-1])
     assert preview["type"] == "result"
+    assert "Would fast-forward main to origin/main" in preview["plan"]
     assert preview["actions"] == [
         {"branch": branch, "parent": "main", "delete_local": True, "delete_upstream": f"origin/{branch}"}
         for branch in merged_leaves
     ]
     assert preview["stop_reason"] is None
-    fetches = [call for call in git_calls if "fetch" in call]
-    assert fetches and all("--dry-run" in call for call in fetches)
-    assert not any(call[0] in {"push", "switch", "update-ref"} or "-D" in call for call in git_calls)
+    assert not any(call[0] in {"fetch", "merge", "push", "switch", "update-ref"} or "-D" in call for call in git_calls)
     assert repo.git("show-ref") == refs
     assert repo.git("show-ref", cwd=repo.origin) == remote_refs
     assert repo.git("symbolic-ref", "HEAD") == checkout
@@ -195,17 +192,24 @@ def test_clean_dry_run_shows_merges_without_removing_anything(
     assert (cache.read_bytes() if cache.exists() else None) == cache_before
 
 
-def test_clean_dry_run_shows_fetch_and_defers_cleanup_when_refs_move(
-    repo: Repo, merged_leaves: tuple[str, str]
+def test_clean_dry_run_lists_cleanup_even_when_remote_has_new_commits(
+    repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
 ) -> None:
+    repo.git("pull", "--quiet", "--ff-only")
+    repo.commit_on_forge("main", "d", "new upstream work\n", "move main")
     refs = repo.git("show-ref")
+    git_calls.clear()
 
     result = repo.stack("clean", "-n", "-d", "both")
 
-    assert "Fetch origin" in result.stdout
-    assert "Clean cannot preview removals" in result.stdout
+    assert result.stdout.splitlines()[0] == "checking tracked branches for cleanup"
+    assert "current local and remote-tracking refs" in result.stdout
+    assert "Would fast-forward" not in result.stdout
+    assert "RepositoryPath" not in result.stdout
+    assert not any("fetch" in call for call in git_calls)
     assert repo.git("show-ref") == refs
     for branch in merged_leaves:
+        assert f"Would untrack {branch} (merged into main)" in result.stdout
         assert repo.config(branch, "stackParent") == "main"
 
 
