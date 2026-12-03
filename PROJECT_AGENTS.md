@@ -176,6 +176,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   and recheck a changed parent or upstream. Independent leaf deletions share a
   leased, non-atomic push per remote and a local branch deletion. A partial
   failure leaves a branch tracked unless its required deletions succeeded.
+  Cleanup verifies that the local branch and its parent still have the tips
+  used for the merge check after the push and before removing the local branch.
   `clean --dry-run` previews fetch and trunk writes. It uses the current refs to
   predict removals when those writes leave the relevant state in place.
 `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull

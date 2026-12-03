@@ -19,6 +19,8 @@ from git_stack.json_fields import to_json
 from git_stack.stack import (
     BranchInfo,
     BranchStatus,
+    CleanAction,
+    CleanPreview,
     ImportAction,
     ImportResult,
     ImportStep,
@@ -954,6 +956,16 @@ def test_clean_json_ends_with_the_error_when_it_fails(stack: Any, capsys: pytest
             },
         ),
         (["restack"], "restack", None, {}),
+        (
+            ["clean", "--dry-run", "-d", "both"],
+            "preview_clean",
+            CleanPreview("Plan", [CleanAction("pr1", "main", True, "origin/pr1")]),
+            {
+                "plan": "Plan",
+                "actions": [{"branch": "pr1", "parent": "main", "delete_local": True, "delete_upstream": "origin/pr1"}],
+                "stop_reason": None,
+            },
+        ),
         (
             ["integrate", "combined", "a", "b"],
             "integrate",

@@ -130,6 +130,34 @@ def test_clean_removes_only_refs_confirmed_by_the_batched_push(
     assert repo.git("branch", "--list", accepted, cwd=repo.origin) == ""
 
 
+def test_clean_keeps_a_branch_that_advances_during_the_deletion_push(
+    repo: Repo, merged_leaves: tuple[str, str]
+) -> None:
+    first, second = merged_leaves
+    old = repo.git("rev-parse", f"refs/heads/{second}")
+    repo.git("switch", "--detach", old)
+    repo.commit("c", "new work\n", "new work")
+    new = repo.git("rev-parse", "HEAD")
+    repo.git("switch", "main")
+    repo.add_hook(
+        repo.path,
+        "pre-push",
+        "#!/bin/sh\n"
+        "while read local_ref local_oid remote_ref remote_oid; do\n"
+        f'  if [ "$remote_ref" = refs/heads/{first} ]; then\n'
+        f"    git update-ref refs/heads/{second} {new} {old} || exit 1\n"
+        "  fi\n"
+        "done\n",
+    )
+
+    result = repo.stack("clean", "-d", "both", expect_success=False)
+
+    assert f"{second} changed during clean" in result.stderr
+    assert repo.git("rev-parse", f"refs/heads/{second}") == new
+    assert repo.config(second, "stackParent") == "main"
+    assert repo.git("branch", "--list", first) == ""
+
+
 def test_clean_dry_run_shows_merges_without_removing_anything(
     repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
 ) -> None:
