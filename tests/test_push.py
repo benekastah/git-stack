@@ -89,6 +89,60 @@ def test_push_dry_run_reports_a_stale_lease_instead_of_a_change(repo: Repo) -> N
     assert repo.remote_subject("pr3") == "remote work"
 
 
+def test_push_caches_default_across_commands_and_refreshes_when_destination_changes(
+    repo: Repo, git_calls: list[GitCall]
+) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    git_calls.clear()
+    repo.stack("push")
+    assert any(call[0] == "ls-remote" for call in git_calls)
+
+    git_calls.clear()
+    repo.stack("push")
+    assert not any(call[0] == "ls-remote" for call in git_calls)
+
+    mirror = repo.tmp / "preview-mirror.git"
+    repo.git("clone", "--bare", "--quiet", str(repo.origin), str(mirror))
+    repo.git("config", "remote.origin.pushurl", str(mirror))
+    git_calls.clear()
+    repo.stack("push")
+    assert any(call[0] == "ls-remote" for call in git_calls)
+
+
+@pytest.mark.parametrize("setting", ["pin", "opt-out", "preview"])
+def test_push_can_avoid_default_branch_lookup(repo: Repo, git_calls: list[GitCall], setting: str) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    if setting == "pin":
+        repo.git("config", "remote.origin.stackDefaultBranch", "main")
+    elif setting == "opt-out":
+        repo.git("config", "stack.protectDefaultBranch", "false")
+    git_calls.clear()
+    repo.stack("push", *(["--dry-run"] if setting == "preview" else []))
+    assert not any(call[0] == "ls-remote" for call in git_calls)
+
+
+def test_pinned_default_and_opt_out_preserve_stack_root_protection(repo: Repo) -> None:
+    repo.git("push", "--quiet", "origin", "main:release")
+    repo.git("fetch", "--quiet", "origin")
+    repo.stack("create", "feature")
+    repo.commit("a", "feature\n", "feature")
+    repo.git("branch", "--set-upstream-to=origin/release", "feature")
+    repo.git("config", "remote.origin.stackDefaultBranch", "release")
+
+    pinned = repo.stack("push", expect_success=False)
+    assert "track origin's default branch" in pinned.stderr
+
+    repo.git("config", "stack.protectDefaultBranch", "false")
+    repo.stack("push")
+    assert repo.remote_subject("release") == "feature"
+
+    repo.git("branch", "--set-upstream-to=origin/main", "feature")
+    root = repo.stack("push", expect_success=False)
+    assert "stack root's remote branch" in root.stderr
+
+
 @pytest.mark.parametrize("queued", [False, True])
 def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
     repo.make_stack()

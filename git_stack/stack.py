@@ -2088,7 +2088,13 @@ class StackClient(StackCore):
         )
 
     def protected_sync_destinations(
-        self, branches: list[str], roots: set[str], remote: str, *, known_default: str | None = None
+        self,
+        branches: list[str],
+        roots: set[str],
+        remote: str,
+        *,
+        known_default: str | None = None,
+        check_default: bool = True,
     ) -> set[str]:
         """Those of branches whose upstream is remote's default branch, or the
         remote branch of one of roots, which only --force pushes to. Fails if
@@ -2097,7 +2103,7 @@ class StackClient(StackCore):
         git = self.git
         if not any(git.config_get(b, "remote") == remote for b in branches):
             return set()
-        defaults = git.push_default_branches(remote, known=known_default)
+        defaults = git.protected_push_defaults(remote, known=known_default) if check_default else frozenset[str]()
         if defaults is None:
             raise StackError(
                 f"{remote}'s default branch isn't known (couldn't ask {remote}, or its HEAD isn't a branch); "
@@ -2119,10 +2125,15 @@ class StackClient(StackCore):
         command: str = "sync",
         *,
         known_default: str | None = None,
+        check_default: bool = True,
     ) -> None:
         if force:
             return
-        blocked = sorted(self.protected_sync_destinations(branches, roots, remote, known_default=known_default))
+        blocked = sorted(
+            self.protected_sync_destinations(
+                branches, roots, remote, known_default=known_default, check_default=check_default
+            )
+        )
         if blocked:
             raise StackError(
                 f"{', '.join(blocked)} track {remote}'s default branch, or a stack root's remote branch; "
@@ -2780,7 +2791,7 @@ class StackClient(StackCore):
         self.ensure_remote_branches_ours(list(selection.integrations), remote)
         protected = {git.remote_branch_name(root, remote) for root in roots - selection.integrations.keys()}
         if selection.integrations and not force:
-            defaults = git.push_default_branches(remote)
+            defaults = git.protected_push_defaults(remote)
             if defaults is None:
                 raise StackError(f"{remote}'s default branch isn't known; rerun `git stack sync --force`")
             protected.update(defaults)
@@ -3273,7 +3284,9 @@ class StackClient(StackCore):
             known_default = (
                 adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
             )
-            self.ensure_sync_destination(selection.branches, roots, remote, force, "push", known_default=known_default)
+            self.ensure_sync_destination(
+                selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
+            )
             if worktree is not None:
                 worktree.result()
             elif check_worktree:

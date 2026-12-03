@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -8,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from typing import Literal, NamedTuple, Self, TextIO, override
+from typing import Literal, NamedTuple, Self, TextIO, cast, override
 
 from git_client import (
     Backend,
@@ -1033,6 +1035,63 @@ class GitClient:
     def _default_from_heads(found: RemoteRefs) -> str | None:
         target = found.symrefs.get("HEAD", "")
         return target.removeprefix("refs/heads/") if target.startswith("refs/heads/") else None
+
+    def protected_push_defaults(self, remote: str, *, known: str | None = None) -> frozenset[str] | None:
+        """Resolve the update guard's pinned or discovered defaults for this destination."""
+        setting = "stack.protectDefaultBranch"
+        if self.config_value(setting) is not None and self.config_bool(setting) is False:
+            return frozenset()
+        pins = self._config.get(config_key(f"remote.{remote}.stackDefaultBranch"), [])
+        if pins:
+            return frozenset(pin for pin in pins if pin) if all(pins) else None
+
+        key = f"remote.{remote}.stackDefaultBranchCache"
+        identity = self.push_default_identity(remote)
+        if identity is None:
+            return self.push_default_branches(remote, known=known)
+        with suppress(ValueError):
+            cached: object = json.loads(self.config_value(key) or "null")
+            if isinstance(cached, dict):
+                entry = cast("dict[str, object]", cached)
+                branches = entry.get("branches")
+                if entry.get("destination") == identity and isinstance(branches, list):
+                    values = cast("list[object]", branches)
+                    names = tuple(b for b in values if isinstance(b, str) and b)
+                    if names and len(names) == len(values) and (known is None or known in names):
+                        return frozenset(names)
+
+        defaults = self.push_default_branches(remote, known=known)
+        if defaults is not None:
+            # This is a cache: a busy config lock should not prevent an otherwise safe push.
+            with suppress(StackError):
+                self._write_config(ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)})))
+        return defaults
+
+    def push_default_identity(self, remote: str) -> str | None:
+        """Fingerprint effective URLs without storing them, since they can contain credentials."""
+        urls = self._configured_remote_urls(remote, "url")
+        explicit = self._configured_remote_urls(remote, "pushurl")
+        if self._ambiguous_push_urls(urls + explicit, ("insteadof", "pushinsteadof")):
+            return None
+        shared = self._shared_remote_url(remote)
+        if shared is not None:
+            rewrites = tuple(
+                (key, values)
+                for key, values in self._config.items()
+                if key.startswith("url.")
+                and key.endswith(".insteadof")
+                and any(shared.startswith(prefix or "") for prefix in values)
+            )
+            endpoints = ("shared", shared, rewrites)
+        else:
+            try:
+                found = self._read(Remote(remote))[remote]
+            except StackError, KeyError:
+                return None
+            if not found.fetch or not found.push:
+                return None
+            endpoints = ("distinct", found.fetch, found.push)
+        return hashlib.sha256(json.dumps(endpoints).encode()).hexdigest()
 
     def push_default_branches(self, remote: str, *, known: str | None = None) -> frozenset[str] | None:
         """Protect the fetch default and every distinct push destination's default."""

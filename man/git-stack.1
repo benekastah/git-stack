@@ -1238,6 +1238,25 @@ and pull request updates.
 Integration builds, GitHub PR protection, and server\-side push checks
 are outside this preview.
 .PP
+For real pushes and sync, git\-stack protects the remote default branch
+by default.
+It caches the discovered defaults in this repository\(aqs Git config and
+looks them up again when the fetch or push URLs change.
+If a server changes its default branch at the same URL, clear the cached
+answer with
+\f[CR]git config \-\-local \-\-unset remote.origin.stackDefaultBranchCache\f[R].
+.PP
+To pin the branch name yourself, run
+\f[CR]git config \-\-local remote.origin.stackDefaultBranch main\f[R].
+Use \f[CR]git config \-\-add\f[R] for each additional default if the
+remote pushes to multiple repositories.
+The pin is an explicit override, so update it if the destination or its
+default changes.
+To rely on the server\(aqs default\-branch protections for updates, run
+\f[CR]git config \-\-local stack.protectDefaultBranch false\f[R].
+Stack root protection and remote\-deletion checks still apply.
+Push previews skip default\-branch discovery.
+.PP
 \f[B]When would I use it?\f[R] Whenever the remote should match your
 local branches: after committing, after a \f[CR]restack\f[R], and for a
 branch \f[CR]sync\f[R] doesn\(aqt push because it was never pushed.

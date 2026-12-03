@@ -892,6 +892,20 @@ missing PR objects. The preview skips local hooks, remote writes, upstream
 configuration, and pull request updates. Integration builds, GitHub PR
 protection, and server-side push checks are outside this preview.
 
+For real pushes and sync, git-stack protects the remote default branch by default.
+It caches the discovered defaults in this repository's Git config and looks
+them up again when the fetch or push URLs change. If a server changes its default
+branch at the same URL, clear the cached answer with
+`git config --local --unset remote.origin.stackDefaultBranchCache`.
+
+To pin the branch name yourself, run
+`git config --local remote.origin.stackDefaultBranch main`. Use `git config --add`
+for each additional default if the remote pushes to multiple repositories.
+The pin is an explicit override, so update it if the destination or its default changes.
+To rely on the server's default-branch protections for updates, run
+`git config --local stack.protectDefaultBranch false`. Stack root protection and
+remote-deletion checks still apply. Push previews skip default-branch discovery.
+
 **When would I use it?** Whenever the remote should match your local branches:
 after committing, after a `restack`, and for a branch `sync` doesn't push
 because it was never pushed. Use it instead of `git push`, since restacking
