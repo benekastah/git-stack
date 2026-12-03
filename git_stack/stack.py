@@ -1219,6 +1219,7 @@ class StackClient(StackCore):
         overlap_root_info: bool = False,
         count_lines: bool = False,
         batch_checks: bool = False,
+        show_prs: bool = True,
     ) -> list[BranchInfo]:
         """The branches in stacks, as info() lists them, checked with adapter,
         so a command that already has one (and its pull requests) can show
@@ -1282,7 +1283,7 @@ class StackClient(StackCore):
                         stacks.parent(branch),
                         branch_status,
                         branch == current,
-                        adapter.pull_request_link(branch),
+                        adapter.pull_request_link(branch) if show_prs else None,
                         shown_groups.get(branch),
                         additions=additions,
                         deletions=deletions,
@@ -1356,12 +1357,14 @@ class StackClient(StackCore):
             integration_needs_restack=root_status is BranchStatus.NEEDS_RESTACK,
         )
 
-    def stack_infos(self, branches: Iterable[str], adapter: GitAdapter) -> list[BranchInfo]:
+    def stack_infos(self, branches: Iterable[str], adapter: GitAdapter, *, show_prs: bool = True) -> list[BranchInfo]:
         """The stacks of those of branches that are still tracked, as info() lists them (see branch_infos),
         for a command to show what it left them as."""
         stacks = self.stacks()
         return self.branch_infos(
-            stacks.restricted(s for b in branches if b in stacks for s in stacks.stack_of(b, groups=False)), adapter
+            stacks.restricted(s for b in branches if b in stacks for s in stacks.stack_of(b, groups=False)),
+            adapter,
+            show_prs=show_prs,
         )
 
     def checked_adapter(
@@ -3254,7 +3257,9 @@ class StackClient(StackCore):
         if prs and github is None and pushed:
             error = f"pushed, but didn't open or update any pull requests: {not_github(push_remote)}"
         shown = (
-            self.branch_infos(stacks.restricted(stack), adapter) if only_remote else self.stack_infos(stack, adapter)
+            self.branch_infos(stacks.restricted(stack), adapter, show_prs=prs)
+            if only_remote
+            else self.stack_infos(stack, adapter, show_prs=prs)
         )
         return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
 

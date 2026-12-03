@@ -143,6 +143,23 @@ def test_pinned_default_and_opt_out_preserve_stack_root_protection(repo: Repo) -
     assert "stack root's remote branch" in root.stderr
 
 
+@pytest.mark.parametrize("only_remote", [False, True])
+@pytest.mark.parametrize("prs", [False, True])
+def test_push_lists_pr_details_only_on_request(repo: Repo, gh: FakeGitHub, only_remote: bool, prs: bool) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    remote = ["--remote", "origin"] if only_remote else []
+    flags = ["--prs"] if prs else []
+
+    text = repo.stack("push", *remote, *flags).stdout
+    assert ("github.com/acme/widgets/pull/" in text) == prs
+
+    result = json.loads(repo.stack("push", *remote, *flags, "--json").stdout.splitlines()[-1])
+    rows = result["stacks"]
+    assert any(row["name"] == "pr3" for row in rows)
+    assert any(row["pr"] is not None for row in rows) == prs
+
+
 @pytest.mark.parametrize("queued", [False, True])
 def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
     repo.make_stack()

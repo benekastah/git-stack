@@ -938,7 +938,8 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   branches track, or else the one its root tracks, or else `origin`.
 - If a pull request's parent tracks another remote, git-stack refuses to
   retarget it instead of guessing its base on the selected remote.
-- It ends by showing the stacks it pushed, as `info` does.
+- It ends by showing the stacks it pushed, as `info` does. Add `--prs` to
+  include pull request details in that listing.
 - Refuses, even with `--force`, if that remote branch exists but isn't the
   branch's upstream, since it's probably someone else's branch that happens to
   have the same name. Rename yours with `git stack rename`, or, if the remote
