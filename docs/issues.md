@@ -82,6 +82,12 @@ an up-to-date `restack` starts three Git processes, and replaying the branches
 above a change takes 26 (one rebase for the chain, and a `git config` to record
 each base), but `untrack` starts 32, one branch at a time.
 
+## Cold branch status checks can take a minute in large repositories
+
+`info -a` checks all tracked branches. With no cached answers for their
+current tips, patch history and diff scans can still dominate the runtime,
+even when the command batches its Git reads.
+
 ## Syncing, importing and opening pull requests start many processes for a long stack
 
 On a new 10-branch stack, `push` starts 26 Git processes and no `gh` processes.

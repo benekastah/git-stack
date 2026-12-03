@@ -100,6 +100,21 @@ def test_info_skips_patch_comparison_when_branch_already_contains_parent(
     assert not any(call[0] == "patch-id" for call in git_calls)
 
 
+def test_info_shares_the_merge_tree_for_conflict_and_landed_checks(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    client.branch("topic")
+    repo.commit("a", "topic\n", "topic work")
+    repo.git("switch", "--quiet", "main")
+    repo.commit("b", "trunk\n", "unrelated trunk work")
+    client.branch("new-topic")
+    git_calls.clear()
+
+    statuses = [branch.status for branch in client.info(offline=True)]
+    assert statuses == [None, BranchStatus.UP_TO_DATE, BranchStatus.UP_TO_DATE]
+    assert sum(call[0] == "merge-tree" for call in git_calls) == 1
+
+
 def test_info_lists_every_stack_parent_before_child(repo: Repo, client: StackClient) -> None:
     client.branch("pr1")
     repo.commit("a", "pr1\n", "pr1 c1")

@@ -28,6 +28,7 @@ from git_client import (
     GitCache,
     GitError,
     Head,
+    MergeTreeResult,
     MoveBranch,
     NoAnswerError,
     Peel,
@@ -1367,7 +1368,7 @@ class GitClient:
 
     def conflicts(self, branch: str, target: str) -> bool:
         """Whether merging branch into target would conflict."""
-        result = self._read(MergeTreeNode((target, branch)))
+        result = self._merge_tree_result(target, branch)
         if result.error is not None:
             raise StackError(
                 f"git merge-tree {target} {branch} failed:\n{result.error.stderr.strip()}"
@@ -1405,14 +1406,19 @@ class GitClient:
         return self._merged_trees[a, b]
 
     def _merge_tree(self, ours: str, theirs: str) -> str | None:
+        result = self._merge_tree_result(ours, theirs)
+        return result.tree if result.clean else None
+
+    def _merge_tree_result(self, ours: str, theirs: str) -> MergeTreeResult:
+        # A conflict check and a containment check can ask about the same commits.
+        key = ("merge-tree", ours, theirs)
         if (evidence := self.evidence) is not None and not evidence.disabled:
             return evidence.read(
-                ("merge-tree", ours, theirs),
+                key,
                 lambda: MergeTreeNode((ours, theirs)),
-                lambda result: result.tree if result.clean else None,
+                lambda result: cast(MergeTreeResult, result),
             )
-        result = self._read(MergeTreeNode((ours, theirs)))
-        return result.tree if result.clean else None
+        return self._read(MergeTreeNode((ours, theirs)), evidence_key=key)
 
     def config_text(self, key: str) -> str:
         """key's value, or "" if it's unset or can't be read: git config --get, which fails quietly."""

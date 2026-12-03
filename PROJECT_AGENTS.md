@@ -170,7 +170,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   their recorded base are asked together, so a stack whose branches all changed starts the checks'
   processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
   plan before the writes that may change what they read. A read added to `GitClient` that starts a
-  process asks `self.evidence` first.
+  process asks `self.evidence` first. `info` uses the same simulated merge
+  for conflict detection and containment when both checks ask about the same tips.
   `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
   protection, deletions and checkout. Its checkpoints apply removals parent first
   and recheck a changed parent or upstream. Independent leaf deletions share a
