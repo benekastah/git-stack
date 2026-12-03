@@ -160,6 +160,22 @@ def test_push_lists_pr_details_only_on_request(repo: Repo, gh: FakeGitHub, only_
     assert any(row["pr"] is not None for row in rows) == prs
 
 
+@pytest.mark.parametrize("command", [("sync",), ("pull",), ("clean", "--delete", "remote")])
+@pytest.mark.parametrize("prs", [False, True])
+def test_update_commands_list_pr_details_only_on_request(
+    repo: Repo, gh: FakeGitHub, command: tuple[str, ...], prs: bool
+) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    flags = ["--prs"] if prs else []
+
+    text = repo.stack(*command, *flags).stdout
+    assert ("github.com/acme/widgets/pull/" in text) == prs
+
+    result = json.loads(repo.stack(*command, *flags, "--json").stdout.splitlines()[-1])
+    assert any(row["pr"] is not None for row in result["stacks"]) == prs
+
+
 @pytest.mark.parametrize("queued", [False, True])
 def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
     repo.make_stack()

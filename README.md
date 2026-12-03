@@ -768,7 +768,8 @@ git stack sync --prs -d both  # ...and their remote branches
   rewritten commits. Inspect them, then use `--pull-tracked-upstream` if you
   want them, or `git stack push --prs --force` if they are obsolete and should be
   replaced. The usual force-push lease still applies.
-- It ends by showing the stacks it synced, as `info` does.
+- It ends by showing the stacks it synced, as `info` does. Add `--prs` to
+  include pull request details.
 - Merged branches are kept unless `-d`/`--delete` says to delete their local
   branches, their remote branches, or both. A branch is untracked by the first
   `sync` or `clean` that sees it merged, so pass `-d` on that run if you want
@@ -833,7 +834,7 @@ git stack sync --prs -d both  # ...and their remote branches
 
 Fetch and update the selected stacks locally. It can
 fast-forward local roots, untrack merged branches, and restack or pull into
-local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Unseen upstream
+local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Add `--prs` to include pull request details in the branch listing. Unseen upstream
 merge commits need manual inspection and integration before pulling.
 For stacks whose branches track different remotes, select one with `--remote`.
 When the upstream has unseen commits and its history was rewritten (or its
@@ -860,7 +861,8 @@ git stack clean -d local
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
 - `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
-- It ends by showing every stack, as `info` does.
+- It ends by showing every stack, as `info` does. Add `--prs` to include
+  pull request details.
 - Runs from any branch, even one that isn't in a stack. Uncommitted changes
   are fine, unless you're on a stack's root, which `clean` fast-forwards, or,
   with `-d local` or `-d both`, on a tracked branch, which it could delete.

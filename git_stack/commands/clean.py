@@ -22,6 +22,7 @@ class Args(PRProtectionArgs):
     delete: str | None
     ignore_reverts: list[str]
     allow_shared: bool
+    prs: bool
     no_verify: bool
 
 
@@ -52,6 +53,7 @@ def run(stack: StackClient, args: Args) -> Cleaned:
             ignore_reverts=args.ignore_reverts,
             allow_shared=args.allow_shared,
             no_verify=args.no_verify,
+            prs=args.prs,
             **pr_protection(args),
         )
     )

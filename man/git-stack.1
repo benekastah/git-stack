@@ -1078,6 +1078,7 @@ obsolete and should be replaced.
 The usual force\-push lease still applies.
 .IP \(bu 2
 It ends by showing the stacks it synced, as \f[CR]info\f[R] does.
+Add \f[CR]\-\-prs\f[R] to include pull request details.
 .IP \(bu 2
 Merged branches are kept unless \f[CR]\-d\f[R]/\f[CR]\-\-delete\f[R]
 says to delete their local branches, their remote branches, or both.
@@ -1168,6 +1169,8 @@ or pull into local branches; \f[CR]\-d local\f[R] also deletes merged
 local branches, and \f[CR]\-l\f[R]/\f[CR]\-\-latest\f[R] works as for
 \f[CR]sync\f[R].
 It does not push or delete remote branches.
+Add \f[CR]\-\-prs\f[R] to include pull request details in the branch
+listing.
 Unseen upstream merge commits need manual inspection and integration
 before pulling.
 For stacks whose branches track different remotes, select one with
@@ -1203,6 +1206,7 @@ The children are rebased the next time you \f[CR]sync\f[R] or
 \f[CR]\-\-ignore\-revert\f[R] work as for \f[CR]sync\f[R].
 .IP \(bu 2
 It ends by showing every stack, as \f[CR]info\f[R] does.
+Add \f[CR]\-\-prs\f[R] to include pull request details.
 .IP \(bu 2
 Runs from any branch, even one that isn\(aqt in a stack.
 Uncommitted changes are fine, unless you\(aqre on a stack\(aqs root,

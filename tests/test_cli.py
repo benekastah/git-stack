@@ -272,7 +272,7 @@ def test_command_calls_its_client_method(
     if method == "restack":
         kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
     if method == "clean":
-        kwargs = {**kwargs, "no_verify": "--no-verify" in argv}
+        kwargs = {**kwargs, "no_verify": "--no-verify" in argv, "prs": "--prs" in argv}
     rebuild = "--force" in argv and ("--prs" in argv or argv[0] in ("prs", "pr"))
     if argv[0] in ("sync", "push", "prs", "pr"):
         kwargs = {**kwargs, "close_orphaned_prs": rebuild}
@@ -285,9 +285,9 @@ def test_command_calls_its_client_method(
     if method == "sync":
         kwargs = {**kwargs, "pull_tracked_upstream": "--pull-tracked-upstream" in argv}
         kwargs = {**kwargs, "rewritten_upstream": "--rewritten-upstream" in argv}
-        kwargs = {**kwargs, "only_remote": "--remote" in argv}
+        kwargs = {**kwargs, "only_remote": "--remote" in argv, "prs": "--prs" in argv}
         if argv[0] == "sync":
-            kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
+            kwargs = {**kwargs, "force": "--force" in argv}
     kwargs.update(prs_force_options(argv))
     getattr(stack, method).assert_called_once_with(*args, **kwargs)
 

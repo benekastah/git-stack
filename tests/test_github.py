@@ -1,6 +1,7 @@
 """The GitHub adapter, with tests/fake_gh.py standing in for gh."""
 
 import pathlib
+import re
 import subprocess
 from typing import Any
 
@@ -730,12 +731,9 @@ def test_refresh_queries_only_selected_pull_requests(
     else:
         lookup = gh.calls("api", "graphql")[0]
         expected = ["pr2", "pr3"] if command[0] == "restack" and selector == ("pr2",) else ["pr1", "pr2", "pr3"]
-        assert (
-            sorted(
-                arg.split("=", 1)[1] for arg in lookup if arg.startswith("b") and arg.partition("=")[0][1:].isdigit()
-            )
-            == expected
-        )
+        query = fake_gh.opt_value(lookup, "query")
+        heads = re.findall(r"pullRequests\(headRefName: \$(\w+)", query)
+        assert sorted(fake_gh.opt_value(lookup, variable) for variable in heads) == expected
 
 
 def test_restack_group_queries_each_selected_github_remote(repo: Repo, gh: FakeGitHub) -> None:

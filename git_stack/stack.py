@@ -2313,7 +2313,7 @@ class StackClient(StackCore):
             command,
             no_verify,
         )
-        state.prs = prs
+        state.prs = push and prs
         state.protected_deletes = self.integration_deletion_refs(delete, roots, push_remote)
         state.check_delete = lambda deletion: self.protect_deletion(deletion, adapter, protection, push_remote)
         self.refresh_and_push(
@@ -2324,10 +2324,7 @@ class StackClient(StackCore):
                 f"didn't push {', '.join(state.blocked)}: checked out in another worktree, or stacked on a branch "
                 f"that is"
             )
-        if selection.integrations:
-            shown = self.branch_infos(stacks.restricted(stack), adapter, selection.integrations)
-        else:
-            shown = self.branch_infos(stacks.restricted(stack), adapter)
+        shown = self.branch_infos(stacks.restricted(stack), adapter, selection.integrations, show_prs=prs)
         return SyncResult(state.unpushed, shown)
 
     def integration_deletion_refs(
@@ -3031,6 +3028,8 @@ class StackClient(StackCore):
         allow_shared: bool = False,
         no_verify: bool = False,
         protection: PRProtection = DEFAULT_PR_PROTECTION,
+        *,
+        prs: bool = False,
     ) -> list[BranchInfo]:
         """Fetch and untrack merged branches in every stack, deleting what delete
         says, without restacking anything. ignore_reverts is as for sync; no_verify
@@ -3091,7 +3090,7 @@ class StackClient(StackCore):
             elif state is MergeState.REVERTED:
                 self.emit(self.reverted(branch, stacks, adapter))
         self.restore_checkout(original)
-        return self.stack_infos(order, adapter)
+        return self.stack_infos(order, adapter, show_prs=prs)
 
     def ensure_clean_worktree_for_clean(self, stacks: Stacks, delete: Delete | None) -> None:
         """Refuse uncommitted changes that clean could get in the way of: only
