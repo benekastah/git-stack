@@ -1104,15 +1104,15 @@ opened: use \f[CR]git stack push\f[R] and \f[CR]git stack prs\f[R] for
 those.
 It never forces, so it fails if \f[CR]push\f[R] would refuse.
 As with \f[CR]push\f[R], the branches are pushed in one atomic push.
-Pushing to the remote\(aqs default branch, or to a stack root\(aqs
-remote branch, requires \f[CR]\-\-force\f[R].
-The default branch is checked before syncing branches that track the
-remote.
-When fetch and push use the same direct HTTPS URL of a github.com
-repository, sync can reuse the default from its PR lookup; otherwise,
-ssh remotes included, it asks the remote for its HEAD.
-If the default cannot be determined, sync refuses unless
-\f[CR]\-\-force\f[R] is given.
+Pushing to a stack root\(aqs remote branch requires
+\f[CR]\-\-force\f[R].
+Sync shares push\(aqs default\-branch guard, including its per\-remote
+cache, pins, and opt\-out.
+When discovery is needed, sync can reuse the PR lookup for direct
+github.com HTTPS destinations.
+Otherwise it asks the remote for its HEAD.
+With the guard enabled, sync refuses if it cannot determine the default
+unless you pass \f[CR]\-\-force\f[R].
 .IP \(bu 2
 Nothing is pushed if a restack or pull stops on a conflict; rerun
 \f[CR]sync\f[R] once it\(aqs resolved.
@@ -1284,8 +1284,10 @@ Source branches are pushed when they belong to the selected stacks.
 .IP \(bu 2
 Each branch is pushed to its configured upstream, or to a new branch of
 the same name if it has no upstream.
-Pushing to the remote\(aqs default branch (as the remote reports it), or
-to a stack root\(aqs remote branch, requires \f[CR]\-\-force\f[R].
+Pushing to a stack root\(aqs remote branch requires
+\f[CR]\-\-force\f[R].
+The default\-branch guard also requires \f[CR]\-\-force\f[R] for pushes
+to protected defaults when enabled.
 A branch whose upstream config names the remote but no branch on it
 (which git ignores) is refused, even with \f[CR]\-\-force\f[R], rather
 than pushed to the remote branch of the same name.

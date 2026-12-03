@@ -787,13 +787,12 @@ git stack sync --prs -d both  # ...and their remote branches
   including when its name differs. A branch that was never pushed isn't,
   and no pull requests are opened: use `git stack push` and `git stack prs`
   for those. It never forces, so it fails if `push` would refuse. As with
-  `push`, the branches are pushed in one atomic push. Pushing to the remote's
-  default branch, or to a stack root's remote branch, requires `--force`. The
-  default branch is checked before syncing branches that track the remote.
-  When fetch and push use the same direct HTTPS URL of a github.com
-  repository, sync can reuse the default from its PR lookup; otherwise,
-  ssh remotes included, it asks the remote for its HEAD. If the default
-  cannot be determined, sync refuses unless `--force` is given.
+  `push`, the branches are pushed in one atomic push. Pushing to a stack root's
+  remote branch requires `--force`. Sync shares push's default-branch guard,
+  including its per-remote cache, pins, and opt-out. When discovery is needed,
+  sync can reuse the PR lookup for direct github.com HTTPS destinations.
+  Otherwise it asks the remote for its HEAD. With the guard enabled, sync
+  refuses if it cannot determine the default unless you pass `--force`.
 - Nothing is pushed if a restack or pull stops on a conflict; rerun `sync`
   once it's resolved.
 - A branch whose remote branch was deleted without being merged (e.g. a
@@ -927,8 +926,9 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   publishes both together. Source branches are pushed when they belong to
   the selected stacks. `--prs` opens pull requests for the work branches.
 - Each branch is pushed to its configured upstream, or to a new branch of the
-  same name if it has no upstream. Pushing to the remote's default branch (as
-  the remote reports it), or to a stack root's remote branch, requires `--force`.
+  same name if it has no upstream. Pushing to a stack root's remote branch
+  requires `--force`. The default-branch guard also requires `--force` for
+  pushes to protected defaults when enabled.
   A branch whose upstream config names the remote but no branch on it (which
   git ignores) is refused, even with `--force`, rather than pushed to the
   remote branch of the same name.
