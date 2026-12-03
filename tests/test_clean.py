@@ -1,12 +1,17 @@
 """git stack clean."""
 
-import pytest
+import json
 
+import pytest
+from git_client import Git
+
+import git_stack.git as git_module
 from git_stack import events
-from git_stack.core import Delete
+from git_stack.core import CHECK_CACHE_FILE, Delete
 from git_stack.errors import StackError
 from git_stack.output import message
 from git_stack.stack import StackClient
+from tests.git_support import GitCall
 from tests.helpers import Repo
 
 
@@ -36,6 +41,19 @@ def test_clean_untracks_merged_branches_in_every_stack_without_restacking(
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
 
 
+def test_clean_rechecks_a_child_against_its_new_parent(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.squash_merge_on_forge("pr1")
+    repo.squash_merge_on_forge("pr2")
+
+    client.clean()
+
+    repo.assert_untracked("pr1")
+    repo.assert_untracked("pr2")
+    assert repo.config("pr3", "stackParent") == "main"
+
+
 def test_clean_delete_both_deletes_merged_branch(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     client.push()
@@ -47,6 +65,120 @@ def test_clean_delete_both_deletes_merged_branch(repo: Repo, client: StackClient
     assert repo.git("branch", "--list", "pr1") == ""
     assert repo.git("branch", "--list", "pr1", cwd=repo.origin) == ""
     assert repo.git("branch", "--show-current") == "pr2"
+
+
+@pytest.fixture
+def merged_leaves(repo: Repo, client: StackClient) -> tuple[str, str]:
+    for branch, path in (("first", "a"), ("second", "b")):
+        repo.git("switch", "--quiet", "main")
+        client.branch(branch)
+        repo.commit(path, f"{branch}\n", branch)
+        client.push()
+        repo.merge_on_forge(branch, delete_branch=False)
+    repo.git("switch", "--quiet", "main")
+    return "first", "second"
+
+
+def test_clean_batches_checks_and_deletions_on_one_plan(
+    repo: Repo,
+    client: StackClient,
+    merged_leaves: tuple[str, str],
+    git_calls: list[GitCall],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_plan = git_module.Plan
+    plans: list[git_module.Plan] = []
+
+    def record_plan(git: Git) -> git_module.Plan:
+        plan = original_plan(git)
+        plans.append(plan)
+        return plan
+
+    monkeypatch.setattr(git_module, "Plan", record_plan)
+    git_calls.clear()
+
+    client.clean(delete=Delete.BOTH)
+
+    assert sum(call[0] == "patch-id" for call in git_calls) == 1
+    assert sum(call[0] == "push" for call in git_calls) == 1
+    assert sum(call[0] == "branch" and "-D" in call for call in git_calls) == 1
+    assert len(plans) == 1
+    for branch in merged_leaves:
+        assert repo.git("branch", "--list", branch) == ""
+        assert repo.git("branch", "--list", branch, cwd=repo.origin) == ""
+
+
+def test_clean_removes_only_refs_confirmed_by_the_batched_push(
+    repo: Repo,
+    client: StackClient,
+    merged_leaves: tuple[str, str],
+    git_calls: list[GitCall],
+    emitted: list[events.Event],
+) -> None:
+    refused, accepted = merged_leaves
+    repo.git("config", "receive.hideRefs", f"refs/heads/{refused}", cwd=repo.origin)
+    git_calls.clear()
+
+    client.clean(delete=Delete.BOTH)
+
+    assert sum(call[0] == "push" for call in git_calls) == 1
+    assert events.RemoteBranchDeleteFailed(refused, f"origin/{refused}") in emitted
+    assert events.RemoteBranchDeleted(f"origin/{accepted}") in emitted
+    assert repo.config(refused, "stackParent") == "main"
+    assert repo.git("branch", "--list", refused, cwd=repo.origin).strip() == refused
+    assert repo.git("branch", "--list", accepted) == ""
+    assert repo.git("branch", "--list", accepted, cwd=repo.origin) == ""
+
+
+def test_clean_dry_run_shows_merges_without_removing_anything(
+    repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
+) -> None:
+    major, minor, *_ = repo.git("--version").split()[2].split(".")
+    if (int(major), int(minor)) < (2, 41):
+        pytest.skip("previewing removals needs Git's fetch --porcelain report")
+    repo.git("pull", "--quiet", "--ff-only")
+    checkout = repo.git("symbolic-ref", "HEAD")
+    refs = repo.git("show-ref")
+    remote_refs = repo.git("show-ref", cwd=repo.origin)
+    config = repo.git("config", "--local", "--list")
+    fetch_head = repo.path / ".git" / "FETCH_HEAD"
+    fetch_before = fetch_head.read_bytes()
+    cache = repo.path / ".git" / CHECK_CACHE_FILE
+    cache_before = cache.read_bytes() if cache.exists() else None
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run", "--delete", "both", "--json")
+
+    preview = json.loads(result.stdout.splitlines()[-1])
+    assert preview["type"] == "result"
+    assert preview["actions"] == [
+        {"branch": branch, "parent": "main", "delete_local": True, "delete_upstream": f"origin/{branch}"}
+        for branch in merged_leaves
+    ]
+    assert preview["stop_reason"] is None
+    fetches = [call for call in git_calls if "fetch" in call]
+    assert fetches and all("--dry-run" in call for call in fetches)
+    assert not any(call[0] in {"push", "switch", "update-ref"} or "-D" in call for call in git_calls)
+    assert repo.git("show-ref") == refs
+    assert repo.git("show-ref", cwd=repo.origin) == remote_refs
+    assert repo.git("symbolic-ref", "HEAD") == checkout
+    assert repo.git("config", "--local", "--list") == config
+    assert fetch_head.read_bytes() == fetch_before
+    assert (cache.read_bytes() if cache.exists() else None) == cache_before
+
+
+def test_clean_dry_run_shows_fetch_and_defers_cleanup_when_refs_move(
+    repo: Repo, merged_leaves: tuple[str, str]
+) -> None:
+    refs = repo.git("show-ref")
+
+    result = repo.stack("clean", "-n", "-d", "both")
+
+    assert "Fetch origin" in result.stdout
+    assert "Clean cannot preview removals" in result.stdout
+    assert repo.git("show-ref") == refs
+    for branch in merged_leaves:
+        assert repo.config(branch, "stackParent") == "main"
 
 
 def test_clean_no_verify_skips_hook_when_deleting_merged_remote_branch(repo: Repo, client: StackClient) -> None:

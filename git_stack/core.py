@@ -134,6 +134,16 @@ class RemoteDeletion:
         return f"{self.remote}/{self.branch}"
 
 
+@dataclass(frozen=True)
+class MergedRemoval:
+    """A checked removal and the upstream, if any, it would leave in place."""
+
+    delete_local: bool
+    remote_deletion: RemoteDeletion | None = None
+    kept_upstream: tuple[str, str, str] | None = None
+    warn_unconfirmed: bool = False
+
+
 class Delete(enum.Enum):
     """What sync and clean delete of a merged branch besides untracking it,
     as -d says. Values are what -d takes."""
@@ -193,6 +203,7 @@ class StackCore:
         self.git = git
         self.on_event = on_event
         self._checks: CheckCache | None = None
+        self._write_checks = True
         # See unpulled_commits.
         self._unpulled: dict[tuple[str, ...], tuple[str, ...]] = {}
         # How many exclusive blocks this client is in, so they can nest.
@@ -607,8 +618,19 @@ class StackCore:
         return result
 
     def remember_check_result(self, branch: str, key: str, inputs: list[str], result: str) -> None:
-        tracked = {b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()}
-        self.checks.set(branch, key, " ".join([*inputs, result]), tracked)
+        if self._write_checks:
+            tracked = {b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()}
+            self.checks.set(branch, key, " ".join([*inputs, result]), tracked)
+
+    @contextmanager
+    def read_only_checks(self) -> Generator[None]:
+        """Reuse saved evidence during a preview without writing new answers."""
+        previous = self._write_checks
+        self._write_checks = False
+        try:
+            yield
+        finally:
+            self._write_checks = previous
 
     def restack_branch(self, branch: str, parent: str, latest: bool = False) -> bool:
         """Rebase branch's own commits onto parent's current tip, if it needs it
@@ -1174,10 +1196,11 @@ class StackCore:
                     break
                 self.emit(event)
 
-    def add_trunk_previews(self, plan: Plan, roots: Iterable[str]) -> None:
-        """Plan root fast-forwards using upstream tips from the dry-run fetch."""
+    def trunk_previews(self, roots: Iterable[str]) -> list[Node[object]]:
+        """Build root fast-forwards to schedule after the dry-run fetch."""
         git = self.git
         current = git.current_branch()
+        previews: list[Node[object]] = []
 
         def decide(root: str, old: str, checked_out: bool, new: str | None) -> Node[Any] | None:
             if new is None or new == old:
@@ -1196,13 +1219,14 @@ class StackCore:
                 continue
             upstream = git.upstream_ref(root)
             if upstream:
-                plan.add(
+                previews.append(
                     Map(
                         functools.partial(decide, root, git.tip(root), checked_out),
                         RevParse(upstream),
                         adds_writes=True,
                     )
                 )
+        return previews
 
     def forget(self, branch: str) -> None:
         """Remove all of branch's stack metadata: each of its settings that
@@ -1213,7 +1237,7 @@ class StackCore:
                 self.git.config_unset(branch, key)
         self.checks.forget(branch)
 
-    def remove_merged(self, branch: str, stacks: Stacks, delete: bool) -> None:
+    def remove_merged(self, branch: str, stacks: Stacks, delete: bool, *, deleted_tip: str | None = None) -> None:
         """Stop tracking merged branch, moving its children onto its parent
         (see Stacks.remove_merged), in stacks and in git config.
 
@@ -1225,17 +1249,19 @@ class StackCore:
         git = self.git
         new_parent = stacks.parent(branch)
         children = tuple(stacks.remove_merged(branch))
-        if delete and (worktree := git.other_worktree_of(branch)) is not None:
+        if deleted_tip is None and delete and (worktree := git.other_worktree_of(branch)) is not None:
             self.emit(events.NotDeletedInOtherWorktree(branch, str(worktree)))
             delete = False
-        if not delete:
+        if deleted_tip is None and not delete:
             self.save(stacks)
             self.emit(events.Untracked(branch, new_parent, children, deleted_tip=None))
             return
         # Saved only once it's deleted, so if switching away from it or
         # deleting it fails, it's still tracked, and the next sync or clean
         # finds it merged again.
-        if git.current_branch() == branch:
+        if deleted_tip is not None:
+            tip = deleted_tip
+        elif git.current_branch() == branch:
             target = next(
                 (
                     b
@@ -1271,44 +1297,63 @@ class StackCore:
         Unless confirmed (see GitAdapter.merge_confirmed), nothing is deleted,
         since the changes in parent may not be branch's.
         """
-        stacks.ensure_group_available_for_merge(branch)
-        git = self.git
-        if not confirmed:
-            parent = stacks.parent(branch)
-            self.remove_merged(branch, stacks, delete=False)
-            if delete is not None:
-                self.emit(events.NotDeletedUnconfirmedMerge(branch, parent))
-            return True
-        delete_local = delete is not None and delete.deletes_local
-        remote = git.remote_branch(branch)
-        if remote is None or (not allow_different_upstream and not git.tracks_same_name(branch, remote[0])):
-            self.remove_merged(branch, stacks, delete_local)
-            return True
-        upstream = git.upstream_name(branch)
-        remote_name, ref, tip = remote
-        root = stacks.root(branch)
-        root_ref = f"refs/heads/{git.remote_branch_name(root, remote_name)}"
-        if ref == root_ref or (remote_name, ref) in protected_refs:
-            self.remove_merged(branch, stacks, delete_local)
-            return True
-        if delete is not None and delete.deletes_remote:
-            defaults = git.push_default_branches(remote_name)
-            if defaults is None:
-                raise StackError(f"can't determine {remote_name}'s default branch; refusing to delete {upstream}")
-            if ref.removeprefix("refs/heads/") in defaults:
-                self.remove_merged(branch, stacks, delete_local)
-                return True
-            children = tuple((child, git.remote_branch_name(child, remote_name)) for child in stacks.children(branch))
-            deletion = RemoteDeletion(remote_name, ref, tip, children)
+        removal = self.prepare_merged_removal(
+            branch, stacks, delete, confirmed, protected_refs, allow_different_upstream=allow_different_upstream
+        )
+        if (deletion := removal.remote_deletion) is not None:
             if check_delete is not None and defer is None:
                 check_delete(deletion)
             if not self.delete_merged_upstream(branch, deletion, no_verify, defer):
                 return False
-            self.remove_merged(branch, stacks, delete_local)
-        else:
-            self.remove_merged(branch, stacks, delete_local)
-            self.emit(events.RemoteBranchKept(upstream, remote_name, ref.removeprefix("refs/heads/")))
+        self.finish_merged_removal(branch, stacks, removal)
         return True
+
+    def prepare_merged_removal(
+        self,
+        branch: str,
+        stacks: Stacks,
+        delete: Delete | None,
+        confirmed: bool,
+        protected_refs: frozenset[tuple[str, str]],
+        *,
+        allow_different_upstream: bool = False,
+    ) -> MergedRemoval:
+        """Resolve deletion eligibility and pin any remote deletion to its observed tip."""
+        stacks.ensure_group_available_for_merge(branch)
+        git = self.git
+        if not confirmed:
+            return MergedRemoval(False, warn_unconfirmed=delete is not None)
+        delete_local = delete is not None and delete.deletes_local
+        remote = git.remote_branch(branch)
+        if remote is None or (not allow_different_upstream and not git.tracks_same_name(branch, remote[0])):
+            return MergedRemoval(delete_local)
+        remote_name, ref, tip = remote
+        root = stacks.root(branch)
+        root_ref = f"refs/heads/{git.remote_branch_name(root, remote_name)}"
+        if ref == root_ref or (remote_name, ref) in protected_refs:
+            return MergedRemoval(delete_local)
+        if delete is not None and delete.deletes_remote:
+            defaults = git.push_default_branches(remote_name)
+            if defaults is None:
+                upstream = git.upstream_name(branch)
+                raise StackError(f"can't determine {remote_name}'s default branch; refusing to delete {upstream}")
+            if ref.removeprefix("refs/heads/") in defaults:
+                return MergedRemoval(delete_local)
+            children = tuple((child, git.remote_branch_name(child, remote_name)) for child in stacks.children(branch))
+            return MergedRemoval(delete_local, RemoteDeletion(remote_name, ref, tip, children))
+        return MergedRemoval(
+            delete_local, kept_upstream=(git.upstream_name(branch), remote_name, ref.removeprefix("refs/heads/"))
+        )
+
+    def finish_merged_removal(
+        self, branch: str, stacks: Stacks, removal: MergedRemoval, *, deleted_tip: str | None = None
+    ) -> None:
+        parent = stacks.parent(branch)
+        self.remove_merged(branch, stacks, removal.delete_local, deleted_tip=deleted_tip)
+        if removal.warn_unconfirmed:
+            self.emit(events.NotDeletedUnconfirmedMerge(branch, parent))
+        if removal.kept_upstream is not None:
+            self.emit(events.RemoteBranchKept(*removal.kept_upstream))
 
     def delete_merged_upstream(
         self, branch: str, deletion: RemoteDeletion, no_verify: bool, defer: Callable[[RemoteDeletion], None] | None

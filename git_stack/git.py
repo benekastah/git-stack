@@ -7,7 +7,7 @@ import sys
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Hashable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from typing import Literal, NamedTuple, Self, TextIO, cast, override
@@ -93,6 +93,7 @@ from git_client.plan import (
     TypedConfig,
     UpdateRef,
     Var,
+    WithGit,
     WorktreeAdd,
     WorktreeList,
     WorktreeRemove,
@@ -327,6 +328,7 @@ class GitClient:
         self._evidence = _EvidenceContext()
         # The command's Plan that replay and publication join, if there is one (see use_sync_plan).
         self._sync_plan: Plan | None = None
+        self._command_plan: Plan | None = None
 
     @property
     def evidence(self) -> Evidence | None:
@@ -338,12 +340,35 @@ class GitClient:
 
     def plan(self) -> Plan:
         """A Plan that runs git as this client does."""
-        return Plan(self._git)
+        return self._command_plan if self._command_plan is not None else Plan(self._git)
 
-    def _read[T](self, node: Node[T], *, git: Git | None = None) -> T:
-        plan = self.plan() if git is None else Plan(git)
-        plan.add(node)
+    @contextmanager
+    def use_command_plan(self) -> Generator[Plan]:
+        """Run this command's Git operations as successive checkpoints of one Plan."""
+        previous = self._command_plan
+        self._command_plan = plan = self.plan()
+        try:
+            yield plan
+        finally:
+            self._command_plan = previous
+
+    def _read[T](self, node: Node[T], *, git: Git | None = None, evidence_key: Hashable | None = None) -> T:
+        if self._command_plan is not None:
+            if (evidence := self.evidence) is not None:
+                assert evidence_key is not None and git is None, "a read in a command Plan check needs an evidence key"
+                return evidence.read(evidence_key, lambda: node, lambda result: cast(T, result))
+            # Some callers deliberately recover from a failed read. A later
+            # checkpoint must never retry it after the repository has changed.
+            plan = self._command_plan
+            node.on_failure(lambda _: True)
+            plan.add(node if git is None or git is self._git else WithGit(git, [node]))
+        else:
+            plan = self.plan() if git is None else Plan(git)
+            plan.add(node)
         self.execute_plan(plan)
+        if node.error is not None:
+            with git_errors():
+                raise node.error
         return node.get()
 
     @contextmanager
@@ -519,7 +544,9 @@ class GitClient:
                     if sum(len(u) + 1 for u in upstreams) <= MAX_UPSTREAM_PATTERNS_LENGTH
                     else ["refs/remotes/"]
                 )
-                listed = self._read(ForEachRef("refs/heads/", "refs/replace/", *patterns))
+                listed = self._read(
+                    ForEachRef("refs/heads/", "refs/replace/", *patterns), evidence_key=("snapshot-refs", *patterns)
+                )
                 head = next((ref.name.removeprefix("refs/heads/") for ref in listed.values() if ref.head), None)
                 self._has_replacements = any(ref.startswith("refs/replace/") for ref in listed)
                 self._refs = listed
@@ -554,7 +581,7 @@ class GitClient:
     def common_dir(self) -> pathlib.Path:
         """Where all worktrees share Git metadata."""
         if self._common_dir is None:
-            common = self._read(RepositoryPath("git_common_dir"))
+            common = self._read(RepositoryPath("git_common_dir"), evidence_key=("common-dir",))
             assert common is not None
             self._common_dir = common
         return self._common_dir
@@ -583,7 +610,7 @@ class GitClient:
             contents = None
         if fresh or not self._config_read or contents != self._config_contents:
             branches: dict[tuple[str, str], str] = {}
-            entries = self._read(ConfigList())
+            entries = self._read(ConfigList(), evidence_key=("config-list",))
             for key, values in entries.items():
                 if key.startswith("branch."):
                     # Branch names can contain dots, but keys can't. The last
@@ -644,14 +671,19 @@ class GitClient:
         changed = True
         try:
             plan = self.plan()
-            write = plan.add(WriteConfig(change))
+            write = WriteConfig(change)
+            if self._command_plan is not None:
+                write.on_failure(lambda _: True)
+            plan.add(write)
             plan.execute()
+            if write.error is not None:
+                raise write.error
             result = write.get()
             changed = result is ConfigResult.CHANGED or (
                 result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value)
             )
-        except ExecutionException as failed:
-            error = failed.failures[failed.node]
+        except (ExecutionException, GitError, NoAnswerError) as failed:
+            error = failed.failures[failed.node] if isinstance(failed, ExecutionException) else failed
             if isinstance(error, NoAnswerError):
                 raise StackError(str(error)) from error
             if not isinstance(error, GitError):
@@ -708,7 +740,7 @@ class GitClient:
         """The commit a local branch points at. Fail if the branch does not exist."""
         if (tip := self.rev(f"refs/heads/{branch}")) is not None:
             return tip
-        found = self._read(RevParse(parse_revision(f"refs/heads/{branch}")))
+        found = self._read(RevParse(parse_revision(f"refs/heads/{branch}")), evidence_key=("tip", branch))
         if found is None:
             raise StackError(f"git rev-parse --verify refs/heads/{branch} failed:\nneeded a single revision")
         return found
@@ -728,7 +760,10 @@ class GitClient:
     def _is_ancestor(self, ancestor: str, descendant: str) -> bool:
         """`git merge-base --is-ancestor`: false too for a name that names nothing."""
         try:
-            return self._read(IsAncestor(parse_revision(ancestor), parse_revision(descendant)))
+            return self._read(
+                IsAncestor(parse_revision(ancestor), parse_revision(descendant)),
+                evidence_key=("ancestor", ancestor, descendant),
+            )
         except StackError:
             return False
 
@@ -809,7 +844,7 @@ class GitClient:
 
     def _resolve(self, rev: Peel) -> str | None:
         """Resolve a revision."""
-        return self._read(RevParse(rev))
+        return self._read(RevParse(rev), evidence_key=("resolve", rev))
 
     def author_email(self) -> str | None:
         """The email address git authors commits with, or None if it has none."""
@@ -903,7 +938,7 @@ class GitClient:
 
     def _read_rebasing(self, worktree: pathlib.Path) -> frozenset[str]:
         try:
-            git_dir = self.at(worktree)._read(RepositoryPath("git_dir"))
+            git_dir = self._read(RepositoryPath("git_dir"), git=self.at(worktree)._git)
             assert git_dir is not None
         except StackError:  # e.g. the worktree was deleted without `git worktree remove`
             return frozenset()
@@ -944,7 +979,9 @@ class GitClient:
             # Unless it wasn't listed, as with an unusual fetch refspec.
             if upstream.startswith("refs/heads/") or upstream in self._listed_upstreams:
                 return True
-        found = self._read(ForEachRef(f"refs/heads/{branch}", track=True)).get(f"refs/heads/{branch}")
+        found = self._read(ForEachRef(f"refs/heads/{branch}", track=True), evidence_key=("upstream-gone", branch)).get(
+            f"refs/heads/{branch}"
+        )
         return found is not None and found.track is not None and found.track.gone
 
     def remotes(self) -> list[str]:
@@ -1146,7 +1183,7 @@ class GitClient:
         if fetch_url is not None and self._url_is_rewritten(fetch_url, "insteadof"):
             fetch_url = None
         distinct = [url for url in dict.fromkeys(push_urls) if url != fetch_url]
-        if not distinct or (len(distinct) == 1 and known is not None):
+        if self._command_plan is not None or not distinct or (len(distinct) == 1 and known is not None):
             default = self.remote_default_branch(remote, known=known)
             return self._combine_defaults(default, map(self._default_at_resolved_url, distinct))
         # The transports can wait independently. Keep fetch errors first and
@@ -1212,6 +1249,8 @@ class GitClient:
 
     def delete_remote_branch(self, remote: str, ref: str, tip: str, no_verify: bool = False) -> bool:
         """Delete ref on remote, failing if it no longer points at tip."""
+        if self._command_plan is not None:
+            return ref in self.delete_remote_branches(remote, {ref: tip}, no_verify=no_verify)
         try:
             result = self._push_updates(remote, [PushUpdate(ref, None, lease=tip)], atomic=False, no_verify=no_verify)
         except StackError as error:
@@ -1219,6 +1258,49 @@ class GitClient:
             return False
         self._print(result)
         return result.returncode == 0
+
+    def delete_remote_branches(self, remote: str, leases: Mapping[str, str], *, no_verify: bool) -> set[str]:
+        """Delete independent refs in a leased, non-atomic push and return confirmed deletions."""
+        destination_count = len(self.push_urls(remote))
+        plan = self.plan()
+        pushes = {
+            ref: Push(remote, PushUpdate(ref, None, lease=tip), atomic=False, no_verify=no_verify)
+            for ref, tip in leases.items()
+        }
+        plan.add(ErrorBoundary(pushes.values()))
+        self.execute_plan(plan, ("push",))
+        shown: set[int] = set()
+        deleted: set[str] = set()
+        for ref, push in pushes.items():
+            error = push.error
+            report = push.get() if push.done else None
+            result = (
+                report.result if report is not None else error.result if isinstance(error, PushRejectedError) else None
+            )
+            if result is not None:
+                if id(result) not in shown:
+                    shown.add(id(result))
+                    self._print(result)
+                if (
+                    report is not None
+                    and report.destinations
+                    and (result.returncode == 0 or len(report.destinations) == destination_count)
+                    and all(
+                        destination.done
+                        and any(
+                            update.status in (PushStatus.DELETED, PushStatus.UP_TO_DATE) for update in destination.refs
+                        )
+                        for destination in report.destinations
+                    )
+                ):
+                    deleted.add(ref)
+            elif isinstance(error, GitError) and id(error) not in shown:
+                shown.add(id(error))
+                self._print_stdout(without_report(error.stdout or ""))
+                print(error.stderr, end="", file=sys.stderr)
+            elif error is not None and not isinstance(error, GitError):
+                raise error
+        return deleted
 
     def fetch_plan(self, remotes: Iterable[str], *, plan: Plan | None = None) -> Plan:
         if plan is None:
@@ -1263,7 +1345,7 @@ class GitClient:
     def _reflog(self, branch: str) -> list[ReflogEntry]:
         """branch's reflog, newest first; none if it has none, or no such branch."""
         try:
-            return self._read(Reflog(f"refs/heads/{branch}"))
+            return self._read(Reflog(f"refs/heads/{branch}"), evidence_key=("reflog", branch))
         except StackError:
             return []
 
@@ -1859,6 +1941,29 @@ class GitClient:
         deleted = delete.get()
         # Git reports the target ref name when it deletes a symbolic branch.
         return deleted if is_object_id(deleted) else original_tip
+
+    def delete_branches(self, branches: Sequence[str]) -> tuple[dict[str, str], StackError | None]:
+        """Delete independent branches and report successes even if Git refused one."""
+        tips = {branch: self.tip(branch) for branch in branches}
+        if not tips:
+            return {}, None
+        plan = self.plan()
+        deletes = {branch: BranchDelete(branch, force=True) for branch in tips}
+        boundary = plan.add(ErrorBoundary(deletes.values()))
+        self.execute_plan(plan, ("branch",))
+        failure = None
+        try:
+            if (error := next(iter(boundary.get().failed.values()), None)) is not None:
+                with git_errors():
+                    raise error
+        except StackError as error:
+            failure = error
+        deleted: dict[str, str] = {}
+        for branch, node in deletes.items():
+            if node.done:
+                tip = node.get()
+                deleted[branch] = tip if is_object_id(tip) else tips[branch]
+        return deleted, failure
 
     def ref_transaction(self, refs: Mapping[str, str | None], update: tuple[str, str] | None) -> None:
         """Check, in one ref transaction, that each branch of refs is at its commit (None: it

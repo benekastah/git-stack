@@ -2,7 +2,7 @@ import enum
 import fnmatch
 import functools
 import shlex
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -13,7 +13,7 @@ from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
 from git_client import PushStatus
-from git_client.plan import Plan
+from git_client.plan import Fetch, Plan
 from git_client.plan.github import GitHubQueryError
 
 from git_stack import events
@@ -41,6 +41,7 @@ from git_stack.core import (
     PULLED_UPSTREAM_KEY,
     TRACK_UPSTREAM_KEY,
     Delete,
+    MergedRemoval,
     RemoteDeletion,
     StackCore,
     SyncCommand,
@@ -351,6 +352,21 @@ class SyncPreview:
     plan: str
     stop_reason: str
     github_default_branch: str | None = None
+
+
+@dataclass(frozen=True)
+class CleanAction:
+    branch: str
+    parent: str
+    delete_local: bool
+    delete_upstream: str | None
+
+
+@dataclass(frozen=True)
+class CleanPreview:
+    plan: str
+    actions: list[CleanAction]
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -823,10 +839,10 @@ class StackClient(StackCore):
                 f"branches (e.g. branch, not origin/branch)"
             )
 
-    def remove_merged(self, branch: str, stacks: Stacks, delete: bool) -> None:
+    def remove_merged(self, branch: str, stacks: Stacks, delete: bool, *, deleted_tip: str | None = None) -> None:
         """Clear stale recovery selectors when a merge creates a new group."""
         creates_group = stacks.is_bottom(branch) and stacks.group(branch) is None and bool(stacks.children(branch))
-        super().remove_merged(branch, stacks, delete)
+        super().remove_merged(branch, stacks, delete, deleted_tip=deleted_tip)
         if creates_group:
             Integrations(self).replace_group(branch)
 
@@ -1220,6 +1236,7 @@ class StackClient(StackCore):
         count_lines: bool = False,
         batch_checks: bool = False,
         show_prs: bool = True,
+        plan: Plan | None = None,
     ) -> list[BranchInfo]:
         """The branches in stacks, as info() lists them, checked with adapter,
         so a command that already has one (and its pull requests) can show
@@ -1245,18 +1262,27 @@ class StackClient(StackCore):
         # main conflicts with it can take a second or more in a big repository
         # if the branch is far behind, so they're worked out in parallel, while
         # the adapter looks up pull requests (about a second on GitHub).
-        with ThreadPoolExecutor(initializer=active_timeline.set, initargs=(active_timeline.get(),)) as pool:
-            prefetched = pool.submit(adapter.prefetch)
-            root_results = pool.submit(root_infos) if overlap_root_info else None
-            branches = list(stacks)
-            details = (
-                ask(Evidence(git.plan), git, {branch: functools.partial(branch_details, branch) for branch in branches})
-                if batch_checks and len(branches) > 1
-                else {}
-            )
-            remaining = [branch for branch in branches if branch not in details]
-            details.update(zip(remaining, pool.map(branch_details, remaining), strict=True))
-            prefetched.result()
+        branches = list(stacks)
+        if plan is not None:
+            adapter.prefetch()
+            root_results = None
+            details = {branch: branch_details(branch) for branch in branches}
+        else:
+            with ThreadPoolExecutor(initializer=active_timeline.set, initargs=(active_timeline.get(),)) as pool:
+                prefetched = pool.submit(adapter.prefetch)
+                root_results = pool.submit(root_infos) if overlap_root_info else None
+                details = (
+                    ask(
+                        Evidence(git.plan),
+                        git,
+                        {branch: functools.partial(branch_details, branch) for branch in branches},
+                    )
+                    if batch_checks and len(branches) > 1
+                    else {}
+                )
+                remaining = [branch for branch in branches if branch not in details]
+                details.update(zip(remaining, pool.map(branch_details, remaining), strict=True))
+                prefetched.result()
         fallback_counts = git.batch_line_changes(
             count for _, count in details.values() if isinstance(count, LineCountTrees)
         )
@@ -1357,7 +1383,9 @@ class StackClient(StackCore):
             integration_needs_restack=root_status is BranchStatus.NEEDS_RESTACK,
         )
 
-    def stack_infos(self, branches: Iterable[str], adapter: GitAdapter, *, show_prs: bool = True) -> list[BranchInfo]:
+    def stack_infos(
+        self, branches: Iterable[str], adapter: GitAdapter, *, show_prs: bool = True, plan: Plan | None = None
+    ) -> list[BranchInfo]:
         """The stacks of those of branches that are still tracked, as info() lists them (see branch_infos),
         for a command to show what it left them as."""
         stacks = self.stacks()
@@ -1365,6 +1393,7 @@ class StackClient(StackCore):
             stacks.restricted(s for b in branches if b in stacks for s in stacks.stack_of(b, groups=False)),
             adapter,
             show_prs=show_prs,
+            plan=plan,
         )
 
     def checked_adapter(
@@ -2179,7 +2208,8 @@ class StackClient(StackCore):
             adapter = make_adapter(self, push_remote, fetch=False)
             if isinstance(adapter, GitHubAdapter):
                 github_default = plan.add(adapter.query_nodes().default_branch())
-        self.add_trunk_previews(plan, sorted(roots_to_update))
+        for trunk in self.trunk_previews(sorted(roots_to_update)):
+            plan.add(trunk)
         try:
             self.git.execute_plan(plan, dry_run=True)
         except GitHubQueryError as error:
@@ -3019,7 +3049,6 @@ class StackClient(StackCore):
             return
         self.note_if_unpushed(branch, state)
 
-    @exclusive
     def clean(
         self,
         remote: str | None = None,
@@ -3035,7 +3064,20 @@ class StackClient(StackCore):
         says, without restacking anything. ignore_reverts is as for sync; no_verify
         skips the pre-push hook when deleting remote branches.
         Returns every stack, as info() lists them."""
-        git = self.git
+        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive():
+            return self.clean_on_plan(plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs)
+
+    def clean_on_plan(
+        self,
+        plan: Plan,
+        remote: str | None,
+        delete: Delete | None,
+        ignore_reverts: Sequence[str],
+        allow_shared: bool,
+        no_verify: bool,
+        protection: PRProtection,
+        prs: bool,
+    ) -> list[BranchInfo]:
         self.ensure_no_operation_in_progress()
         self.settle_all()
         stacks = self.stacks()
@@ -3047,50 +3089,268 @@ class StackClient(StackCore):
         # Where to leave the user afterwards: their branch (or the commit they had
         # detached at), or wherever deleting their branch left them.
         original = self.current_checkout()
-        adapter = self.checked_adapter(remote)
-        self.fetch(remote)
+        adapter = self.checked_adapter(remote, plan=plan)
+        self.fetch(remote, plan=plan)
         if self.move_off_deleted_parents(list(stacks), stacks, adapter, remote):
             # The current branch may be the root a branch moved onto. The move
             # is saved already, which is right whether or not this refuses.
             self.ensure_clean_worktree_for_clean(stacks, delete)
-        self.fast_forward_trunks(stacks.roots())
+        self.fast_forward_trunks(stacks.roots(), plan=plan)
+        order = stacks.in_order()
+        original = self.clean_branches(
+            plan, stacks, adapter, remote, delete, ignore_reverts, no_verify, protection, original
+        )
+        self.restore_checkout(original)
+        return self.stack_infos(order, adapter, show_prs=prs, plan=plan)
+
+    def clean_branches(
+        self,
+        plan: Plan,
+        stacks: Stacks,
+        adapter: GitAdapter,
+        remote: str,
+        delete: Delete | None,
+        ignore_reverts: Sequence[str],
+        no_verify: bool,
+        protection: PRProtection,
+        original: str,
+    ) -> str:
+        git = self.git
         protected_deletes = self.integration_deletion_refs(delete, stacks.roots(), remote)
         integrations = Integrations(self)
-        delete_local = bool(delete and delete.deletes_local)
+        known = self.clean_merge_states(plan, stacks, adapter, ignore_reverts)
+        pending: dict[str, MergedRemoval] = {}
 
-        # Parent-before-child, so a branch whose parent was merged is checked
-        # against its new parent.
-        order = stacks.in_order()
-        for branch in order:
-            parent = stacks.parent(branch)
-            if git.rev(f"refs/heads/{parent}") is None:
-                self.emit(events.ParentMissing(branch, parent, git.config_get(branch, BASE_KEY)))
-                continue
-            state = adapter.merge_state(branch, parent, ignore_revert=branch in ignore_reverts)
-            if state is MergeState.MERGED:
-                confirmed = adapter.merge_confirmed(branch, parent)
-                integrations.check_unselected_source_deletion(
-                    branch, remote, delete_local and confirmed and git.other_worktree_of(branch) is None
+        def flush() -> None:
+            batch = pending.copy()
+            pending.clear()
+            self.clean_remove_leaves(stacks, batch, no_verify=no_verify)
+
+        try:
+            for branch in stacks.in_order():
+                upstream = git.config_get(branch, "remote")
+                independent = (
+                    branch != original
+                    and not stacks.children(branch)
+                    and (upstream is None or git.tracks_same_name(branch, upstream))
                 )
-                if (
-                    self.untrack_merged(
-                        branch,
-                        stacks,
-                        delete,
-                        confirmed=confirmed,
-                        no_verify=no_verify,
-                        check_delete=lambda deletion: self.protect_deletion(deletion, adapter, protection, remote),
-                        protected_refs=protected_deletes,
+                if not independent:
+                    flush()
+                parent = stacks.parent(branch)
+                state = self.clean_merge_state(known, adapter, branch, parent, branch in ignore_reverts)
+                if state is MergeState.NOT_MERGED:
+                    continue
+                if state is not MergeState.MERGED:
+                    flush()
+                    self.report_clean_skip(branch, parent, state, stacks, adapter)
+                    continue
+                removal = self.prepare_clean_removal(
+                    branch, stacks, adapter, integrations, remote, delete, protection, protected_deletes
+                )
+                deletion = removal.remote_deletion
+                if independent and (removal.delete_local or deletion is not None):
+                    pending[branch] = removal
+                    continue
+                flush()
+                if deletion is None or self.delete_merged_upstream(branch, deletion, no_verify, None):
+                    self.finish_merged_removal(branch, stacks, removal)
+                    if branch == original:
+                        original = self.current_checkout()
+        except StackError:
+            flush()
+            raise
+        flush()
+        return original
+
+    def report_clean_skip(
+        self, branch: str, parent: str, state: MergeState | None, stacks: Stacks, adapter: GitAdapter
+    ) -> None:
+        if state is None:
+            self.emit(events.ParentMissing(branch, parent, self.git.config_get(branch, BASE_KEY)))
+        elif state is MergeState.MERGED_WITH_NEW_COMMITS:
+            self.emit(events.MergedWithNewCommits(branch, parent))
+        elif state is MergeState.REVERTED:
+            self.emit(self.reverted(branch, stacks, adapter))
+
+    def prepare_clean_removal(
+        self,
+        branch: str,
+        stacks: Stacks,
+        adapter: GitAdapter,
+        integrations: Integrations,
+        remote: str,
+        delete: Delete | None,
+        protection: PRProtection,
+        protected: frozenset[tuple[str, str]],
+        *,
+        dry_run: bool = False,
+    ) -> MergedRemoval:
+        confirmed = adapter.merge_confirmed(branch, stacks.parent(branch))
+        local = confirmed and delete is not None and delete.deletes_local and self.git.other_worktree_of(branch) is None
+        integrations.check_unselected_source_deletion(branch, remote, local, dry_run=dry_run)
+        removal = self.prepare_merged_removal(branch, stacks, delete, confirmed, protected)
+        if removal.remote_deletion is not None:
+            self.protect_deletion(removal.remote_deletion, adapter, protection, remote)
+        return removal
+
+    def clean_merge_states(
+        self, plan: Plan, stacks: Stacks, adapter: GitAdapter, ignore_reverts: Sequence[str]
+    ) -> dict[tuple[str, str, str | None], MergeState]:
+        """Check the original parents and upstream tips together before changing them."""
+        return ask(
+            Evidence(self.git.plan),
+            self.git,
+            {
+                (branch, stacks.parent(branch), self.git.rev(f"{branch}@{{upstream}}")): functools.partial(
+                    adapter.merge_state, branch, stacks.parent(branch), ignore_revert=branch in ignore_reverts
+                )
+                for branch in stacks
+                if self.git.rev(f"refs/heads/{stacks.parent(branch)}") is not None
+            },
+            plan=plan,
+        )
+
+    def clean_merge_state(
+        self,
+        known: dict[tuple[str, str, str | None], MergeState],
+        adapter: GitAdapter,
+        branch: str,
+        parent: str,
+        ignore_revert: bool,
+    ) -> MergeState | None:
+        if self.git.rev(f"refs/heads/{parent}") is None:
+            return None
+        # Reparenting after a merge or deleting a shared upstream can make the
+        # earlier answer stale.
+        state = known.get((branch, parent, self.git.rev(f"{branch}@{{upstream}}")))
+        return state if state is not None else adapter.merge_state(branch, parent, ignore_revert=ignore_revert)
+
+    def clean_remove_leaves(self, stacks: Stacks, batch: dict[str, MergedRemoval], *, no_verify: bool) -> None:
+        """Run independent deletes together and untrack only their confirmed results."""
+        if not batch:
+            return
+        leases: dict[str, dict[str, str]] = defaultdict(dict)
+        for removal in batch.values():
+            if (deletion := removal.remote_deletion) is not None:
+                leases[deletion.remote][deletion.ref] = deletion.tip
+        pushed = {
+            remote: self.git.delete_remote_branches(remote, updates, no_verify=no_verify)
+            for remote, updates in leases.items()
+        }
+        accepted: dict[str, MergedRemoval] = {}
+        for branch, removal in batch.items():
+            if (deletion := removal.remote_deletion) is not None:
+                if deletion.ref not in pushed[deletion.remote]:
+                    self.emit(events.RemoteBranchDeleteFailed(branch, deletion.upstream))
+                    continue
+                self.emit(events.RemoteBranchDeleted(deletion.upstream))
+            accepted[branch] = removal
+        local = {
+            branch
+            for branch, removal in accepted.items()
+            if removal.delete_local and self.git.other_worktree_of(branch) is None
+        }
+        deleted, error = self.git.delete_branches(tuple(branch for branch in accepted if branch in local))
+        for branch, removal in accepted.items():
+            if branch not in local or branch in deleted:
+                self.finish_merged_removal(branch, stacks, removal, deleted_tip=deleted.get(branch))
+        if error is not None:
+            raise error
+
+    def preview_clean(
+        self,
+        remote: str | None,
+        delete: Delete | None,
+        ignore_reverts: Sequence[str],
+        allow_shared: bool,
+        protection: PRProtection = DEFAULT_PR_PROTECTION,
+    ) -> CleanPreview:
+        """Preview the fetch, trunk moves and removals supported by the current refs."""
+        git = self.git
+        with git.snapshot(), git.use_command_plan() as plan, self.read_only_checks():
+            self.ensure_no_operation_in_progress()
+            stacks = self.stacks()
+            remote = remote or self.default_remote(stacks, stacks)
+            if delete is not None:
+                self.ensure_owned(stacks, stacks, allow_shared, "clean")
+            self.ensure_clean_worktree_for_clean(stacks, delete)
+            self.ensure_ignorable_reverts(ignore_reverts, list(stacks), "any stack")
+            roots = stacks.roots()
+            reason = self.clean_preview_stop_reason(roots)
+            error = None
+            actions: list[CleanAction] = []
+            if reason is None:
+                adapter = make_adapter(self, remote, fetch=False)
+                if isinstance(adapter, GitHubAdapter):
+                    adapter.command_plan = plan
+                self.ensure_adapter_available(adapter)
+                try:
+                    actions, reason = self.preview_clean_removals(
+                        plan, stacks, adapter, remote, delete, ignore_reverts, protection
                     )
-                    and branch == original
-                ):
-                    original = self.current_checkout()
-            elif state is MergeState.MERGED_WITH_NEW_COMMITS:
-                self.emit(events.MergedWithNewCommits(branch, parent))
-            elif state is MergeState.REVERTED:
-                self.emit(self.reverted(branch, stacks, adapter))
-        self.restore_checkout(original)
-        return self.stack_infos(order, adapter, show_prs=prs)
+                except StackError as failure:
+                    # The fetch can change whether this branch needs the check at all.
+                    error = failure
+            trunks = self.trunk_previews(roots)
+            fetch = plan.add(Fetch(remote, prune=True, write_fetch_head=True))
+            for trunk in trunks:
+                plan.add(trunk)
+            git.execute_plan(plan, dry_run=True)
+            if not fetch.done:
+                reason = "Git does not report the dry-run fetch's ref updates"
+            elif any(ref.ref != "FETCH_HEAD" for ref in fetch.get() or ()):
+                reason = "the fetch would change refs"
+            elif error is not None:
+                raise error
+            if reason is not None:
+                return CleanPreview(str(plan), [], f"Clean cannot preview removals because {reason}.")
+            return CleanPreview(str(plan), actions)
+
+    def clean_preview_stop_reason(self, roots: Sequence[str]) -> str | None:
+        if self.settle_waiting():
+            return "pending stack recovery can change the branches"
+        if any(not self.git.local_branch_exists(root) for root in roots):
+            return "a stack root is missing and may be recovered"
+        if any(self.fast_forward_target(root, self.trunk_upstream(root)) for root in roots):
+            return "a trunk would fast-forward"
+        return None
+
+    def preview_clean_removals(
+        self,
+        plan: Plan,
+        stacks: Stacks,
+        adapter: GitAdapter,
+        remote: str,
+        delete: Delete | None,
+        ignore_reverts: Sequence[str],
+        protection: PRProtection,
+    ) -> tuple[list[CleanAction], str | None]:
+        git = self.git
+        protected = self.integration_deletion_refs(delete, stacks.roots(), remote)
+        integrations = Integrations(self)
+        known = self.clean_merge_states(plan, stacks, adapter, ignore_reverts)
+        actions: list[CleanAction] = []
+        deleted_upstreams: set[tuple[str, str]] = set()
+        for branch in stacks.in_order():
+            parent = stacks.parent(branch)
+            upstream = git.remote_branch(branch)
+            if upstream is not None and upstream[:2] in deleted_upstreams:
+                return [], "an earlier deletion would change another branch's upstream"
+            if (
+                self.clean_merge_state(known, adapter, branch, parent, branch in ignore_reverts)
+                is not MergeState.MERGED
+            ):
+                continue
+            removal = self.prepare_clean_removal(
+                branch, stacks, adapter, integrations, remote, delete, protection, protected, dry_run=True
+            )
+            local = removal.delete_local and git.other_worktree_of(branch) is None
+            deletion = removal.remote_deletion
+            if deletion is not None:
+                deleted_upstreams.add((deletion.remote, deletion.ref))
+            stacks.remove_merged(branch)
+            actions.append(CleanAction(branch, parent, local, deletion.upstream if deletion is not None else None))
+        return actions, None
 
     def ensure_clean_worktree_for_clean(self, stacks: Stacks, delete: Delete | None) -> None:
         """Refuse uncommitted changes that clean could get in the way of: only

@@ -843,7 +843,7 @@ commits are new work or old copies. Inspect the histories, then pass
 `--rewritten-upstream` to replay the unseen commits, or use
 `git stack push --prs --force` to explicitly replace the remote with local history.
 
-### `git stack clean [--remote <name>] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
+### `git stack clean [--remote <name>] [-n] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
 
 Fetch with `--prune`, fast-forward every stack's root, and stop tracking merged
 branches in every stack, moving their children onto their parent.
@@ -856,11 +856,20 @@ working on, use `sync`.
 ```sh
 git stack clean
 git stack clean -d local
+git stack clean --dry-run -d both
 ```
 
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
 - `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
+- `-n` / `--dry-run` previews fetches and trunk fast-forwards without changing
+  refs, stack settings or the checkout. It lists planned removals when the
+  existing refs suffice to decide them, and gives a reason when it has to stop
+  at the fetch or trunk preview. The JSON result includes `actions` and
+  `stop_reason`.
+- Independent eligible remote deletions on the same remote can share a
+  non-atomic push. Git runs the pre-push hook once for that push. A rejected
+  remote deletion leaves its local branch tracked.
 - It ends by showing every stack, as `info` does. Add `--prs` to include
   pull request details.
 - Runs from any branch, even one that isn't in a stack. Uncommitted changes

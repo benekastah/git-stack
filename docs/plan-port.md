@@ -68,7 +68,6 @@ Sizes are the `stack.py` lines of the method and its helpers (approximate).
 | 1 | `sync` (and `pull`, which is `sync(push=False)`) | fetches several remotes; finds each branch merged or not (ancestry, patch ids, merge trees, reflogs, reverts); untracks and deletes; restacks; pulls others' commits; pushes | ~800 | the largest; decisions use GitHub; its plans: preflight reads, fetch, per-branch classification reads, restack/pull writes, push |
 | 2 | `restack` | decides what needs restacking (bases, ancestry), rebases a chain with one `rebase --update-refs`, writes bases | ~250 | the chain code (`restack_all`, `restack_chain`) is reused by sync; may land with 1 |
 | 3 | `push` | refspecs, leases, protection checks (GitHub), one atomic `push`, then records tips | ~700 | `Push` nodes; partial-push reporting (`describe_partial_push`) uses `PushRejectedError.result` |
-| 5 | `clean` | finds merged branches, untracks and deletes locally and remotely | ~70 + sync's helpers | mostly sync's classification |
 | 5 | `unrevert` | builds a branch of reverts, cherry-picks/reverts | ~90 | `Revert`/`CherryPick`/`Switch` |
 | 6 | `integrate` | builds an integration branch in a worktree: merges/cherry-picks, ref transaction | ~460 + `integrations.py` | `WorktreeAdd`, `Merge`, `CherryPick`, `VerifyRefs`, `UpdateRef` |
 | 7 | `import` | reads PRs (GitHub), classifies local branches, creates tracking branches | ~200 + `ImportPlanner` | has `-n`: prints the plan |
@@ -100,7 +99,7 @@ The Plan has git's operations only, and custom node classes aren't supported. So
 3. **PRs (decided).** CI is a bottleneck, so few PRs: the complex commands each get one, and the small
    ones are bundled.
    - `sync` (with `pull`), `restack`, `push` and `info`: one PR each.
-   - `clean` and `unrevert`: one PR (both use sync's classification and a few cherry-picks/reverts).
+   - `unrevert`: use sync's classification where applicable and plan the cherry-picks.
    - `integrate`: one PR (the largest of the rest, with `integrations.py`).
    - `import` and `prs`: one PR (both have a dry run and mostly talk to GitHub).
    - The small writers (`branch`, `track`, `untrack`, `rename`, `group …`, `ownership`) and the one-line

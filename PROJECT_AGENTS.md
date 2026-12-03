@@ -171,6 +171,13 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
   plan before the writes that may change what they read. A read added to `GitClient` that starts a
   process asks `self.evidence` first.
+  `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
+  protection, deletions and checkout. Its checkpoints apply removals parent first
+  and recheck a changed parent or upstream. Independent leaf deletions share a
+  leased, non-atomic push per remote and a local branch deletion. A partial
+  failure leaves a branch tracked unless its required deletions succeeded.
+  `clean --dry-run` previews fetch and trunk writes. It uses the current refs to
+  predict removals when those writes leave the relevant state in place.
 `sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
   (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
   (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't

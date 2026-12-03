@@ -1182,7 +1182,7 @@ Inspect the histories, then pass \f[CR]\-\-rewritten\-upstream\f[R] to
 replay the unseen commits, or use
 \f[CR]git stack push \-\-prs \-\-force\f[R] to explicitly replace the
 remote with local history.
-.SS \f[CR]git stack clean [\-\-remote <name>] [\-d local|remote|both] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-force]\f[R]
+.SS \f[CR]git stack clean [\-\-remote <name>] [\-n] [\-d local|remote|both] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-force]\f[R]
 Fetch with \f[CR]\-\-prune\f[R], fast\-forward every stack\(aqs root,
 and stop tracking merged branches in every stack, moving their children
 onto their parent.
@@ -1196,6 +1196,7 @@ For the stack you\(aqre working on, use \f[CR]sync\f[R].
 .EX
 git stack clean
 git stack clean \-d local
+git stack clean \-\-dry\-run \-d both
 .EE
 .IP \(bu 2
 Nothing is restacked, so there are no conflicts.
@@ -1204,6 +1205,17 @@ The children are rebased the next time you \f[CR]sync\f[R] or
 .IP \(bu 2
 \f[CR]\-d\f[R], \f[CR]\-\-no\-verify\f[R] and
 \f[CR]\-\-ignore\-revert\f[R] work as for \f[CR]sync\f[R].
+.IP \(bu 2
+\f[CR]\-n\f[R] / \f[CR]\-\-dry\-run\f[R] previews fetches and trunk
+fast\-forwards without changing refs, stack settings or the checkout.
+It lists planned removals when the existing refs suffice to decide them,
+and gives a reason when it has to stop at the fetch or trunk preview.
+The JSON result includes \f[CR]actions\f[R] and \f[CR]stop_reason\f[R].
+.IP \(bu 2
+Independent eligible remote deletions on the same remote can share a
+non\-atomic push.
+Git runs the pre\-push hook once for that push.
+A rejected remote deletion leaves its local branch tracked.
 .IP \(bu 2
 It ends by showing every stack, as \f[CR]info\f[R] does.
 Add \f[CR]\-\-prs\f[R] to include pull request details.
