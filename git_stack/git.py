@@ -44,7 +44,6 @@ from git_client import (
     SetUpstream,
     Status,
     TreeChange,
-    TreePath,
     Unmerged,
     Upstream,
     Worktree,
@@ -832,19 +831,26 @@ class GitClient:
 
     def first_subject(self, base: str, branch: str) -> str | None:
         """The first subject Git displays for commits on branch since base."""
-        ref = f"refs/heads/{branch}"
-        commits = self._read(RevList(Revisions(parse_revision(ref), exclude=parse_revision(base)), reverse=True))
+        commits = self.commits(f"refs/heads/{branch}", [base], reverse=True)
         return commits[0].subject if commits else None
 
     def first_named_blob(self, ref: str, directories: Sequence[str], names: Collection[str]) -> str | None:
-        """Read the first matching blob in the given directories, in Git tree order."""
+        """Read the first matching blob in the given top-level directories, in Git tree order."""
+        try:
+            root = self._read(LsTree(Peel(parse_revision(ref), "tree")))
+        except StackError:
+            return None
+        subtrees = {entry.path: entry.id for entry in root if entry.type == "tree"}
         for directory in directories:
-            try:
-                tree = TreePath(parse_revision(ref), directory) if directory else Peel(parse_revision(ref), "tree")
-                entries = self._read(LsTree(tree))
-            except StackError:
-                # No such directory, as `check=False` had it.
-                continue
+            entries = root
+            if directory:
+                tree = subtrees.get(directory)
+                if tree is None:
+                    continue
+                try:
+                    entries = self._read(LsTree(tree))
+                except StackError:
+                    continue
             for entry in entries:
                 if entry.type == "blob" and entry.path.lower() in names:
                     result = self._read(ReadObject(entry.id, "blob"))

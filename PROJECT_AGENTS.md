@@ -54,9 +54,11 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   rollback commands. Report PR edits left by a failed push.
   Recheck known GitHub stacks before unstacking them for retargets. Batch
   draft creation, eligible retargets and description updates in bounded GraphQL
-  requests on stdin. Check live PR protection before mutating existing PRs.
+  requests on stdin. Batch commit subject reads for the branches that need
+  drafts. Check live PR protection before mutating existing PRs.
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
+  Read the root tree once to locate its template directories.
   Close blocking drafts only with explicit authorization from `--force`
   and a fresh check of authorship, stack membership, PR protection and open dependents.
   Batch the orphan checks and do read-only rebuild preflight before the live

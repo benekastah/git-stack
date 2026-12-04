@@ -4241,6 +4241,16 @@ class StackClient(StackCore):
                 if changes:
                     adapter.validate_push_retargets(changes, False, allowed)
                 adapter.update_stack_sections(branches, stacks, rebuild_stack=False, dry_run=True)
+
+        titles = ask(
+            Evidence(git.plan),
+            git,
+            {
+                branch: functools.partial(self.pull_request_title, branch, stacks.parent(branch))
+                for branch in branches
+                if branch not in prs
+            },
+        )
         steps: dict[str, PullRequestStep] = {}
         opening: list[tuple[str, str, str]] = []
         for b in branches:
@@ -4251,8 +4261,7 @@ class StackClient(StackCore):
                     adapter.retarget(b, parent, rebuild_stack, allowed)
                 steps[b] = PullRequestStep(b, parent, PullRequestAction.EXISTS, number=pr.number)
                 continue
-            base = self.recorded_base(b, parent)
-            title = git.first_subject(base, b)
+            title = titles[b] if b in titles else self.pull_request_title(b, parent)
             action = PullRequestAction.NO_COMMITS if title is None else PullRequestAction.OPEN
             steps[b] = PullRequestStep(b, parent, action, title=title)
             if title is not None and not dry_run:
@@ -4262,6 +4271,10 @@ class StackClient(StackCore):
         if branches and (not dry_run or rebuild_stack):
             self.update_stack_sections(branches, stacks, adapter, rebuild_stack, dry_run)
         return [steps[b] for b in branches]
+
+    def pull_request_title(self, branch: str, parent: str) -> str | None:
+        """The first subject since the branch's recorded base."""
+        return self.git.first_subject(self.recorded_base(branch, parent), branch)
 
     def update_stack_sections(
         self,
