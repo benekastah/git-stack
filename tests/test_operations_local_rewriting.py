@@ -153,8 +153,8 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 PUSH_REWRITTEN = {1: 7, 3: 7, 10: 7}
 # `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
 # to its upstream and has its base, pulled tip and upstream recorded. One batch reads the histories
-# used to identify and verify the rebases, but the tree comparisons still replay each branch.
-PUSH_AFTER_REMOTE_REBASE = {1: 19, 3: 32, 10: 74}
+# used to identify and verify the rebases. Replay comparisons share their binary patch reads.
+PUSH_AFTER_REMOTE_REBASE = {1: 19, 3: 30, 10: 65}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
 PUSH_GROUP_MAIN_MOVED = {2: 17, 5: 26}

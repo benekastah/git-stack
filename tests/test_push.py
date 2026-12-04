@@ -907,9 +907,12 @@ def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_beh
     repo.git("switch", "topic")
 
     with client.git.snapshot():
-        histories = client.upstream_rebase_histories(["topic"], client.stacks(), "origin")
+        checks = client.upstream_rebase_checks(["topic"], client.stacks(), "origin")
 
-    assert set(histories) == {Revisions(old_tip, exclude=old_base), Revisions(new_tip, exclude=new_base)}
+    local = Revisions(old_tip, exclude=old_base)
+    upstream = Revisions(new_tip, exclude=new_base)
+    assert set(checks.histories) == {local, upstream}
+    assert checks.replays == {(local, upstream): True}
     client.push()
     assert repo.git("rev-parse", "topic") == new_tip
     assert repo.config("topic", "stackBase") == new_base

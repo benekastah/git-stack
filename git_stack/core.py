@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from git_client import Commit, Revisions
-from git_client.plan import IsAncestor, Map, Node, Plan, RevList, RevParse
+from git_client import Revisions
+from git_client.plan import CompareReplayedTrees, ErrorBoundary, IsAncestor, Map, Node, Plan, RevList, RevParse
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
@@ -84,6 +84,14 @@ GROUP_KEY = "stackGroup"
 CURRENT_GROUP = "\0"
 # Ownership is stored on every tracked branch so it survives stack splits.
 OWNERSHIP_KEY = "stackOwnership"
+
+
+@dataclass(frozen=True)
+class UpstreamRebaseChecks:
+    """History reads and replay results keyed by the exact local and upstream commit ranges."""
+
+    histories: RebaseHistories
+    replays: dict[tuple[Revisions, Revisions], bool]
 
 
 @dataclass(frozen=True)
@@ -1054,7 +1062,7 @@ class StackCore:
         remote: str,
         allow_rewritten: bool = False,
         *,
-        histories: RebaseHistories | None = None,
+        checks: UpstreamRebaseChecks | None = None,
     ) -> bool:
         """Move branch to its upstream if that's branch's own commits rebased
         onto parent somewhere else (e.g. by GitHub's "Rebase stack" button),
@@ -1067,15 +1075,16 @@ class StackCore:
         checked out in another worktree.
         """
         git = self.git
-        if (
-            target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten, histories=histories)
-        ) is None:
+        if (target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten, checks=checks)) is None:
             return False
         tip, upstream_tip, new_base = target
         if branch == git.current_branch():
             # Like a fast-forward, it keeps uncommitted changes, or fails
             # without touching them.
             git.reset_keep(upstream_tip)
+            # A checkout can change the attributes used when generating or applying patches.
+            if checks is not None:
+                checks.replays.clear()
         elif git.other_worktree_of(branch) is not None:
             return False
         else:
@@ -1087,12 +1096,42 @@ class StackCore:
         self.emit(events.TookUpstreamRebase(branch, f"{remote}/{branch}"))
         return True
 
-    def upstream_rebase_histories(
+    def upstream_rebase_checks(self, branches: Sequence[str], stacks: Stacks, remote: str) -> UpstreamRebaseChecks:
+        """Batch the history reads and likely replay comparisons before moving branches."""
+        git = self.git
+        walks, forks_by_range = self.upstream_rebase_ranges(branches, stacks, remote)
+        if not walks:
+            return UpstreamRebaseChecks({}, {})
+
+        plan = git.plan()
+        reads = {walk: RevList(walk) for walk in walks}
+        plan.add(ErrorBoundary(reads.values()))
+        git.execute_plan(plan)
+        histories = {walk: node.get() for walk, node in reads.items() if node.done}
+        comparisons: dict[tuple[Revisions, Revisions], CompareReplayedTrees] = {}
+        for (local_walk, upstream_walk), fork in forks_by_range.items():
+            ours, theirs = histories.get(local_walk), histories.get(upstream_walk)
+            if (
+                not ours
+                or not theirs
+                or any(len(commit.parents) > 1 for history in (ours, theirs) for commit in history)
+            ):
+                continue
+            if (node := git.replay_comparison(fork, ours[::-1], theirs[::-1])) is not None:
+                comparisons[local_walk, upstream_walk] = node
+        if comparisons:
+            plan.add(ErrorBoundary(comparisons.values()))
+            git.execute_plan(plan)
+        # Leave any failed check to the parent-first adoption, so errors surface in order.
+        return UpstreamRebaseChecks(histories, {walks: node.get() for walks, node in comparisons.items() if node.done})
+
+    def upstream_rebase_ranges(
         self, branches: Sequence[str], stacks: Stacks, remote: str
-    ) -> dict[Revisions, Node[list[Commit]]]:
-        """Read local histories and likely upstream histories together before moving branches."""
+    ) -> tuple[list[Revisions], dict[tuple[Revisions, Revisions], str]]:
+        """The histories to prefetch and the likely fork for each pair to compare."""
         git = self.git
         walks: dict[Revisions, None] = {}
+        forks_by_range: dict[tuple[Revisions, Revisions], str] = {}
         for branch in branches:
             inputs = self.upstream_rebase_inputs(branch, remote)
             if inputs is None:
@@ -1101,22 +1140,24 @@ class StackCore:
             if not is_object_id(base):
                 continue
             if not walks and not git.cacheable_history():
-                return {}
-            walks[Revisions(tip, exclude=base)] = None
-            # Prefer the newer tip when the two parent histories are linear, so a stale
-            # tracking ref doesn't make us prefetch all of the parent's newer commits.
-            # On a rewritten stack the upstream is normally the child's new base.
+                return [], {}
+            local_walk = Revisions(tip, exclude=base)
+            walks[local_walk] = None
             parent = stacks.parent(branch)
             upstream = git.rev(f"{parent}@{{upstream}}")
             local = git.rev(f"refs/heads/{parent}")
+            # Prefer the newer tip when linear. After a stack rebase the parent's upstream
+            # is normally the child's new base, but a tracking ref can also be stale.
             forks = (upstream, local)
             if upstream and local and upstream != local and git.is_ancestor(upstream, local):
                 forks = (local, upstream)
             for fork in dict.fromkeys(forks):
                 if fork is not None and git.is_ancestor(fork, upstream_tip):
-                    walks[Revisions(upstream_tip, exclude=fork)] = None
+                    upstream_walk = Revisions(upstream_tip, exclude=fork)
+                    walks[upstream_walk] = None
+                    forks_by_range[local_walk, upstream_walk] = fork
                     break
-        return {walk: RevList(walk) for walk in walks}
+        return list(walks), forks_by_range
 
     def upstream_rebase_inputs(self, branch: str, remote: str) -> tuple[str, str, str] | None:
         """The local tip, upstream tip, and recorded base if the branch might adopt its upstream."""
@@ -1137,7 +1178,7 @@ class StackCore:
         remote: str,
         allow_rewritten: bool = False,
         *,
-        histories: RebaseHistories | None = None,
+        checks: UpstreamRebaseChecks | None = None,
     ) -> tuple[str, str, str] | None:
         """Find the local tip, rebased upstream tip, and new base without moving the branch."""
         inputs = self.upstream_rebase_inputs(branch, remote)
@@ -1145,9 +1186,11 @@ class StackCore:
             return None
         tip, upstream_tip, base = inputs
         git = self.git
-        if histories and not git.cacheable_history():
-            histories = None
-        own = git.identity_counts(Revisions(tip, exclude=base), histories=histories)
+        if checks is not None and checks.histories and not git.cacheable_history():
+            checks = None
+        histories = checks.histories if checks is not None else None
+        local_walk = Revisions(tip, exclude=base)
+        own = git.identity_counts(local_walk, histories=histories)
         # The upstream may be on commits the local parent doesn't have yet,
         # e.g. main's latest, when it hasn't been fetched and fast-forwarded.
         forks = (git.merge_base(ref, upstream_tip) for ref in (f"refs/heads/{parent}", f"{parent}@{{upstream}}"))
@@ -1166,7 +1209,11 @@ class StackCore:
                 f"{remote}/{branch} may be a rebased copy of {branch}, but contains merge commits; "
                 "inspect both histories before deciding how to proceed"
             )
-        if not git.is_rebased_copy(base, tip, new_base, upstream_tip, histories=histories):
+        upstream_walk = Revisions(upstream_tip, exclude=new_base)
+        matches = checks.replays.get((local_walk, upstream_walk)) if checks is not None else None
+        if matches is None:
+            matches = git.is_rebased_copy(base, tip, new_base, upstream_tip, histories=histories)
+        if not matches:
             if allow_rewritten:
                 return None
             raise StackError(

@@ -2058,13 +2058,23 @@ class GitClient:
         if reads:
             self.execute_plan(plan)
         ours, theirs = (reads[walk].get() if walk in reads else list(reversed(known[walk])) for walk in walks)
-        if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
+        matches = self.replay_comparison(new_base, ours, theirs)
+        if matches is None:
             return False
         plan = self.plan()
-        pairs = ((source.id, expected.id) for source, expected in zip(ours, theirs, strict=True))
-        matches = plan.add(CompareReplayedTrees(parse_revision(new_base), pairs))
+        plan.add(matches)
         self.execute_plan(plan)
         return matches.get()
+
+    @staticmethod
+    def replay_comparison(
+        new_base: str, ours: Sequence[Commit], theirs: Sequence[Commit]
+    ) -> CompareReplayedTrees | None:
+        """Verify the replay of two histories in oldest-first order if their identities match."""
+        if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
+            return None
+        pairs = ((source.id, expected.id) for source, expected in zip(ours, theirs, strict=True))
+        return CompareReplayedTrees(parse_revision(new_base), pairs)
 
     @staticmethod
     def _show_push_error(error: StackError) -> None:
