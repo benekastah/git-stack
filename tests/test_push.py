@@ -889,6 +889,25 @@ def test_push_takes_a_rebase_from_the_remote(repo: Repo, client: StackClient) ->
     assert repo.config("pr1", "stackBase") == repo.git("rev-parse", "origin/main")
 
 
+def test_push_rejects_a_remote_rebase_with_matching_identities_but_different_changes(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    edit_near_on_main_then_rebase_on_forge(repo, client)
+    local_tip = repo.git("rev-parse", "pr1")
+    (repo.forge / "d").write_text("different changes\n", encoding="utf-8")
+    repo.git("add", "d", cwd=repo.forge)
+    repo.git("commit", "--quiet", "--amend", "--no-edit", cwd=repo.forge)
+    repo.git("push", "--quiet", "--force-with-lease", "origin", "pr1", cwd=repo.forge)
+    repo.git("fetch", "--quiet")
+    git_calls.clear()
+
+    with pytest.raises(StackError, match="but different changes"):
+        client.push()
+
+    assert not publication_calls(git_calls)
+    assert repo.git("rev-parse", "pr1") == local_tip
+
+
 def test_upstream_rebase_must_change_the_same_occurrence(repo: Repo, client: StackClient) -> None:
     repo.write("d", "old\nseparator\nold\n")
     repo.git("add", "d")

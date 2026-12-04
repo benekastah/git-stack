@@ -8,14 +8,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from git_client import Revisions
-from git_client.plan import IsAncestor, Map, Node, Plan, RevParse
+from git_client import Commit, Revisions
+from git_client.plan import IsAncestor, Map, Node, Plan, RevList, RevParse
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
 from git_stack.errors import BrokenStackError, StackError
 from git_stack.file_lock import file_lock
-from git_stack.git import GitClient, is_object_id
+from git_stack.git import GitClient, RebaseHistories, is_object_id
 from git_stack.stacks import Ownership, StackNode, Stacks
 
 PARENT_KEY = "stackParent"
@@ -1047,7 +1047,15 @@ class StackCore:
         git.config_unset(branch, LEGACY_PULL_IDENTITIES_KEY)
         raise StackError(f"pulling upstream commits into {branch} failed; see git's output above")
 
-    def take_upstream_rebase(self, branch: str, parent: str, remote: str, allow_rewritten: bool = False) -> bool:
+    def take_upstream_rebase(
+        self,
+        branch: str,
+        parent: str,
+        remote: str,
+        allow_rewritten: bool = False,
+        *,
+        histories: RebaseHistories | None = None,
+    ) -> bool:
         """Move branch to its upstream if that's branch's own commits rebased
         onto parent somewhere else (e.g. by GitHub's "Rebase stack" button),
         so they're neither pulled in again nor pushed over. Its base becomes
@@ -1059,7 +1067,9 @@ class StackCore:
         checked out in another worktree.
         """
         git = self.git
-        if (target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten)) is None:
+        if (
+            target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten, histories=histories)
+        ) is None:
             return False
         tip, upstream_tip, new_base = target
         if branch == git.current_branch():
@@ -1077,10 +1087,33 @@ class StackCore:
         self.emit(events.TookUpstreamRebase(branch, f"{remote}/{branch}"))
         return True
 
-    def upstream_rebase_target(
-        self, branch: str, parent: str, remote: str, allow_rewritten: bool = False
-    ) -> tuple[str, str, str] | None:
-        """Find the local tip, rebased upstream tip, and new base without moving the branch."""
+    def upstream_rebase_histories(
+        self, branches: Sequence[str], stacks: Stacks, remote: str
+    ) -> dict[Revisions, Node[list[Commit]]]:
+        """Read local histories and likely upstream histories together before moving branches."""
+        git = self.git
+        walks: dict[Revisions, None] = {}
+        for branch in branches:
+            inputs = self.upstream_rebase_inputs(branch, remote)
+            if inputs is None:
+                continue
+            tip, upstream_tip, base = inputs
+            if not is_object_id(base):
+                continue
+            if not walks and not git.cacheable_history():
+                return {}
+            walks[Revisions(tip, exclude=base)] = None
+            # On a rebased stack, the parent's upstream is normally the child's new base.
+            # If the actual check chooses a different fork, it reads that history as usual.
+            parent = stacks.parent(branch)
+            for ref in (f"{parent}@{{upstream}}", f"refs/heads/{parent}"):
+                if (fork := git.rev(ref)) is not None and git.is_ancestor(fork, upstream_tip):
+                    walks[Revisions(upstream_tip, exclude=fork)] = None
+                    break
+        return {walk: RevList(walk) for walk in walks}
+
+    def upstream_rebase_inputs(self, branch: str, remote: str) -> tuple[str, str, str] | None:
+        """The local tip, upstream tip, and recorded base if the branch might adopt its upstream."""
         git = self.git
         if not git.tracks_same_name(branch, remote):
             return None
@@ -1089,12 +1122,36 @@ class StackCore:
         base = git.config_get(branch, BASE_KEY)
         if upstream_tip in (None, tip) or base is None or git.config_get(branch, PULLED_KEY) != tip:
             return None
-        own = git.identity_counts(Revisions(tip, exclude=base))
+        return tip, upstream_tip, base
+
+    def upstream_rebase_target(
+        self,
+        branch: str,
+        parent: str,
+        remote: str,
+        allow_rewritten: bool = False,
+        *,
+        histories: RebaseHistories | None = None,
+    ) -> tuple[str, str, str] | None:
+        """Find the local tip, rebased upstream tip, and new base without moving the branch."""
+        inputs = self.upstream_rebase_inputs(branch, remote)
+        if inputs is None:
+            return None
+        tip, upstream_tip, base = inputs
+        git = self.git
+        if histories and not git.cacheable_history():
+            histories = None
+        own = git.identity_counts(Revisions(tip, exclude=base), histories=histories)
         # The upstream may be on commits the local parent doesn't have yet,
         # e.g. main's latest, when it hasn't been fetched and fast-forwarded.
         forks = (git.merge_base(ref, upstream_tip) for ref in (f"refs/heads/{parent}", f"{parent}@{{upstream}}"))
         new_base = next(
-            (f for f in forks if f and git.identity_counts(Revisions(upstream_tip, exclude=f)) == own), None
+            (
+                f
+                for f in forks
+                if f and git.identity_counts(Revisions(upstream_tip, exclude=f), histories=histories) == own
+            ),
+            None,
         )
         if not own or new_base is None:
             return None
@@ -1103,7 +1160,7 @@ class StackCore:
                 f"{remote}/{branch} may be a rebased copy of {branch}, but contains merge commits; "
                 "inspect both histories before deciding how to proceed"
             )
-        if not git.is_rebased_copy(base, tip, new_base, upstream_tip):
+        if not git.is_rebased_copy(base, tip, new_base, upstream_tip, histories=histories):
             if allow_rewritten:
                 return None
             raise StackError(

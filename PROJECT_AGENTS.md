@@ -68,7 +68,10 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication. Branch containment uses trees and ancestry when they prove a
+  publication. Push batches commit history reads before adopting upstream
+  rebases and reuses answers for the exact commit ranges it verifies. Branch
+  adoption proceeds parent first, choosing the fork from the current refs.
+  Branch containment uses trees and ancestry when they prove a
   fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config
   operations. Each branch config write runs in its own Plan through `WriteConfig`,

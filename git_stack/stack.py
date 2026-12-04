@@ -13,7 +13,7 @@ from typing import Concatenate
 
 from git_client import PushResult as GitPushResult
 from git_client import PushStatus
-from git_client.plan import Plan
+from git_client.plan import ErrorBoundary, Plan
 from git_client.plan.github import GitHubQueryError
 
 from git_stack import events
@@ -3633,8 +3633,14 @@ class StackClient(StackCore):
     ) -> list[str]:
         remaining = self.skip_merged(branches, stacks, adapter)
         if not force:
+            reads = self.upstream_rebase_histories(remaining, stacks, remote)
+            if reads:
+                plan = self.git.plan()
+                plan.add(ErrorBoundary(reads.values()))
+                self.git.execute_plan(plan)
+            histories = {walk: node.get() for walk, node in reads.items() if node.done}
             for branch in remaining:
-                self.take_upstream_rebase(branch, stacks.parent(branch), remote)
+                self.take_upstream_rebase(branch, stacks.parent(branch), remote, histories=histories)
         return remaining
 
     def restack_work_for_push(self, branches: list[str], stacks: Stacks) -> None:

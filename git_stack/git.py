@@ -112,6 +112,10 @@ from git_stack.git_command import ProcessEnv, find_git
 from git_stack.performance import active_timeline, record_phase
 
 DEFAULT_REMOTE = "origin"
+
+type RebaseHistories = Mapping[Revisions, list[Commit]]
+"""Prefetched histories keyed by commit ranges, newest commit first."""
+
 # The git commands git-stack runs that never move a ref or HEAD, or change a
 # branch's upstream, so the ref snapshot (see GitClient.snapshot) outlives them.
 # See changes_refs for a few more.
@@ -2035,21 +2039,25 @@ class GitClient:
     def _patch_id_node(spec: CommitPatches | DiffPatch) -> Callable[[], PatchIdNode]:
         return lambda: PatchIdNode(spec)
 
-    def identity_counts(self, revisions: Revisions) -> Counter[str]:
+    def identity_counts(self, revisions: Revisions, *, histories: RebaseHistories | None = None) -> Counter[str]:
         """Count commit identities, including repeated author, date and subject."""
-        commits = self._read(RevList(revisions))
+        commits = histories.get(revisions) if histories is not None else None
+        if commits is None:
+            commits = self._read(RevList(revisions))
         return Counter(_identity(commit) for commit in commits)
 
-    def is_rebased_copy(self, base: str, tip: str, new_base: str, new_tip: str) -> bool:
+    def is_rebased_copy(
+        self, base: str, tip: str, new_base: str, new_tip: str, *, histories: RebaseHistories | None = None
+    ) -> bool:
         """Compare an upstream history with replaying our commits into an isolated index."""
 
         plan = self.plan()
-        histories = [
-            plan.add(RevList(Revisions(parse_revision(head), exclude=parse_revision(upstream)), reverse=True))
-            for upstream, head in ((base, tip), (new_base, new_tip))
-        ]
-        self.execute_plan(plan)
-        ours, theirs = (history.get() for history in histories)
+        walks = (Revisions(tip, exclude=base), Revisions(new_tip, exclude=new_base))
+        known: RebaseHistories = {} if histories is None else histories
+        reads = {walk: plan.add(RevList(walk, reverse=True)) for walk in dict.fromkeys(walks) if walk not in known}
+        if reads:
+            self.execute_plan(plan)
+        ours, theirs = (reads[walk].get() if walk in reads else list(reversed(known[walk])) for walk in walks)
         if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
             return False
         plan = self.plan()
