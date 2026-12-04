@@ -1103,11 +1103,17 @@ class StackCore:
             if not walks and not git.cacheable_history():
                 return {}
             walks[Revisions(tip, exclude=base)] = None
-            # On a rebased stack, the parent's upstream is normally the child's new base.
-            # If the actual check chooses a different fork, it reads that history as usual.
+            # Prefer the newer tip when the two parent histories are linear, so a stale
+            # tracking ref doesn't make us prefetch all of the parent's newer commits.
+            # On a rewritten stack the upstream is normally the child's new base.
             parent = stacks.parent(branch)
-            for ref in (f"{parent}@{{upstream}}", f"refs/heads/{parent}"):
-                if (fork := git.rev(ref)) is not None and git.is_ancestor(fork, upstream_tip):
+            upstream = git.rev(f"{parent}@{{upstream}}")
+            local = git.rev(f"refs/heads/{parent}")
+            forks = (upstream, local)
+            if upstream and local and upstream != local and git.is_ancestor(upstream, local):
+                forks = (local, upstream)
+            for fork in dict.fromkeys(forks):
+                if fork is not None and git.is_ancestor(fork, upstream_tip):
                     walks[Revisions(upstream_tip, exclude=fork)] = None
                     break
         return {walk: RevList(walk) for walk in walks}

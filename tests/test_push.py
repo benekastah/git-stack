@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from git_client import PushDestination, PushRef, PushStatus
+from git_client import PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
 
 from git_stack import events
@@ -887,6 +887,32 @@ def test_push_takes_a_rebase_from_the_remote(repo: Repo, client: StackClient) ->
 
     assert repo.git("rev-parse", "pr1") == rebased == repo.git("rev-parse", "pr1", cwd=repo.origin)
     assert repo.config("pr1", "stackBase") == repo.git("rev-parse", "origin/main")
+
+
+def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_behind(
+    repo: Repo, client: StackClient
+) -> None:
+    client.branch("topic")
+    repo.commit("a", "topic\n", "topic work")
+    client.push()
+    old_tip = repo.git("rev-parse", "topic")
+    old_base = repo.git("rev-parse", "origin/main")
+    repo.git("switch", "main")
+    repo.commit("b", "new trunk work\n", "move local trunk")
+    new_base = repo.git("rev-parse", "main")
+    repo.git("switch", "--detach", "main")
+    repo.git("cherry-pick", old_tip)
+    new_tip = repo.git("rev-parse", "HEAD")
+    repo.git("push", "--force-with-lease", "origin", "HEAD:refs/heads/topic")
+    repo.git("switch", "topic")
+
+    with client.git.snapshot():
+        histories = client.upstream_rebase_histories(["topic"], client.stacks(), "origin")
+
+    assert set(histories) == {Revisions(old_tip, exclude=old_base), Revisions(new_tip, exclude=new_base)}
+    client.push()
+    assert repo.git("rev-parse", "topic") == new_tip
+    assert repo.config("topic", "stackBase") == new_base
 
 
 def test_push_rejects_a_remote_rebase_with_matching_identities_but_different_changes(
