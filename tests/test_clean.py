@@ -213,6 +213,31 @@ def test_clean_dry_run_lists_cleanup_even_when_remote_has_new_commits(
         assert repo.config(branch, "stackParent") == "main"
 
 
+def test_clean_dry_run_shares_patches_for_overlapping_history_walks(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    original = "".join(f"line {n}\n" for n in range(20))
+    repo.commit("a", original, "common base")
+    for branch, line in (("first", 2), ("second", 15)):
+        repo.git("switch", "--quiet", "main")
+        client.branch(branch)
+        repo.commit("a", original.replace(f"line {line}\n", f"{branch}\n"), branch)
+    repo.git("switch", "--quiet", "main")
+    repo.git("cherry-pick", "-x", "first", "second")
+    # Further edits to both hunks mean only patch history proves the branches landed.
+    landed = (repo.path / "a").read_text(encoding="utf-8")
+    repo.commit("a", landed.replace("first", "edited first").replace("second", "edited second"), "edit both hunks")
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run")
+
+    assert "Would untrack first (merged into main)" in result.stdout
+    assert "Would untrack second (merged into main)" in result.stdout
+    walks = [call for call in git_calls if call[0] == "log" and "--full-diff" in call]
+    assert len(walks) >= 2
+    assert all("--no-patch" in call for call in walks)
+
+
 def test_clean_no_verify_skips_hook_when_deleting_merged_remote_branch(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     client.push()
