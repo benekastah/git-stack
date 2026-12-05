@@ -54,10 +54,11 @@ def kill_tree(process: subprocess.Popen[str]) -> None:
     process.kill()
 
 
-PROCESS_TIMEOUT = 25
-"""Seconds the tests give a process they start, or a thread they wait for, before failing: far over
-how long one takes, even on CI's slowest system, and under conftest.HANG_TIMEOUT, so a deadlock
-fails with what the process printed before fail_hung_test ends the whole test."""
+PROCESS_TIMEOUT = 40
+"""Seconds the tests give a process they start, or a thread they wait for, when only a hang would
+keep it from finishing: far over how long one takes, even on CI's slowest system, and under
+conftest.HANG_TIMEOUT, so a deadlock fails with what the process printed before fail_hung_test
+ends the whole test."""
 
 
 def run_process(args: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
