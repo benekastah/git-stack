@@ -58,6 +58,14 @@ integration can be reconfigured down to one source, and a group with one eligibl
 from one, so only creating one by naming its sources can't. It should be valid to make an integration
 branch with a single source.
 
+## The macOS and Windows test shards are near their time limit
+
+Over five runs on main, a test shard took up to 246s on Windows and 230s on macOS, and earlier
+runs up to 263s, against the 5-minute limit AGENTS.md allows. That's past its "over about 4
+minutes" point for splitting a system's tests into more shards, and a slow runner (they vary by up
+to 2 times) can hit the limit. Speed the tests up, or raise `test_shards_macos` and
+`test_shards_windows` (see "Tests and checks" in AGENTS.md).
+
 ## Commands start processes for every branch, many of them one at a time
 
 The operation tests exercise stacks of 1, 3 and 10 branches. On the largest,

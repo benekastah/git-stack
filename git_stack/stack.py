@@ -3840,8 +3840,10 @@ class StackClient(StackCore):
         # complete one-to-one match before suggesting any literal destination.
         # Nothing here reads a destination's `done`: each ref is judged by its
         # own row, and a rollback needs a row with a known outcome for every
-        # planned ref, so a stray `Done` (a pre-push hook's output, or a
-        # destination that printed no `To` line) can't change the outcome.
+        # planned ref, so a stray `Done` (e.g. a pre-push hook's output) can't
+        # change the outcome. A destination that printed no `To` line (only
+        # with --quiet or nothing to push, which these pushes never use) would
+        # be missing, which makes the match incomplete.
         complete = configured == reported and len(configured) == len(urls)
         details: list[str] = []
         repairs: list[PushRepair] = []

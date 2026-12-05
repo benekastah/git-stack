@@ -48,7 +48,8 @@ HANG_TIMEOUT = 60
 seconds on a laptop, and CI's Windows runners are about 6 times slower, and vary by up to 2
 times), and over helpers.PROCESS_TIMEOUT, whose failure says more; and short enough that a hang
 reports itself inside CI's time limits (3 minutes for the Linux test and coverage jobs, which take
-about 2) rather than being cut off with them."""
+about 2) rather than being cut off with them. A hang late in coverage has only a few seconds to
+spare, so raising that job's limit or growing its run means revisiting this."""
 LARGE_HANG_TIMEOUT = 25 * 60
 """HANG_TIMEOUT for the tests marked large, under large.yml's job limit."""
 
