@@ -305,6 +305,20 @@ previewed writes, and it would all be replaced anyway.)
    `restack`, then the rest. Done when no command calls a value-returning method: they, `Evidence`,
    and the snapshot's invalidation (`_ran`) go, and only the CLI executes.
 
+**Push, in phases.** A push does GitHub writes on both sides of the git push (`retarget_before_push`
+before it; `open_pull_requests` and `adapter.after_push` after), which have no nodes yet, so until
+py-git-client has them a push with pull requests executes at least three times. Each phase lowers
+the count and is a commit of its own:
+
+- A. Its per-branch reads as node-returning methods, in one execution: the ref resolves, ancestry
+  and `remembered` checks of `ensure_remote_branches_ours`, `push_refspecs`, `recorded_base` and the
+  unpulled-commits checks (91 plans for 10 branches to about 10).
+- B. `record_pulled_tips`'s config writes as nodes after the `Push`, in its execution.
+- C. In py-git-client: GitHub write nodes (the `createPullRequest` and description mutations,
+  retargets, the stacks `POST`) through the transport `GitHubQueries` uses.
+- D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
+  their own step after it.
+
 Done already: `info`'s colour query and an integration push's clean-worktree check no longer run in
 threads beside other work (overlapping them again is for their commands' conversions, as
 `ConfigColorbool` and a status node beside the `GitHubQueries` nodes). The two threads left,
