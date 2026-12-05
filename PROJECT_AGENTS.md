@@ -66,8 +66,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   Batch the orphan checks and do read-only rebuild preflight before the live
   push protection checks. Keep live protection ahead of writes.
   Push scopes PR discovery to the selection, including group members needed
-  for full PR descriptions. For an integration push, run the status check
-  alongside initial GitHub discovery and join before preparing the push.
+  for full PR descriptions. An integration push checks the worktree is
+  clean after the destination checks, before preparing the push.
   Push and sync can reuse the API's default for a single github.com repository
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
@@ -89,8 +89,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   write goes through py-git-client, which answers in process where it can. Sync and
   pull run Git operations through Plan nodes, including reads outside the batched
   merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
-  reference caches live in `GitClient`. Text `info` overlaps the color query with
-  collecting branches.
+  reference caches live in `GitClient`. git-stack starts no threads of its own for
+  overlapping work: that's for nodes of the command's plan (docs/plan-port.md).
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with

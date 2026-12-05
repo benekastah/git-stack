@@ -291,14 +291,21 @@ values: each adds its node and executes the plan, which resumes, running only wh
    `_command_plan` forks go. A client for another worktree (`at`) adds its nodes to the same plan
    through `WithGit`.
 2. `use_sync_plan` goes: sync's network plan is the command's plan.
-3. The threads become nodes: `info`'s branch-status workers (`StackClient.info`, which has a plan path
-   already), the push destination probes (`GitClient` default-branch checks: `LsRemote`), `info`'s
-   colour query (`ConfigColorbool`, beside the rest of `info`), and sync's clean-worktree check beside
-   GitHub discovery (`stack.py`, a status node beside `GitHubQueries` nodes). GitHub writes have no
-   nodes yet: they stay between checkpoints, a library gap to report.
-4. Reads in a command plan while `Evidence` is active need an evidence key (an assert says so):
+3. No threads of git-stack's own. `info`'s colour query and an integration push's clean-worktree
+   check, which ran beside other work in a thread, now run after it (done; overlapping them again is
+   for stage 2, as `ConfigColorbool` and a status node beside the `GitHubQueries` nodes). The two
+   left, `info`'s branch-status workers (`StackClient.info`) and the push destination probes
+   (`GitClient`'s default-branch checks), already run without threads under a command plan, so they
+   go with step 1's fallbacks. GitHub writes have no nodes yet: they stay between checkpoints, a
+   library gap to report.
+4. Making the plan required changes what a checkpoint does, in `GitClient` itself: a write a caller
+   expects may fail (and catches) must be marked as handled (`on_failure`), as reads and config writes
+   are under a command plan today, or the next checkpoint retries it; and a node executed with
+   `dry_run=True` stays pending, so the next real checkpoint would make it (why `fetch_refs` keeps a
+   preview in a plan of its own today): a dry run must be the whole command's.
+5. Reads in a command plan while `Evidence` is active need an evidence key (an assert says so):
    give the remaining reads keys, or retire `Evidence` where the read becomes a node of the plan.
-5. The tests make a plan for each `GitClient` and `StackClient` they build (a fixture).
+6. The tests make a plan for each `GitClient` and `StackClient` they build (a fixture).
 
 Watch the cost of executing a growing plan again and again on the large-repository tests
 (`dev.py large-tests`): if resuming scans every node, a long command pays for it, and py-git-client

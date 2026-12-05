@@ -9,7 +9,6 @@ from git_client.plan import PatchId, Plan
 
 from git_stack import events
 from git_stack.adapters.github import GitHubAdapter
-from git_stack.commands import info
 from git_stack.core import CURRENT_GROUP
 from git_stack.errors import StackError
 from git_stack.stack import BranchInfo, BranchStatus, StackClient
@@ -365,29 +364,6 @@ def test_info_reads_its_settings_with_the_config(repo: Repo, git_calls: list[Git
     )
 
     assert [call[:2] for call in git_calls if call[0] == "config"] == [["config", "--get-colorbool"]]
-
-
-def test_info_overlaps_color_lookup_with_collecting_branches(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo.make_stack()
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    collecting, checking_color = Event(), Event()
-    original = StackClient.info
-
-    def color(_stack: StackClient) -> bool:
-        checking_color.set()
-        assert collecting.wait(timeout=3)
-        return True
-
-    def collect(
-        stack: StackClient, branches: list[str], groups: list[str], *, offline: bool, current: bool, count_lines: bool
-    ) -> list[BranchInfo]:
-        collecting.set()
-        assert checking_color.wait(timeout=3)
-        return original(stack, branches, groups, offline=offline, current=current, count_lines=count_lines)
-
-    monkeypatch.setattr(info, "use_color", color)
-    monkeypatch.setattr(StackClient, "info", collect)
-    assert "\033[" in repo.stack("info").stdout
 
 
 @pytest.mark.parametrize("no_color", [None, "1"])

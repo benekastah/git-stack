@@ -5,7 +5,6 @@ import shlex
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from itertools import takewhile
 from pathlib import Path
@@ -3586,23 +3585,17 @@ class StackClient(StackCore):
         if isinstance(adapter, GitHubAdapter):
             adapter.command_plan = plan
             adapter.fetch_dry_run = preview
-        check_worktree = bool(selection.integrations)
-        # Status reads the checkout. Discovery may fetch objects, but leaves
-        # the checkout and index alone. Report destination errors first.
-        executor = ThreadPoolExecutor(max_workers=1) if check_worktree and isinstance(adapter, GitHubAdapter) else None
-        with executor if executor is not None else nullcontext():
-            worktree = executor.submit(self.ensure_clean_worktree) if executor is not None else None
-            self.ensure_adapter_available(adapter)
-            known_default = (
-                adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
-            )
-            self.ensure_sync_destination(
-                selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
-            )
-            if worktree is not None:
-                worktree.result()
-            elif check_worktree:
-                self.ensure_clean_worktree()
+        self.ensure_adapter_available(adapter)
+        known_default = adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
+        self.ensure_sync_destination(
+            selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
+        )
+        # After the destination checks, whose errors come first. It reads the
+        # checkout, which GitHub discovery leaves alone; it could overlap with
+        # it as nodes of the command's plan (docs/plan-port.md, "One plan,
+        # passed in"), not in a thread of git-stack's own.
+        if selection.integrations:
+            self.ensure_clean_worktree()
         return adapter
 
     def prepare_push(
