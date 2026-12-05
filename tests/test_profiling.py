@@ -239,3 +239,23 @@ def test_sampling_runs_nothing_if_sudo_refuses(
     assert result.stdout == ""
     assert "sudo refused" in result.stderr
     assert not (tmp_path / "sampler.log").exists()
+
+
+def test_a_command_runs_unprofiled_under_another_profiler(
+    repo: Repo, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python allows one profiler at a time, so inside one already running (e.g. a script that
+    calls git-stack, profiled itself), the command still runs, and says it wasn't profiled."""
+    repo.make_stack()
+    plain = repo.stack("show-stack", "pr2").stdout
+    monkeypatch.setenv("GIT_STACK_PROFILE", str(tmp_path / "profiles"))
+    outer = cProfile.Profile()
+    outer.enable()
+    try:
+        result = repo.stack("show-stack", "pr2")
+    finally:
+        outer.disable()
+
+    assert result.stdout == plain
+    assert "another profiler is running" in result.stderr
+    assert profiles(tmp_path / "profiles") == []

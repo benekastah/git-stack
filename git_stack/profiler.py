@@ -118,7 +118,12 @@ def profiled(directory: pathlib.Path, command: str, environ: Mapping[str, str]) 
     own."""
     path = profile_path(directory, command)
     profile = cProfile.Profile()
-    profile.enable()
+    try:
+        profile.enable()
+    except ValueError:  # Python runs one profiler at a time
+        print("git stack: not profiled: another profiler is running in this process", file=sys.stderr)
+        yield
+        return
     try:
         yield
     finally:
