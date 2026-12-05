@@ -310,14 +310,31 @@ before it; `open_pull_requests` and `adapter.after_push` after), which have no n
 py-git-client has them a push with pull requests executes at least three times. Each phase lowers
 the count and is a commit of its own:
 
-- A. Its per-branch reads as node-returning methods, in one execution: the ref resolves, ancestry
-  and `remembered` checks of `ensure_remote_branches_ours`, `push_refspecs`, `recorded_base` and the
-  unpulled-commits checks (91 plans for 10 branches to about 10).
+- A. Its classification, shared with `clean` and `sync`. Before pushing, push leaves out branches
+  that landed (`skip_merged`), the same merge classification `clean` and `sync` make; its 42 plans
+  for 10 branches are that, one branch at a time: `classify_together` asks only the branches whose
+  parent moved, and `skip_merged` then asks each of the rest alone. One method asks the merge states
+  of a set of (branch, parent) pairs together, through `Evidence` (below), and `clean_merge_states`,
+  `classify_together` and `skip_merged` all use it, so the classification is written once. Then the
+  rest of its per-branch reads, as nodes: the ref resolves of `ensure_remote_branches_ours`,
+  `push_refspecs` and `recorded_base`.
 - B. `record_pulled_tips`'s config writes as nodes after the `Push`, in its execution.
 - C. In py-git-client: GitHub write nodes (the `createPullRequest` and description mutations,
   retargets, the stacks `POST`) through the transport `GitHubQueries` uses.
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
+
+**Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
+landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a
+command's plan through `Evidence` (`git_stack/evidence.py`), not rewritten as `Map`s by hand.
+`evidence.add_checks(plan, ...)` adds each check to the plan as a `Map`; run, it calls the ordinary
+check function with its reads answered from the plan's results, and where a read isn't answered yet,
+the read joins the plan as a node and the check runs again once it is, so a round's reads are asked
+for every check at once. That's what stays; what goes is `ask()` making and executing plans of its
+own. The check cache, which a check reads and writes, is read once and written when the command
+ends (`StackCore.flush_checks`), so a check inside a `Map` writes nothing but memory. Simple checks
+and reads (a conflict check, a ref resolve) are written as nodes directly, where a converted command
+needs them.
 
 Done already: `info`'s colour query and an integration push's clean-worktree check no longer run in
 threads beside other work (overlapping them again is for their commands' conversions, as
