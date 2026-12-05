@@ -13,6 +13,7 @@ so profiling can stay on, and a slow command's profile is there to look at after
 import contextlib
 import cProfile
 import datetime
+import math
 import os
 import pathlib
 import re
@@ -58,11 +59,18 @@ def sampling(environ: Mapping[str, str]) -> bool:
 
 def max_bytes(environ: Mapping[str, str]) -> int:
     value = environ.get(MAX_MB_ENV, "")
+    if not value:
+        return DEFAULT_MAX_MB * 1_000_000
     try:
-        megabytes = float(value) if value else DEFAULT_MAX_MB
+        megabytes = float(value)
     except ValueError:
-        print(f"git stack: {MAX_MB_ENV}={value!r} isn't a number; keeping {DEFAULT_MAX_MB} MB", file=sys.stderr)
-        megabytes = DEFAULT_MAX_MB
+        megabytes = math.nan
+    if not 0 <= megabytes < math.inf:
+        print(
+            f"git stack: {MAX_MB_ENV}={value!r} isn't a number of megabytes; keeping {DEFAULT_MAX_MB}",
+            file=sys.stderr,
+        )
+        return DEFAULT_MAX_MB * 1_000_000
     return int(megabytes * 1_000_000)
 
 
@@ -74,21 +82,25 @@ def profile_path(directory: pathlib.Path, command: str) -> pathlib.Path:
     return directory / f"{started:%Y-%m-%d}" / f"{command}-{started:%H%M%S}-{os.getpid()}.prof"
 
 
-def prune(directory: pathlib.Path, limit: int) -> None:
+def prune(directory: pathlib.Path, limit: int, keep: pathlib.Path | None = None) -> None:
     """Delete the oldest profiles in directory's day directories until the rest take no more
-    than limit bytes, then the day directories it emptied. Only names this module gives are
-    touched; another process may be pruning too, so a file already gone is fine."""
+    than limit bytes, then the day directories it emptied, but never keep (the profile just
+    written, whose path the command prints). Only names this module gives are touched; another
+    process may be pruning too, so a file already gone is fine."""
     profiles: list[tuple[float, int, pathlib.Path]] = []
     with contextlib.suppress(OSError):
         for day in directory.iterdir():
             if not _DAY.fullmatch(day.name) or not day.is_dir():
                 continue
             for path in day.iterdir():
-                if _PROFILE.fullmatch(path.name):
+                if _PROFILE.fullmatch(path.name) and path != keep:
                     with contextlib.suppress(OSError):
                         status = path.stat()
                         profiles.append((status.st_mtime, status.st_size, path))
     total = sum(size for _, size, _ in profiles)
+    if keep is not None:
+        with contextlib.suppress(OSError):
+            total += keep.stat().st_size
     for _, size, path in sorted(profiles):
         if total <= limit:
             break
@@ -117,7 +129,7 @@ def profiled(directory: pathlib.Path, command: str, environ: Mapping[str, str]) 
         except OSError as error:
             print(f"git stack: couldn't write the profile to {path}: {error}", file=sys.stderr)
         else:
-            prune(directory, max_bytes(environ))
+            prune(directory, max_bytes(environ), keep=path)
             print(f"git stack: wrote the profile to {path}", file=sys.stderr)
 
 
@@ -151,7 +163,7 @@ def run_sampled(argv: list[str], directory: pathlib.Path, command: str, environ:
         status = child.wait()
         profiled_ok = sampler.wait() == 0
     if profiled_ok:
-        prune(directory, max_bytes(environ))
+        prune(directory, max_bytes(environ), keep=path)
         print(f"git stack: wrote the profile to {path}", file=sys.stderr)
     else:
         print(f"git stack: the sampling profiler failed; see its output above ({path})", file=sys.stderr)

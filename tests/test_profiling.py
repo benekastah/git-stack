@@ -158,14 +158,25 @@ def test_a_command_keeps_the_profiles_under_git_stack_profile_max_mb(
     assert profile.name.startswith("parent-")
 
 
-@pytest.mark.parametrize(("value", "expected"), [("", 100_000_000), ("2", 2_000_000), ("0.5", 500_000)])
+@pytest.mark.parametrize(("value", "expected"), [("", 100_000_000), ("2", 2_000_000), ("0.5", 500_000), ("0", 0)])
 def test_max_bytes(value: str, expected: int) -> None:
     assert profiler.max_bytes({"GIT_STACK_PROFILE_MAX_MB": value} if value else {}) == expected
 
 
-def test_a_max_that_isnt_a_number_keeps_the_default(capsys: pytest.CaptureFixture[str]) -> None:
-    assert profiler.max_bytes({"GIT_STACK_PROFILE_MAX_MB": "lots"}) == 100_000_000
-    assert "isn't a number" in capsys.readouterr().err
+@pytest.mark.parametrize("value", ["lots", "-1", "inf", "nan"])
+def test_a_max_that_isnt_a_size_keeps_the_default(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert profiler.max_bytes({"GIT_STACK_PROFILE_MAX_MB": value}) == 100_000_000
+    assert "isn't a number of megabytes" in capsys.readouterr().err
+
+
+def test_pruning_keeps_the_profile_just_written(tmp_path: pathlib.Path) -> None:
+    older = make_profile(tmp_path, "2026-01-01", "sync-090000-1.prof", 400, age=1)
+    written = make_profile(tmp_path, "2026-01-02", "info-090000-2.prof", 400, age=2)
+
+    profiler.prune(tmp_path, 0, keep=written)
+
+    assert profiles(tmp_path) == [written]
+    assert not older.exists()
 
 
 @pytest.fixture
