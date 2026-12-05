@@ -270,6 +270,51 @@ reads and the fetch, with `--dry-run` printing it (the first two commits of `syn
 blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
 same plan, with the checkout restored last; (5) the full dry run, carrying predicted ref updates through the subsequent reads and decisions.
 
+## One plan, passed in
+
+(The maintainer's rule, for every command, not only the ported ones.) A command has one Plan,
+which the CLI makes and passes down. Every internal function that runs git takes that plan and adds
+its nodes to it; none makes a Plan of its own or executes one, and none branches on whether it was
+given one. git-stack starts no threads of its own either: work that should overlap (a branch's
+status checks, remote probes, the colour query, GitHub reads beside git's) is nodes in the plan, whose
+rounds run them in parallel. Today 86 of `GitClient`'s methods make or join a plan and execute it,
+reached from 218 call sites; `GitClient.plan()`, `_read`, `_write_config`, `use_command_plan`,
+`use_sync_plan` and `Evidence` exist to bridge the two worlds, and each has an `if a command plan …
+else Plan(...)` fork.
+
+**Stage 1: one plan per command, executed in checkpoints.** The CLI makes the command's plan and
+gives it to `StackClient`, which gives it to `GitClient`, which requires it. Methods still return
+values: each adds its node and executes the plan, which resumes, running only what's new (see
+`Plan.execute`), so a command's reads and writes are checkpoints of one plan.
+
+1. `GitClient(plan=...)`, required; `plan()`'s `Plan(self._git)` fallback, `use_command_plan` and the
+   `_command_plan` forks go. A client for another worktree (`at`) adds its nodes to the same plan
+   through `WithGit`.
+2. `use_sync_plan` goes: sync's network plan is the command's plan.
+3. The threads become nodes: `info`'s branch-status workers (`StackClient.info`, which has a plan path
+   already), the push destination probes (`GitClient` default-branch checks: `LsRemote`), `info`'s
+   colour query (`ConfigColorbool`, beside the rest of `info`), and sync's clean-worktree check beside
+   GitHub discovery (`stack.py`, a status node beside `GitHubQueries` nodes). GitHub writes have no
+   nodes yet: they stay between checkpoints, a library gap to report.
+4. Reads in a command plan while `Evidence` is active need an evidence key (an assert says so):
+   give the remaining reads keys, or retire `Evidence` where the read becomes a node of the plan.
+5. The tests make a plan for each `GitClient` and `StackClient` they build (a fixture).
+
+Watch the cost of executing a growing plan again and again on the large-repository tests
+(`dev.py large-tests`): if resuming scans every node, a long command pays for it, and py-git-client
+should know.
+
+**Stage 2: methods that return nodes.** For the reads a command makes per branch (`rev`,
+`is_ancestor`, `config_get`, the landed checks) and the config writes, add a form that takes the plan
+and returns the node, and convert callers command by command, their decisions becoming `Map`s:
+`push` first (a 10-branch push executes 91 plans, nearly all one node: 42 from `remembered` checks,
+20 config writes in `record_pulled_tips`, and 30 ref resolves in `ensure_remote_branches_ours`,
+`push_refspecs` and `recorded_base`), then `sync`, `clean` and `restack`. A value-returning method
+stays only while a caller needs it.
+
+**Stage 3: no method executes.** Once no command uses the value-returning forms, they go, and only the
+CLI executes the command's plan; `Evidence` and the snapshot's invalidation (`_ran`) go with them.
+
 ## Push preview
 
 `push --dry-run` puts Git's atomic dry-run porcelain report on the Plan, using the
