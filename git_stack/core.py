@@ -4,7 +4,7 @@ import functools
 import shlex
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -631,9 +631,12 @@ class StackCore:
 
     def flush_checks(self) -> None:
         """Write what the command's checks learned to the check cache, for the
-        branches still tracked: once, when the command ends (see CheckCache)."""
+        branches still tracked: once, when the command ends (see CheckCache).
+        It never raises: it runs as a command ends, maybe on its way out with an
+        error of its own, and not writing only means checking again."""
         if self._checks is not None:
-            self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
+            with suppress(StackError):
+                self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
 
     @contextmanager
     def read_only_checks(self) -> Generator[None]:
