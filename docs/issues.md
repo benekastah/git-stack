@@ -58,23 +58,6 @@ integration can be reconfigured down to one source, and a group with one eligibl
 from one, so only creating one by naming its sources can't. It should be valid to make an integration
 branch with a single source.
 
-## A push URL that failed outright can look finished
-
-When a remote has several push URLs and the push fails, git-stack reports each
-destination from py-git-client's parse of `git push --porcelain`, which takes a
-destination's report as finished when Git prints `Done` after it. Git ends a
-destination that failed outright (e.g. with an unpacker error) without `Done`,
-but a later destination that succeeds can print a bare `Done` that completes the
-earlier one's report too. git-stack then takes that report as finished: the
-error's partial-publication summary can list that destination's refs as
-updated, rejected or up to date rather than uncertain, and it can offer a
-rollback command for it. The command's leases still require the tips Git
-reported, so it fails rather than overwrite anything else, but it suggests
-undoing an update that may never have happened. This predates pinning
-py-git-client e599be1, which only documents it. git-stack never passes
-`--quiet` to `git push`, so the related problem the library also documents
-(Git leaving successful destinations out of the report) doesn't apply.
-
 ## Commands start processes for every branch, many of them one at a time
 
 The operation tests exercise stacks of 1, 3 and 10 branches. On the largest,

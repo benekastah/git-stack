@@ -3838,6 +3838,11 @@ class StackClient(StackCore):
         by_url = {destination.url: destination for destination in result.destinations}
         # Git can redact user information in its displayed URLs. Require a
         # complete one-to-one match before suggesting any literal destination.
+        # This also keeps rollbacks safe from a destination that prints no
+        # `To` line (with --quiet, or no refs to report), whose `Done` could
+        # end an earlier destination's report: the pushes here always name
+        # their refs and never pass --quiet, and a missing destination makes
+        # the match incomplete.
         complete = configured == reported and len(configured) == len(urls)
         details: list[str] = []
         repairs: list[PushRepair] = []
