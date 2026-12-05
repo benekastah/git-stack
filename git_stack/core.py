@@ -627,8 +627,13 @@ class StackCore:
 
     def remember_check_result(self, branch: str, key: str, inputs: list[str], result: str) -> None:
         if self._write_checks:
-            tracked = {b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()}
-            self.checks.set(branch, key, " ".join([*inputs, result]), tracked)
+            self.checks.set(branch, key, " ".join([*inputs, result]))
+
+    def flush_checks(self) -> None:
+        """Write what the command's checks learned to the check cache, for the
+        branches still tracked: once, when the command ends (see CheckCache)."""
+        if self._checks is not None:
+            self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
 
     @contextmanager
     def read_only_checks(self) -> Generator[None]:

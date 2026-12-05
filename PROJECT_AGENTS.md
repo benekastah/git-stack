@@ -153,7 +153,12 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   hook is not supported. Run git through `GitClient` so the snapshot is forgotten when a git command
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
-  its commit IDs describe an unmodified history graph.
+  its commit IDs describe an unmodified history graph. The check cache
+  (`git_stack/check_cache.py`) is read once and written once, when a command
+  ends (`StackCore.flush_checks`, from the `exclusive` and `snapshot`
+  decorators): a check takes its remembered answer as an input and gives the
+  new one back, so checks can become nodes of a command's plan
+  (docs/plan-port.md).
 - `info` uses the evidence Plan for branch details so merge and patch checks can batch
   across branches. Evidence belongs to the executing thread, leaving concurrent integration
   root reporting and GitHub lookup independent. Line counts are computed only when requested

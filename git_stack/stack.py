@@ -71,12 +71,16 @@ def exclusive[Client: StackCore, **Params, Result](
     """Run method holding the repository's git-stack lock (see
     StackCore.exclusive), as every command that changes stack metadata does,
     and with a snapshot of its refs (see GitClient.snapshot), taken once it
-    has the lock."""
+    has the lock, writing the check cache when it ends (see StackCore.flush_checks)."""
 
     @functools.wraps(method)
     def locked(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
         with client.exclusive(), client.git.snapshot():
-            return method(client, *args, **kwargs)
+            try:
+                return method(client, *args, **kwargs)
+            finally:
+                # A failed command's answers hold too.
+                client.flush_checks()
 
     return locked
 
@@ -85,12 +89,16 @@ def snapshot[Client: StackCore, **Params, Result](
     method: Callable[Concatenate[Client, Params], Result],
 ) -> Callable[Concatenate[Client, Params], Result]:
     """Run method, a command that only reads, with a snapshot of the
-    repository's refs (see GitClient.snapshot)."""
+    repository's refs (see GitClient.snapshot), writing the check cache when
+    it ends (see StackCore.flush_checks)."""
 
     @functools.wraps(method)
     def snapshotted(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
         with client.git.snapshot():
-            return method(client, *args, **kwargs)
+            try:
+                return method(client, *args, **kwargs)
+            finally:
+                client.flush_checks()
 
     return snapshotted
 

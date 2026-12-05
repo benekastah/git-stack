@@ -314,7 +314,7 @@ def test_info_remembers_whether_a_branch_on_main_conflicts_with_it(repo: Repo, c
     assert not repo.config_exists("pr1", "stackConflictCheck")
 
     # The remembered answer is used while neither tip moves...
-    client.checks.set("pr1", "stackConflictCheck", cached.replace("true", "false"), tracked=["pr1"])
+    client.checks.set("pr1", "stackConflictCheck", cached.replace("true", "false"))
     assert repo.branch_info("pr1").status is BranchStatus.UP_TO_DATE
     # ...and checked again once one does.
     repo.commit("b", "main again\n", "main c2")
@@ -336,7 +336,7 @@ def test_info_remembers_whether_a_branch_landed_in_its_parent(repo: Repo, client
         ]
     )
 
-    client.checks.set("pr1", "stackLandedCheck2", cached.replace("false", "true"), tracked=["pr1"])
+    client.checks.set("pr1", "stackLandedCheck2", cached.replace("false", "true"))
     assert repo.branch_info("pr1").status is BranchStatus.MERGED
 
 
