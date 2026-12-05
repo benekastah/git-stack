@@ -43,10 +43,12 @@ os.environ[GIT_VARIABLE] = real_git()
 GIT_EXEC_PATH = pathlib.Path(real_git()).parent
 
 
-HANG_TIMEOUT = 90
-"""Seconds after which fail_hung_test ends a test: comfortably over how long the slowest takes,
-and over the 60 seconds the tests give a process they start (see helpers.run_process), whose
-failure says more."""
+HANG_TIMEOUT = 40
+"""Seconds after which fail_hung_test ends a test: comfortably over how long the slowest takes
+(about 5 seconds on a laptop, a few times that on CI's Windows runners), and over
+helpers.PROCESS_TIMEOUT, whose failure says more; and short enough that a hang reports itself
+inside CI's time limits (2 minutes for the Linux test and coverage jobs) rather than being cut off
+with them."""
 LARGE_HANG_TIMEOUT = 25 * 60
 """HANG_TIMEOUT for the tests marked large, under large.yml's job limit."""
 

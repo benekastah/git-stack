@@ -279,7 +279,9 @@ Text meant for people (messages, `info`'s tree) can change.
   `kill_tree`), which kills it with what it started, its process group or (on Windows)
   its tree, past its timeout. `tests/conftest.py`'s `fail_hung_test` prints every
   thread's traceback and ends the test's process past `HANG_TIMEOUT`, for what has no
-  timeout of its own, like a thread waiting for git-stack's lock.
+  timeout of its own, like a thread waiting for git-stack's lock. Give a process or a
+  wait `tests/helpers.py`'s `PROCESS_TIMEOUT`, which stays under `HANG_TIMEOUT`, and
+  keep both short enough that a hang reports itself inside CI's job time limits.
 - Performance tests declare how many git processes and `gh` commands they may run, with
   `tests/operations.py`'s `expect_operations(git=N, gh=M)`: as a decorator for the whole test
   body, or as a `with` target for a block (e.g. one stack size in a loop). It counts what git-stack

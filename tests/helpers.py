@@ -54,6 +54,12 @@ def kill_tree(process: subprocess.Popen[str]) -> None:
     process.kill()
 
 
+PROCESS_TIMEOUT = 25
+"""Seconds the tests give a process they start, or a thread they wait for, before failing: far over
+how long one takes, even on CI's slowest system, and under conftest.HANG_TIMEOUT, so a deadlock
+fails with what the process printed before fail_hung_test ends the whole test."""
+
+
 def run_process(args: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
     """subprocess.run(args, capture_output=True, encoding="utf-8"), but past timeout, it kills
     what the process started too (see kill_tree), not only the process, and fails the test with
@@ -182,7 +188,7 @@ class Repo:
         with operations.traced_subprocess() as environment:
             result = run_process(
                 [sys.executable, "-m", "tests.stack_entry", "-C", str(self.path), *args],
-                timeout=60,
+                timeout=PROCESS_TIMEOUT,
                 cwd=self.tmp,
                 env=environment,
             )
