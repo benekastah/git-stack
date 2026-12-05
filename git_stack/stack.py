@@ -3,7 +3,7 @@ import fnmatch
 import functools
 import shlex
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from itertools import takewhile
@@ -2710,28 +2710,47 @@ class StackClient(StackCore):
         A branch whose check fails is left to sync_branch, which asks it again when it's its turn and
         raises what it raises then."""
         state.merge_states.update(
-            self.ask_merge_states(
-                {
-                    (branch, parent): functools.partial(
-                        adapter.merge_state, branch, parent, ignore_revert=branch in state.ignore_reverts
-                    )
-                    for branch in branches
-                    for parent in [state.stacks.parent(branch)]
-                },
+            self.merge_states(
+                [(branch, state.stacks.parent(branch)) for branch in branches],
+                lambda _: adapter,
+                ignore_reverts=state.ignore_reverts,
                 plan=plan,
             )
         )
 
     def classify_together(self, pairs: Sequence[tuple[str, str, GitAdapter]]) -> dict[tuple[str, str], MergeState]:
         """The merge state of each (branch, parent) pair whose parent has moved since the branch was based on
-        it (the others have nothing to read), asked together (see ask_merge_states)."""
+        it (the others have nothing to read), asked together (see merge_states)."""
         git = self.git
+        adapters = {branch: adapter for branch, _, adapter in pairs}
+        return self.merge_states(
+            [
+                (branch, parent)
+                for branch, parent, _ in pairs
+                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
+            ],
+            adapters.__getitem__,
+        )
+
+    def merge_states(
+        self,
+        pairs: Iterable[tuple[str, str]],
+        adapter_of: Callable[[str], GitAdapter],
+        *,
+        ignore_reverts: Collection[str] = (),
+        plan: Plan | None = None,
+    ) -> dict[tuple[str, str], MergeState]:
+        """The merge state of each (branch, parent) pair, as adapter_of(branch) says, ignoring the
+        reverts of ignore_reverts' branches: the classification push, sync and clean each make,
+        asked together (see ask_merge_states)."""
         return self.ask_merge_states(
             {
-                (branch, parent): functools.partial(adapter.merge_state, branch, parent)
-                for branch, parent, adapter in pairs
-                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
-            }
+                (branch, parent): functools.partial(
+                    adapter_of(branch).merge_state, branch, parent, ignore_revert=branch in ignore_reverts
+                )
+                for branch, parent in pairs
+            },
+            plan=plan,
         )
 
     def ask_merge_states(
@@ -3217,18 +3236,18 @@ class StackClient(StackCore):
         self, plan: Plan, stacks: Stacks, adapter: GitAdapter, ignore_reverts: Sequence[str]
     ) -> dict[CleanBranch, MergeState]:
         """Check the original parents and upstream tips together before changing them."""
-        return ask(
-            Evidence(self.git.plan),
-            self.git,
-            {
-                checked: functools.partial(
-                    adapter.merge_state, checked.name, checked.parent, ignore_revert=checked.name in ignore_reverts
-                )
-                for checked in (self.clean_branch(branch, stacks.parent(branch)) for branch in stacks)
-                if checked.parent_tip is not None
-            },
+        checked = [
+            clean
+            for clean in (self.clean_branch(branch, stacks.parent(branch)) for branch in stacks)
+            if clean.parent_tip
+        ]
+        states = self.merge_states(
+            [(clean.name, clean.parent) for clean in checked],
+            lambda _: adapter,
+            ignore_reverts=ignore_reverts,
             plan=plan,
         )
+        return {clean: states[clean.name, clean.parent] for clean in checked if (clean.name, clean.parent) in states}
 
     def clean_branch(self, branch: str, parent: str) -> CleanBranch:
         git = self.git
