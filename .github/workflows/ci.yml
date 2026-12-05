@@ -147,7 +147,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           python-version: ${{ matrix.python }}
-      - run: uv run --no-project python dev.py tests --shard ${{ matrix.shard }}/${{ matrix.shards }}
+      - run: uv run --no-project python dev.py tests --shard ${{ matrix.shard }}/${{ matrix.shards }} --durations=60 --durations-min=1
 
   # What the tests run, once, on Linux with the newest Python: each file's lines and branches
   # they don't, in the job's summary. A report rather than a check until pyproject.toml's
