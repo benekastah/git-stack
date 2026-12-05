@@ -151,6 +151,31 @@ execution. The Plan total is execution time outside the recorded Git reads, subp
 and callbacks. Reports show any overlap between Git and `gh`. Inline GraphQL query bodies
 are abbreviated.
 
+### Profiling
+
+The performance log times Git and `gh`; a profile shows where git-stack's own Python code
+spends its time. Set `GIT_STACK_PROFILE=1` to profile every command into
+`~/.local/git-stack/profiles`, or set it to another directory. Each command writes
+`<directory>/YYYY-MM-DD/<command>-HHMMSS-<pid>.prof` and says where on stderr. A git-stack that
+one of git's hooks starts writes its own. Profiles past `GIT_STACK_PROFILE_MAX_MB` megabytes
+(100 by default) are deleted oldest first, so it can stay set, in your shell's startup file, and
+a slow command's profile is there afterwards:
+
+```sh
+export GIT_STACK_PROFILE=1
+python3 -m pstats ~/.local/git-stack/profiles/2026-12-05/sync-142233-87004.prof   # then: sort cumtime, stats 30
+uvx snakeviz <file>    # or pipx run snakeviz <file>: the same, as a chart in a browser
+```
+
+This profiles with Python's `cProfile`, which adds a few percent. It counts each function's own
+time in every thread, but its cumulative times for code in worker threads (the branch checks,
+and probes of remotes) are unreliable. `GIT_STACK_SAMPLE=1` profiles with Python's sampling
+profiler instead, which sees each thread as it is, into the same place. It runs the command in
+a process of its own and attaches the profiler to it, as root on macOS, where only root may: so
+it asks `sudo` for your password first, the one time git-stack ever asks. The command itself
+doesn't run as root. The profiler attaches just after the command starts, so its first moment
+isn't in the profile.
+
 ### Groups
 
 When a branch on `main` merges, the branches stacked on it each become the

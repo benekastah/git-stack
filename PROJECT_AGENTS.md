@@ -20,6 +20,8 @@ from (see `build_version`), which is what tells them apart in performance logs.
 Commands must run without interactive user input. Do not prompt or read
 stdin for user input. Use explicit arguments to authorize changes and
 offer a preview or actionable diagnostic when a user needs to inspect them.
+The one exception is `GIT_STACK_SAMPLE=1`, which a person sets to profile a
+command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 ## GitHub access
 
@@ -206,6 +208,13 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   output and environment out of the timeline.
   The CLI writes the command line, version and timeline to `stack.perfLog`,
   capped by `stack.perfLogMaxBytes`. Tests configure their own log paths.
+- `git_stack/profiler.py` profiles a command when `GIT_STACK_PROFILE` or
+  `GIT_STACK_SAMPLE` is set: `cli.main` runs it under cProfile, or reruns it in a
+  child process, without those variables, with the sampling profiler attached
+  through `sudo`. It writes one pstats file per process, says where on stderr,
+  never on stdout, and prunes the directory to `GIT_STACK_PROFILE_MAX_MB`. The
+  tests' environment has no `GIT_*` variables, so it's off there unless a test
+  sets it.
 - `git_stack/_version.py` reads the package version from `version.txt` (or, installed, from the
   package's metadata) and adds the source commit to performance reports when it can identify it.
 - A value from a fixed set (an option's, a setting's, GitHub's) is an enum,

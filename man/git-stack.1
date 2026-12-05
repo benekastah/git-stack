@@ -259,6 +259,40 @@ The Plan total is execution time outside the recorded Git reads,
 subprocesses, and callbacks.
 Reports show any overlap between Git and \f[CR]gh\f[R].
 Inline GraphQL query bodies are abbreviated.
+.SS Profiling
+The performance log times Git and \f[CR]gh\f[R]; a profile shows where
+git\-stack\(aqs own Python code spends its time.
+Set \f[CR]GIT_STACK_PROFILE=1\f[R] to profile every command into
+\f[CR]\(ti/.local/git\-stack/profiles\f[R], or set it to another
+directory.
+Each command writes
+\f[CR]<directory>/YYYY\-MM\-DD/<command>\-HHMMSS\-<pid>.prof\f[R] and
+says where on stderr.
+A git\-stack that one of git\(aqs hooks starts writes its own.
+Profiles past \f[CR]GIT_STACK_PROFILE_MAX_MB\f[R] megabytes (100 by
+default) are deleted oldest first, so it can stay set, in your
+shell\(aqs startup file, and a slow command\(aqs profile is there
+afterwards:
+.IP
+.EX
+export GIT_STACK_PROFILE=1
+python3 \-m pstats \(ti/.local/git\-stack/profiles/2026\-12\-05/sync\-142233\-87004.prof   \f[I]# then: sort cumtime, stats 30\f[R]
+uvx snakeviz <file>    \f[I]# or pipx run snakeviz <file>: the same, as a chart in a browser\f[R]
+.EE
+.PP
+This profiles with Python\(aqs \f[CR]cProfile\f[R], which adds a few
+percent.
+It counts each function\(aqs own time in every thread, but its
+cumulative times for code in worker threads (the branch checks, and
+probes of remotes) are unreliable.
+\f[CR]GIT_STACK_SAMPLE=1\f[R] profiles with Python\(aqs sampling
+profiler instead, which sees each thread as it is, into the same place.
+It runs the command in a process of its own and attaches the profiler to
+it, as root on macOS, where only root may: so it asks \f[CR]sudo\f[R]
+for your password first, the one time git\-stack ever asks.
+The command itself doesn\(aqt run as root.
+The profiler attaches just after the command starts, so its first moment
+isn\(aqt in the profile.
 .SS Groups
 When a branch on \f[CR]main\f[R] merges, the branches stacked on it each
 become the bottom of a stack of their own.
