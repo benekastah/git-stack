@@ -1108,6 +1108,9 @@ class StackCore:
         plan.add(ErrorBoundary(reads.values()))
         git.execute_plan(plan)
         histories = {walk: node.get() for walk, node in reads.items() if node.done}
+        # Moving even an unchecked-out branch can change the tree Git reads attributes from.
+        if git.uses_tree_attributes():
+            return UpstreamRebaseChecks(histories, {})
         comparisons: dict[tuple[Revisions, Revisions], CompareReplayedTrees] = {}
         for (local_walk, upstream_walk), fork in forks_by_range.items():
             ours, theirs = histories.get(local_walk), histories.get(upstream_walk)

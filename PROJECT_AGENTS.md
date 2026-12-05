@@ -73,7 +73,9 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   publication. Push batches commit history reads and patch reads for replay
   comparisons before adopting upstream rebases. Adoption proceeds parent
   first, choosing the fork from the current refs and reusing the results for
-  the exact commit ranges it verifies.
+  the exact commit ranges it verifies. A checkout update invalidates batched
+  replay results. When Git reads attributes from a configured tree, verify each
+  replay at adoption because a ref update can change that tree.
   Branch containment uses trees and ancestry when they prove a
   fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config

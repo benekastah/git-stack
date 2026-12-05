@@ -918,6 +918,48 @@ def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_beh
     assert repo.config("topic", "stackBase") == new_base
 
 
+@pytest.mark.parametrize("attribute_source", ["environment", "config"])
+def test_push_rechecks_replay_attributes_after_moving_their_source(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, attribute_source: str
+) -> None:
+    lines = "".join(f"line {n}\n" for n in range(1, 13))
+    repo.write("d", lines)
+    repo.git("add", "d")
+    repo.git("commit", "--quiet", "-m", "add d")
+    repo.git("push", "--quiet")
+    client.branch("lower")
+    repo.commit("a", "lower\n", "lower work")
+    client.branch("upper")
+    repo.commit("d", lines.replace("line 12", "upper"), "upper work")
+    local_upper = repo.git("rev-parse", "upper")
+    client.push()
+    repo.commit_on_forge("main", ".gitattributes", "d -merge\n", "disable text merge")
+    repo.commit_on_forge("main", "d", lines.replace("line 1\n", "main\n"), "main work")
+    # The forge enables text merging even after rebasing onto the new main.
+    (repo.forge / ".git" / "info" / "attributes").write_text("d merge\n", encoding="utf-8")
+    repo.rebase_stack_on_forge("lower", "upper")
+
+    with monkeypatch.context() as probe:
+        config = ()
+        if attribute_source == "environment":
+            probe.setenv("GIT_ATTR_SOURCE", "refs/remotes/origin/lower")
+        else:
+            config = ("-c", "attr.tree=refs/remotes/origin/lower")
+        if repo.git(*config, "check-attr", "merge", "--", "d") != "d: merge: unset":
+            pytest.skip("Git does not support the configured attribute source")
+
+    if attribute_source == "environment":
+        monkeypatch.setenv("GIT_ATTR_SOURCE", "refs/heads/lower")
+    else:
+        repo.git("config", "attr.tree", "refs/heads/lower")
+
+    with pytest.raises(StackError, match="conflict|different changes"):
+        client.push()
+
+    assert repo.git("rev-parse", "lower") == repo.git("rev-parse", "origin/lower")
+    assert repo.git("rev-parse", "upper") == local_upper
+
+
 def test_push_rejects_a_remote_rebase_with_matching_identities_but_different_changes(
     repo: Repo, client: StackClient, git_calls: list[GitCall]
 ) -> None:

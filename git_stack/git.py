@@ -2052,6 +2052,10 @@ class GitClient:
             commits = self._read(RevList(revisions))
         return Counter(_identity(commit) for commit in commits)
 
+    def uses_tree_attributes(self) -> bool:
+        """Whether Git is configured to read attributes from a tree that a ref may name."""
+        return "GIT_ATTR_SOURCE" in os.environ or self.config_value("attr.tree") is not None
+
     def is_rebased_copy(
         self, base: str, tip: str, new_base: str, new_tip: str, *, histories: RebaseHistories | None = None
     ) -> bool:
