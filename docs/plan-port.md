@@ -315,6 +315,28 @@ stays only while a caller needs it.
 **Stage 3: no method executes.** Once no command uses the value-returning forms, they go, and only the
 CLI executes the command's plan; `Evidence` and the snapshot's invalidation (`_ran`) go with them.
 
+**What py-git-client needs, as we find it.** We work on py-git-client too: each gap becomes a change
+there (its own PR, then a pin update here), not a workaround in git-stack. Known so far, to confirm
+as each stage reaches it:
+
+1. *GitHub writes as nodes.* `GitHubQueries` covers GraphQL reads through an injected transport;
+   git-stack's writes (the batched `createPullRequest` and description mutations, retargets, and the
+   REST `POST` that links a GitHub stack, all through `gh` in `adapters/github.py`) have no nodes, so
+   today they run between checkpoints. Nodes for them, ordered after the live protection reads they
+   depend on, let push's and sync's GitHub work join the plan.
+2. *Resuming a long plan cheaply.* Stage 1 executes one plan many times; if each `execute()` looks at
+   every node done so far, a long command is quadratic. Measure on the large-repository tests, and fix
+   it in the library if so.
+3. *Reading a stopped rebase's state.* `rebasing_in` reads `rebase-merge/head-name` and
+   `update-refs` from the git directory in Python. `RebaseInProgress` may cover it; if it doesn't
+   give the branches `--update-refs` will move, that's a node to add (a `Map` must stay pure, so it
+   can't read the files itself).
+4. Anything else a stage finds git-stack doing outside a node, listed here as it's found.
+
+Already in the library, so git-stack's own work: `Switch` and `BranchCreate` (for `switch_create`'s
+direct `switch(create=...)`), `Revert`, `CheckRefFormat`, `ConfigColorbool`, `LsRemote`, `WithGit`,
+`InProgress`, and the plan's own threads for parallel groups.
+
 ## Push preview
 
 `push --dry-run` puts Git's atomic dry-run porcelain report on the Plan, using the
