@@ -298,11 +298,20 @@ values: each adds its node and executes the plan, which resumes, running only wh
    (`GitClient`'s default-branch checks), already run without threads under a command plan, so they
    go with step 1's fallbacks. GitHub writes have no nodes yet: they stay between checkpoints, a
    library gap to report.
-4. Making the plan required changes what a checkpoint does, in `GitClient` itself: a write a caller
-   expects may fail (and catches) must be marked as handled (`on_failure`), as reads and config writes
-   are under a command plan today, or the next checkpoint retries it; and a node executed with
+4. Making the plan required changes what a checkpoint does, so `GitClient` decides it in one place,
+   a checkpoint method its others use. A resumed plan retries what failed, and a node executed with
    `dry_run=True` stays pending, so the next real checkpoint would make it (why `fetch_refs` keeps a
-   preview in a plan of its own today): a dry run must be the whole command's.
+   preview in a plan of its own today). So:
+   - In a real run, a checkpoint's nodes go in one `ErrorBoundary`: its body is fail-fast, as a
+     plan of its own was, and its failures stay inside it, so the plan neither halts nor retries
+     them; the checkpoint raises the first, as before (a `StackError`, an `OperationStopped`, a
+     `PushRejectedError`'s report). A read that fails alone (a `pure` node) may keep its
+     `on_failure` instead.
+   - A preview (`push --dry-run`, sync's and clean's previews) puts the whole `GitClient` in dry-run
+     mode as it starts, and every checkpoint is a dry run: nothing real runs later to make what was
+     previewed. A preview never turns into a real run in the same process.
+   - A client for another worktree (`GitClient.at`) keeps a plan of its own for now: sharing the
+     command's needs every node it adds, not only its reads, to run with its git (`WithGit`).
 5. Reads in a command plan while `Evidence` is active need an evidence key (an assert says so):
    give the remaining reads keys, or retire `Evidence` where the read becomes a node of the plan.
 6. The tests make a plan for each `GitClient` and `StackClient` they build (a fixture).
