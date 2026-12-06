@@ -352,7 +352,7 @@ check function with its reads answered from the plan's results, and where a read
 the read joins the plan as a node and the check runs again once it is, so a round's reads are asked
 for every check at once. That's what stays; what goes is `ask()` making and executing plans of its
 own. The check cache, which a check reads and writes, is read once and written when the command
-ends (`StackCore.flush_checks`), so a check inside a `Map` writes nothing but memory. Simple checks
+ends (`StackCore.writing_checks`), so a check inside a `Map` writes nothing but memory. Simple checks
 and reads (a conflict check, a ref resolve) are written as nodes directly, where a converted command
 needs them.
 

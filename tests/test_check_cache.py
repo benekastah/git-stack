@@ -83,8 +83,10 @@ def test_a_failed_write_leaves_no_temporary_file(tmp_path: pathlib.Path, monkeyp
     assert cache.get("pr1", "stackConflictCheck") == "abc def false"
 
 
+# clean takes the lock itself, not through a decorator.
+@pytest.mark.parametrize("command", ["info", "clean"])
 def test_a_command_writes_the_cache_once_when_it_ends(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     repo.make_stack()
     writes: list[dict[str, dict[str, str]]] = []
@@ -96,7 +98,7 @@ def test_a_command_writes_the_cache_once_when_it_ends(
 
     monkeypatch.setattr(CheckCache, "_write", count)
 
-    client.info()
+    getattr(client, command)()
 
     assert len(writes) == 1
     assert set(writes[0]) == {"pr1", "pr2", "pr3"}

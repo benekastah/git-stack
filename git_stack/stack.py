@@ -71,16 +71,12 @@ def exclusive[Client: StackCore, **Params, Result](
     """Run method holding the repository's git-stack lock (see
     StackCore.exclusive), as every command that changes stack metadata does,
     and with a snapshot of its refs (see GitClient.snapshot), taken once it
-    has the lock, writing the check cache when it ends (see StackCore.flush_checks)."""
+    has the lock, writing the check cache when it ends (see StackCore.writing_checks)."""
 
     @functools.wraps(method)
     def locked(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
-        with client.exclusive(), client.git.snapshot():
-            try:
-                return method(client, *args, **kwargs)
-            finally:
-                # A failed command's answers hold too.
-                client.flush_checks()
+        with client.exclusive(), client.git.snapshot(), client.writing_checks():
+            return method(client, *args, **kwargs)
 
     return locked
 
@@ -90,15 +86,12 @@ def snapshot[Client: StackCore, **Params, Result](
 ) -> Callable[Concatenate[Client, Params], Result]:
     """Run method, a command that only reads, with a snapshot of the
     repository's refs (see GitClient.snapshot), writing the check cache when
-    it ends (see StackCore.flush_checks)."""
+    it ends (see StackCore.writing_checks)."""
 
     @functools.wraps(method)
     def snapshotted(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
-        with client.git.snapshot():
-            try:
-                return method(client, *args, **kwargs)
-            finally:
-                client.flush_checks()
+        with client.git.snapshot(), client.writing_checks():
+            return method(client, *args, **kwargs)
 
     return snapshotted
 
@@ -3125,7 +3118,7 @@ class StackClient(StackCore):
         says, without restacking anything. ignore_reverts is as for sync; no_verify
         skips the pre-push hook when deleting remote branches.
         Returns every stack, as info() lists them."""
-        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive():
+        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive(), self.writing_checks():
             return self.clean_on_plan(plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs)
 
     def clean_on_plan(
@@ -3729,8 +3722,12 @@ class StackClient(StackCore):
         remote_tips = {b: tips[f"refs/remotes/{remote}/{target}"] for b, target in targets.items()}
         sources = {b: work_tips[b] if work_tips is not None else f"refs/heads/{b}" for b in branches}
         if not force:
-            # unpulled_commits checks that each remote tip it's given is a commit: ask them together.
-            git.revs(tip for b, tip in remote_tips.items() if tip and tip != sources[b])
+            # unpulled_commits resolves the pulled tip of each branch it's asked about: ask them together.
+            git.revs(
+                pulled
+                for b, tip in remote_tips.items()
+                if tip and tip != sources[b] and (pulled := self.pulled_tip(b)) is not None
+            )
         for b in branches:
             target = targets[b]
             if target in destinations:

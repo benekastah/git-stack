@@ -158,8 +158,9 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   does. The stale-trunk-base check reuses results from the check cache when
   its commit IDs describe an unmodified history graph. The check cache
   (`git_stack/check_cache.py`) is read once and written once, when a command
-  ends (`StackCore.flush_checks`, from the `exclusive` and `snapshot`
-  decorators): a check takes its remembered answer as an input and gives the
+  ends (`StackCore.writing_checks`, which the `exclusive` and `snapshot`
+  decorators hold, and so does a command that takes the lock itself, like
+  `clean`): a check takes its remembered answer as an input and gives the
   new one back, so checks can become nodes of a command's plan
   (docs/plan-port.md).
 - `info` uses the evidence Plan for branch details so merge and patch checks can batch

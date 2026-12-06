@@ -629,14 +629,18 @@ class StackCore:
         if self._write_checks:
             self.checks.set(branch, key, " ".join([*inputs, result]))
 
-    def flush_checks(self) -> None:
+    @contextmanager
+    def writing_checks(self) -> Generator[None]:
         """Write what the command's checks learned to the check cache, for the
-        branches still tracked: once, when the command ends (see CheckCache).
-        It never raises: it runs as a command ends, maybe on its way out with an
-        error of its own, and not writing only means checking again."""
-        if self._checks is not None:
-            with suppress(StackError):
-                self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
+        branches still tracked, once, when the block (the command) ends, failed
+        or not, since a failed command's answers hold too (see CheckCache).
+        Writing never raises: not writing only means checking again."""
+        try:
+            yield
+        finally:
+            if self._checks is not None:
+                with suppress(StackError):
+                    self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
 
     @contextmanager
     def read_only_checks(self) -> Generator[None]:

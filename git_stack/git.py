@@ -1689,19 +1689,17 @@ class GitClient:
             Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream) for update in updates
         ]
         plan.add(ErrorBoundary(pushes))
-        try:
-            plan.execute()
-            error = pushes[0].error
-            if isinstance(error, PushRejectedError):
-                return error.result
-            if isinstance(error, GitError):
-                self._print_stdout(without_report(error.stdout or ""))
-            if error is not None:
-                with git_errors():
-                    raise error
-            return pushes[0].get().result
-        finally:
-            self._ran(("push",))
+        self.execute_plan(plan, ("push",))
+        # Any push's failure, in case git's argument limit split them into several gits.
+        error = next((push.error for push in pushes if push.error is not None), None)
+        if isinstance(error, PushRejectedError):
+            return error.result
+        if isinstance(error, GitError):
+            self._print_stdout(without_report(error.stdout or ""))
+        if error is not None:
+            with git_errors():
+                raise error
+        return pushes[0].get().result
 
     def push(
         self,
