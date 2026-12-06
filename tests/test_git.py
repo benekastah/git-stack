@@ -286,6 +286,18 @@ def test_config_write_reports_timeout_from_plan(repo: Repo, monkeypatch: pytest.
     assert failed.value.__cause__ is timeout
 
 
+def test_config_set_all_stops_at_the_first_write_that_fails(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match=r"git config branch\.second\.bad key value failed"):
+        git.config_set_all(
+            [("first", "stackParent", "main"), ("second", "bad key", "value"), ("third", "stackParent", "main")]
+        )
+
+    assert git.config_get("first", "stackParent") == "main"
+    assert git.config_get("third", "stackParent") is None
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_push_destinations_see_changes_in_an_included_config(repo: Repo, explicit: bool) -> None:
     included = repo.tmp / "remote-config"

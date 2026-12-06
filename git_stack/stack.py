@@ -4161,8 +4161,7 @@ class StackClient(StackCore):
             identity = self.upstream_identity(branch)
             if identity is not None and git.config_get(branch, PULLED_UPSTREAM_KEY) != identity:
                 updates.append((branch, PULLED_UPSTREAM_KEY, identity))
-        for branch, key, value in updates:
-            git.config_set(branch, key, value)
+        git.config_set_all(updates)
 
     def record_pushed(
         self,

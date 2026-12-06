@@ -299,9 +299,8 @@ previewed writes, and it would all be replaced anyway.)
    commands that need them are converted.
 3. What still forces a second execution is a library gap or a stop, recorded per command: GitHub
    writes until they're nodes (below), and a rebase that stops on a conflict, which ends the command.
-4. Order: `push` first (a 10-branch push executes 91 plans, nearly all one node: 42 from `remembered`
-   checks, 20 config writes in `record_pulled_tips`, and 30 ref resolves in
-   `ensure_remote_branches_ours`, `push_refspecs` and `recorded_base`), then `sync`, `clean` and
+4. Order: `push` first (a 10-branch push executed 91 plans, nearly all one node, which phases A and
+   B below brought to 17), then `sync`, `clean` and
    `restack`, then the rest. Done when no command calls a value-returning method: they, `Evidence`,
    and the snapshot's invalidation (`_ran`) go, and only the CLI executes.
 
@@ -310,27 +309,25 @@ before it; `open_pull_requests` and `adapter.after_push` after), which have no n
 py-git-client has them a push with pull requests executes at least three times. Each phase lowers
 the count and is a commit of its own:
 
-- A. Its classification, shared with `clean` and `sync`. Before pushing, push leaves out branches
-  that landed (`skip_merged`), the same merge classification `clean` and `sync` make; its 42 plans
-  for 10 branches are that, one branch at a time: `classify_together` asks only the branches whose
-  parent moved, and `skip_merged` then asks each of the rest alone. One method asks the merge states
-  of a set of (branch, parent) pairs together, through `Evidence` (below), and `clean_merge_states`,
-  `classify_together` and `skip_merged` all use it, so the classification is written once. Then the
-  rest of its per-branch reads, as nodes: the ref resolves of `ensure_remote_branches_ours`,
-  `push_refspecs` and `recorded_base`.
-- B. `record_pulled_tips`'s config writes as nodes after the `Push`, in its execution.
+- A (done). Its classification, shared with `clean` and `sync`: one method, `merge_states`, asks the
+  merge states of a set of (branch, parent) pairs together, through `Evidence` (below), and
+  `clean_merge_states`, `classify_together` and push's caller of `skip_merged` all use it. Then the
+  rest of its per-branch reads together: the remote tips `ensure_remote_branches_ours` and
+  `push_refspecs` check, and the commits `unpulled_commits` checks exist (`GitClient.revs`).
+- B (done). `record_pulled_tips`'s config writes in one execution (`GitClient.config_set_all`), after
+  the push.
 - C. In py-git-client: GitHub write nodes (the `createPullRequest` and description mutations,
   retargets, the stacks `POST`) through the transport `GitHubQueries` uses.
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 
-**Where push stands.** The classification is one method (`merge_states`), and push runs under a
-command plan of its own, every branch classified in it, and the remote tips that
-`ensure_remote_branches_ours` and `push_refspecs` check (and the commits `unpulled_commits` checks
-exist) are read together with `GitClient.revs`, an execution each (phase A). A first push of 10
-branches executes 35 plans, from 91 (20 of them phase B's config writes, two a branch), and one after
-a local rewrite 25 (10 of them config writes); each error boundary's body is a plan of its own. What
-it took:
+**Where push stands.** Push runs under a command plan of its own, and what it executes no longer grows
+with the stack: a first push of 10 branches executes 17 plans, from 91, and one after a local rewrite
+18, from 33 (counting each error boundary's body, a plan of its own; none of the rest start a process
+the performance tests didn't count before). What's left is a plan per step that needs a value before
+the next: the snapshot and config reads, the classification, the two `revs`, the push, the config
+writes, and `ensure_sync_destination`'s default-branch probe and cache write. Phase D turns those
+steps into `Map`s. What it took:
 
 - `Evidence` makes a fresh node for each read a check wants: py-git-client groups equal nodes
   whatever their identity, so two checks wanting one read still start one git, and no node is

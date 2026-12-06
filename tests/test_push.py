@@ -4,12 +4,12 @@ import json
 import pathlib
 import shlex
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from git_client import PushDestination, PushRef, PushStatus, Revisions
+from git_client import ConfigSet, ConfigUnset, PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
 
 from git_stack import events
@@ -244,6 +244,28 @@ def test_deep_stack_publishes_every_branch_with_one_atomic_push(
     assert len(pushes) == 1
     assert "--dry-run" not in pushes[0]
     assert "--atomic" in pushes[0] and any(arg.startswith("--force-with-lease=") for arg in pushes[0])
+
+
+def test_push_records_every_pulled_tip_in_one_write(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    batches: list[list[str]] = []
+    write = GitClient._write_configs  # pyright: ignore[reportPrivateUsage]
+
+    def recording(self: GitClient, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+        batches.append([change.key for change in changes])
+        write(self, changes)
+
+    monkeypatch.setattr(GitClient, "_write_configs", recording)
+
+    client.push()
+
+    pulled = [batch for batch in batches if any(key.endswith(".stackPulled") for key in batch)]
+    assert pulled == [
+        [f"branch.{b}.{key}" for b in ("pr1", "pr2", "pr3") for key in ("stackPulled", "stackPulledUpstream")]
+    ]
+    assert all(repo.config(b, "stackPulled") == repo.git("rev-parse", b) for b in ("pr1", "pr2", "pr3"))
 
 
 @pytest.mark.parametrize("prefix", [("config", "branch."), ("log", "--walk-reflogs"), ("rev-list", "--parents")])

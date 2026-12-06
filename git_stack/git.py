@@ -689,38 +689,49 @@ class GitClient:
         return self.branch_config().get((branch, key.lower())) or None
 
     def config_set(self, branch: str, key: str, value: str) -> None:
-        self._write_config(ConfigSet(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value)])
+
+    def config_set_all(self, settings: Iterable[tuple[str, str, str]]) -> None:
+        """Set each (branch, key, value) in turn, in one plan execution, stopping at the first that fails."""
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value) for branch, key, value in settings])
 
     def config_unset(self, branch: str, key: str, value: str | None = None) -> None:
         """Unset a branch setting, optionally only if it still has the given value."""
-        self._write_config(ConfigUnset(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigUnset(f"branch.{branch}.{key}", value)])
 
-    def _write_config(self, change: ConfigSet | ConfigUnset) -> None:
-        """Write one branch setting through a plan, retrying while the config file is locked."""
+    def _write_configs(self, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+        """Write branch settings in order through one plan execution, which writes them together, retrying
+        while the config file is locked; the first that fails leaves the rest unmade. They run inside an
+        ErrorBoundary, so a failed write isn't run again when the command's plan executes later."""
+        writes = {WriteConfig(change): change for change in changes}
+        if not writes:
+            return
         # Unless git says it changed nothing (an unset of a setting that isn't
         # there, or of one with several values), assume it changed something.
         # An unset git found nothing for, though the cache has the setting,
         # counts as a change too: the cache may be stale (see _cache_has).
-        changed = True
+        changed = list(changes)
         try:
             plan = self.plan()
-            write = WriteConfig(change)
-            if self._command_plan is not None:
-                write.on_failure(lambda _: True)
-            plan.add(write)
+            plan.add(ErrorBoundary(writes))
             plan.execute()
-            if write.error is not None:
-                raise write.error
-            result = write.get()
-            changed = result is ConfigResult.CHANGED or (
-                result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value)
-            )
-        except (ExecutionException, GitError, NoAnswerError) as failed:
-            error = failed.failures[failed.node] if isinstance(failed, ExecutionException) else failed
+            changed = [
+                change
+                for write, change in writes.items()
+                if not write.done
+                or (result := write.get()) is ConfigResult.CHANGED
+                or (result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value))
+            ]
+            for write in writes:
+                if write.error is not None:
+                    raise write.error
+        except (ExecutionException, GitError, NoAnswerError) as failure:
+            error = failure.failures[failure.node] if isinstance(failure, ExecutionException) else failure
             if isinstance(error, NoAnswerError):
                 raise StackError(str(error)) from error
             if not isinstance(error, GitError):
                 raise error from None
+            change = next((change for write, change in writes.items() if write.error is error), None)
             if isinstance(change, ConfigSet):
                 raise StackError(f"git config {change.key} {change.value} failed:\n{error.stderr.strip()}") from error
         finally:
@@ -729,7 +740,7 @@ class GitClient:
                 # with GIT_CONFIG set, git config writes that file), so the
                 # cache wouldn't see it change.
                 self._config_read = False
-                if not change.key.rpartition(".")[2].lower().startswith("stack"):
+                if any(not change.key.rpartition(".")[2].lower().startswith("stack") for change in changed):
                     # It may have changed an upstream. A config write can't
                     # move a worktree's HEAD.
                     self._forget_refs(worktrees=False)
@@ -1170,7 +1181,9 @@ class GitClient:
         if defaults is not None:
             # This is a cache: a busy config lock should not prevent an otherwise safe push.
             with suppress(StackError):
-                self._write_config(ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)})))
+                self._write_configs(
+                    [ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)}))]
+                )
         return defaults
 
     def push_default_identity(self, remote: str) -> str | None:
