@@ -1624,25 +1624,25 @@ class GitClient:
         """Make updates with a Plan of Push nodes, which run as one `git push`, and give git's whole report
         of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
         (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
-        is a StackError."""
+        is a StackError.
+
+        The pushes run inside an ErrorBoundary, which is done whether or not they fail, so a command's
+        plan executed again later doesn't push a second time."""
         plan = self._sync_plan if self._sync_plan is not None else self.plan()
         pushes = [
-            plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
-            for update in updates
+            Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream) for update in updates
         ]
+        plan.add(ErrorBoundary(pushes))
         try:
-            try:
-                plan.execute()
-            except ExecutionException as failed:
-                cause = failed.__cause__
-                if isinstance(cause, PushRejectedError):
-                    return cause.result
-                if isinstance(cause, GitError):
-                    self._print_stdout(without_report(cause.stdout or ""))
-                if isinstance(cause, Exception):
-                    with git_errors():
-                        raise cause from None
-                raise
+            plan.execute()
+            error = pushes[0].error
+            if isinstance(error, PushRejectedError):
+                return error.result
+            if isinstance(error, GitError):
+                self._print_stdout(without_report(error.stdout or ""))
+            if error is not None:
+                with git_errors():
+                    raise error
             return pushes[0].get().result
         finally:
             self._ran(("push",))

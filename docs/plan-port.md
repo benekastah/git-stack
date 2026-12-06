@@ -324,25 +324,24 @@ the count and is a commit of its own:
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 
-**Where push stands.** The classification is one method (`merge_states`). Running push under a
-plan of its own, with every branch classified in it, is written but parked (a stash on
-`command-plan`, "push under its own plan"), because it fails in ways to fix first:
+**Where push stands.** The classification is one method (`merge_states`), and push runs under a
+command plan of its own, every branch classified in it (phase A's first half). It still executes
+that plan many times, once per value-returning read. What it took:
 
-- `PlanError: RevParse(...) has its outcome already`: `Evidence` shares one node per read between
-  checks, and a read that failed inside an `ErrorBoundary`'s body (a plan of its own) is later added
-  to the command's plan, which runs it again. py-git-client is adding grouping of equal nodes
-  whatever their identity; then `Evidence` makes fresh nodes, and no node crosses plans.
-- Partial pushes to several push URLs report wrongly under the command's plan (five tests in
-  `tests/test_push.py`): to investigate once the above is fixed.
-- `test_push_overlaps_independent_remote_default_probes` pins the probes running in threads, which
-  a command's plan already makes sequential: it goes, as the other overlap tests did.
-- Two operation scenarios fail outright: a push after the remote rebased the stack, and a group
-  push whose main moved.
+- `Evidence` makes a fresh node for each read a check wants: py-git-client groups equal nodes
+  whatever their identity, so two checks wanting one read still start one git, and no node is
+  carried into another plan (where one that failed ran again, with `PlanError: ... has its outcome
+  already`).
+- The pushes run inside an `ErrorBoundary` (`GitClient._push_updates`): a plan executed again runs
+  again what failed, so a rejected push sat in the command's plan and was pushed a second time by
+  the next execution. A boundary is done whether its body failed or not.
+- `branch_infos` is given the command's plan, so its branch-status workers don't run beside it:
+  threads sharing one plan executed each other's nodes.
 
-Asked of py-git-client (in progress): grouping equal nodes (merging only reads no write between
-them changes); settling, or refusing, a node that arrives with an outcome from another plan; no
-retries by default (an explicit `Retry` for what should be); GitHub writes as nodes; `Push`'s own
-dry run with per-destination results.
+Asked of py-git-client, still to come: settling, or refusing, a node that arrives with an outcome
+from another plan; no retries by default (an explicit `Retry` for what should be), which would
+retire the boundary around the pushes; GitHub writes as nodes; `Push`'s own dry run with
+per-destination results.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
 landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a

@@ -45,7 +45,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   Git push. Use py-git-client's structured push report for multiple push URLs.
   `GitClient.push`, `push_report` and `delete_remote_branch` (so push, sync and clean) run it as
   `git_client.plan.Push` nodes in a Plan (`GitClient._push_updates`): one `git push`, and a rejection is
-  `PushRejectedError`'s whole `PushResult`. A plan captures git's output, so it's shown when the push ends,
+  `PushRejectedError`'s whole `PushResult`. The nodes run inside an `ErrorBoundary`, so a command's
+  plan executed again later doesn't run a failed push again. A plan captures git's output, so it's shown when the push ends,
   not as it runs.
   Configured-remote fetches use one Plan Fetch per remote to preserve live output and FETCH_HEAD.
   Report the outcome of each push destination when publication fails. Leave

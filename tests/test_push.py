@@ -4,7 +4,6 @@ import json
 import pathlib
 import shlex
 import sys
-import threading
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -679,36 +678,6 @@ def test_push_refuses_an_ambiguous_default_branch_probe(repo: Repo, client: Stac
         client.push()
 
     assert repo.git("rev-parse", "refs/heads/release", cwd=destination) == before
-
-
-def test_push_overlaps_independent_remote_default_probes(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client.branch("feature")
-    repo.commit("a", "feature\n", "feature")
-    client.push()
-    destination = repo.tmp / "other.git"
-    repo.git("clone", "--bare", "--quiet", str(repo.origin), str(destination))
-    repo.git("config", "remote.origin.pushurl", str(destination))
-    repo.commit("a", "advanced\n", "advance")
-    both_probing = threading.Barrier(2)
-    fetch_default = GitClient._ask_remote_default_branch  # pyright: ignore[reportPrivateUsage]
-    push_default = GitClient._default_at_resolved_url  # pyright: ignore[reportPrivateUsage]
-
-    def fetch(git: GitClient, remote: str) -> str | None:
-        both_probing.wait(timeout=3)
-        return fetch_default(git, remote)
-
-    def push(git: GitClient, url: str) -> str | None:
-        both_probing.wait(timeout=3)
-        return push_default(git, url)
-
-    monkeypatch.setattr(GitClient, "_ask_remote_default_branch", fetch)
-    monkeypatch.setattr(GitClient, "_default_at_resolved_url", push)
-
-    client.push()
-
-    assert repo.git("log", "-1", "--format=%s", "refs/heads/feature", cwd=destination) == "advance"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Win32 disallows newlines in paths")
