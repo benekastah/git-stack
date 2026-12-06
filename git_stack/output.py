@@ -37,6 +37,8 @@ def message(event: events.Event) -> str:  # noqa: C901
             return "waiting for another git stack command in this repository to finish"
         case events.Fetching():
             return f"fetching {event.remote}, and pruning its deleted branches"
+        case events.CheckingCleanPreview():
+            return "checking tracked branches for cleanup"
         case events.LookingUpPullRequests(author=None):
             return "looking up your open pull requests on GitHub"
         case events.LookingUpPullRequests(author=author):

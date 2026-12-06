@@ -2,6 +2,8 @@ import enum
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from git_client import CommitPatches, DiffPatch, Revisions, parse_revision
+
 from git_stack.adapters.merge_state import MergeState
 from git_stack.core import (
     BASE_KEY,
@@ -105,7 +107,7 @@ class GitAdapter:
         base = self.git.config_get(branch, BASE_KEY)
         if base is None or not self.git.is_ancestor(base, f"refs/heads/{branch}"):
             return False
-        return not self.git.ok("diff", "--no-relative", "--quiet", base, f"refs/heads/{branch}")
+        return self.git.differs(base, f"refs/heads/{branch}")
 
     def landed_as_patches(self, branch: str, parent_tip: str) -> bool:
         """Whether parent_tip, the commit branch's parent is at, has branch's
@@ -129,18 +131,18 @@ class GitAdapter:
             {patch_id for patch_id, _ in patches}
             for patches in git.commit_patch_ids(
                 # Only the parent's commits that touch the same files can match.
-                ("log", "-p", "--no-merges", "--full-diff", parent_tip, "--not", f"refs/heads/{branch}", "--", *files),
-                ("diff", base, f"refs/heads/{branch}"),
-                ("log", "-p", "--no-merges", f"{base}..refs/heads/{branch}"),
+                CommitPatches(
+                    Revisions(parent_tip, exclude=f"refs/heads/{branch}", merges=False, paths=files), full_diff=True
+                ),
+                DiffPatch((base, f"refs/heads/{branch}")),
+                CommitPatches(Revisions(f"refs/heads/{branch}", exclude=base, merges=False)),
             )
         )
         if squashed & landed:
             return True
         # A merge's own changes aren't in any of the commits compared.
         return (
-            bool(own)
-            and own <= landed
-            and not git.merges_with_own_changes(f"refs/heads/{branch}", "--not", base, parent_tip)
+            bool(own) and own <= landed and not git.merges_with_own_changes(f"refs/heads/{branch}", [base, parent_tip])
         )
 
     def reverted(self, branch: str, parent: str) -> bool:
@@ -189,17 +191,19 @@ class GitAdapter:
             return []
         # Without context lines, a revert of one of the branch's commits matches
         # even when it was reverted after later commits changed the lines
-        # around it. Without prefixes, so -R doesn't swap "a/" and "b/".
-        diff = ("-U0", "--no-prefix")
-        own = f"{base}..{tip}"
+        # around it.
+        own = Revisions(tip, exclude=base, merges=False)
         # The whole branch, and each merge that landed it, as (before, after).
-        landings = [(base, tip), *((f"{m}^", m) for m in merges)]
+        landings = [
+            (parse_revision(base), parse_revision(tip)),
+            *((parse_revision(f"{m}^"), parse_revision(m)) for m in merges),
+        ]
         own_done, own_undone, *landing_patches, since = git.commit_patch_ids(
-            ("log", "-p", "--no-merges", *diff, own),
-            ("log", "-p", "--no-merges", "-R", *diff, own),
-            *(("diff", *reverse, *diff, old, new) for old, new in landings for reverse in ((), ("-R",))),
+            CommitPatches(own, context=0),
+            CommitPatches(own, reverse=True, context=0),
+            *(DiffPatch((old, new), reverse=reverse, context=0) for old, new in landings for reverse in (False, True)),
             # The parent's commits since, which may do or undo those changes.
-            ("log", "-p", "--no-merges", "--full-diff", *diff, parent_tip, "--not", tip, "--", *files),
+            CommitPatches(Revisions(parent_tip, exclude=tip, merges=False, paths=files), full_diff=True, context=0),
         )
         # Each change the branch made, as (the patch-id of doing it, of undoing it).
         changes = [(done, undone) for (done, _), (undone, _) in zip(own_done, own_undone, strict=True)]
@@ -228,8 +232,7 @@ class GitAdapter:
     def changed_files(self, base: str, rev: str) -> list[str]:
         """The files rev changes since base, from the top of the worktree, as
         commit_patch_ids takes them, even with diff.relative set."""
-        files = self.git.run("diff", "--no-relative", "--name-only", "-z", base, rev).split("\0")
-        return [f for f in files if f]
+        return self.git.changed_paths(base, rev)
 
     def prefetch(self) -> None:
         """Look up whatever merge_state asks a remote service about, so it's

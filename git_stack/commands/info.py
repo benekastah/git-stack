@@ -69,6 +69,7 @@ class Args(argparse.Namespace):
     json: bool
     prs: bool
     all: bool
+    line_counts: bool
 
 
 def register(subparsers: Subparsers) -> None:
@@ -80,11 +81,13 @@ def register(subparsers: Subparsers) -> None:
     add_stack_arguments(p, "show", optional_group=True)
     p.add_argument("-a", "--all", action="store_true", help="show every tracked stack")
     p.add_argument(
+        "-p",
         "--prs",
         action="store_true",
         help="look up pull request links and merge status on GitHub",
     )
     # For compatibility, info prints a JSON list through its show function.
+    p.add_argument("-l", "--line-counts", action="store_true", help="count added and deleted lines")
     p.set_defaults(run=run, show=show, json_list=True)
 
 
@@ -93,8 +96,7 @@ def use_color(stack: StackClient) -> bool:
     setting says, by default only on a terminal, and never with NO_COLOR set."""
     if os.environ.get("NO_COLOR"):
         return False
-    tty = "true" if sys.stdout.isatty() else "false"
-    return stack.git.run("config", "--get-colorbool", "color.stack", tty, check=False) == "true"
+    return stack.git.color_enabled("color.stack", tty=sys.stdout.isatty())
 
 
 def orientation(stack: StackClient) -> Orientation:
@@ -194,8 +196,8 @@ def run(stack: StackClient, args: Args) -> Info:
 
     def collect() -> list[BranchInfo]:
         if args.all:
-            return stack.info(offline=not args.prs)
-        return stack.info(args.branches, args.groups, offline=not args.prs, current=True)
+            return stack.info(offline=not args.prs, count_lines=args.line_counts)
+        return stack.info(args.branches, args.groups, offline=not args.prs, current=True, count_lines=args.line_counts)
 
     if args.json or os.environ.get("NO_COLOR"):
         return Info(collect())

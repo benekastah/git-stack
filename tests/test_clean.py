@@ -1,12 +1,17 @@
 """git stack clean."""
 
-import pytest
+import json
 
+import pytest
+from git_client import Git
+
+import git_stack.git as git_module
 from git_stack import events
-from git_stack.core import Delete
+from git_stack.core import CHECK_CACHE_FILE, Delete
 from git_stack.errors import StackError
 from git_stack.output import message
 from git_stack.stack import StackClient
+from tests.git_support import GitCall
 from tests.helpers import Repo
 
 
@@ -36,6 +41,19 @@ def test_clean_untracks_merged_branches_in_every_stack_without_restacking(
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
 
 
+def test_clean_rechecks_a_child_against_its_new_parent(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.squash_merge_on_forge("pr1")
+    repo.squash_merge_on_forge("pr2")
+
+    client.clean()
+
+    repo.assert_untracked("pr1")
+    repo.assert_untracked("pr2")
+    assert repo.config("pr3", "stackParent") == "main"
+
+
 def test_clean_delete_both_deletes_merged_branch(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     client.push()
@@ -47,6 +65,177 @@ def test_clean_delete_both_deletes_merged_branch(repo: Repo, client: StackClient
     assert repo.git("branch", "--list", "pr1") == ""
     assert repo.git("branch", "--list", "pr1", cwd=repo.origin) == ""
     assert repo.git("branch", "--show-current") == "pr2"
+
+
+@pytest.fixture
+def merged_leaves(repo: Repo, client: StackClient) -> tuple[str, str]:
+    for branch, path in (("first", "a"), ("second", "b")):
+        repo.git("switch", "--quiet", "main")
+        client.branch(branch)
+        repo.commit(path, f"{branch}\n", branch)
+        client.push()
+        repo.merge_on_forge(branch, delete_branch=False)
+    repo.git("switch", "--quiet", "main")
+    return "first", "second"
+
+
+def test_clean_batches_checks_and_deletions_on_one_plan(
+    repo: Repo,
+    client: StackClient,
+    merged_leaves: tuple[str, str],
+    git_calls: list[GitCall],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_plan = git_module.Plan
+    plans: list[git_module.Plan] = []
+
+    def record_plan(git: Git) -> git_module.Plan:
+        plan = original_plan(git)
+        plans.append(plan)
+        return plan
+
+    monkeypatch.setattr(git_module, "Plan", record_plan)
+    git_calls.clear()
+
+    client.clean(delete=Delete.BOTH)
+
+    assert sum(call[0] == "patch-id" for call in git_calls) == 1
+    assert sum(call[0] == "push" for call in git_calls) == 1
+    assert sum(call[0] == "branch" and "-D" in call for call in git_calls) == 1
+    assert len(plans) == 1
+    for branch in merged_leaves:
+        assert repo.git("branch", "--list", branch) == ""
+        assert repo.git("branch", "--list", branch, cwd=repo.origin) == ""
+
+
+def test_clean_removes_only_refs_confirmed_by_the_batched_push(
+    repo: Repo,
+    client: StackClient,
+    merged_leaves: tuple[str, str],
+    git_calls: list[GitCall],
+    emitted: list[events.Event],
+) -> None:
+    refused, accepted = merged_leaves
+    repo.git("config", "receive.hideRefs", f"refs/heads/{refused}", cwd=repo.origin)
+    git_calls.clear()
+
+    client.clean(delete=Delete.BOTH)
+
+    assert sum(call[0] == "push" for call in git_calls) == 1
+    assert events.RemoteBranchDeleteFailed(refused, f"origin/{refused}") in emitted
+    assert events.RemoteBranchDeleted(f"origin/{accepted}") in emitted
+    assert repo.config(refused, "stackParent") == "main"
+    assert repo.git("branch", "--list", refused, cwd=repo.origin).strip() == refused
+    assert repo.git("branch", "--list", accepted) == ""
+    assert repo.git("branch", "--list", accepted, cwd=repo.origin) == ""
+
+
+def test_clean_keeps_a_branch_that_advances_during_the_deletion_push(
+    repo: Repo, merged_leaves: tuple[str, str]
+) -> None:
+    first, second = merged_leaves
+    old = repo.git("rev-parse", f"refs/heads/{second}")
+    repo.git("switch", "--detach", old)
+    repo.commit("c", "new work\n", "new work")
+    new = repo.git("rev-parse", "HEAD")
+    repo.git("switch", "main")
+    repo.add_hook(
+        repo.path,
+        "pre-push",
+        "#!/bin/sh\n"
+        "while read local_ref local_oid remote_ref remote_oid; do\n"
+        f'  if [ "$remote_ref" = refs/heads/{first} ]; then\n'
+        f"    git update-ref refs/heads/{second} {new} {old} || exit 1\n"
+        "  fi\n"
+        "done\n",
+    )
+
+    result = repo.stack("clean", "-d", "both", expect_success=False)
+
+    assert f"{second} changed during clean" in result.stderr
+    assert repo.git("rev-parse", f"refs/heads/{second}") == new
+    assert repo.config(second, "stackParent") == "main"
+    assert repo.git("branch", "--list", first) == ""
+
+
+def test_clean_dry_run_shows_merges_without_removing_anything(
+    repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
+) -> None:
+    # origin/main has the merges, but the local trunk hasn't fast-forwarded.
+    repo.git("fetch", "--quiet", "origin")
+    checkout = repo.git("symbolic-ref", "HEAD")
+    refs = repo.git("show-ref")
+    remote_refs = repo.git("show-ref", cwd=repo.origin)
+    config = repo.git("config", "--local", "--list")
+    fetch_head = repo.path / ".git" / "FETCH_HEAD"
+    fetch_before = fetch_head.read_bytes()
+    cache = repo.path / ".git" / CHECK_CACHE_FILE
+    cache_before = cache.read_bytes() if cache.exists() else None
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run", "--delete", "both", "--json")
+
+    preview = json.loads(result.stdout.splitlines()[-1])
+    assert preview["type"] == "result"
+    assert "Would fast-forward main to origin/main" in preview["plan"]
+    assert preview["actions"] == [
+        {"branch": branch, "parent": "main", "delete_local": True, "delete_upstream": f"origin/{branch}"}
+        for branch in merged_leaves
+    ]
+    assert preview["stop_reason"] is None
+    assert not any(call[0] in {"fetch", "merge", "push", "switch", "update-ref"} or "-D" in call for call in git_calls)
+    assert repo.git("show-ref") == refs
+    assert repo.git("show-ref", cwd=repo.origin) == remote_refs
+    assert repo.git("symbolic-ref", "HEAD") == checkout
+    assert repo.git("config", "--local", "--list") == config
+    assert fetch_head.read_bytes() == fetch_before
+    assert (cache.read_bytes() if cache.exists() else None) == cache_before
+
+
+def test_clean_dry_run_lists_cleanup_even_when_remote_has_new_commits(
+    repo: Repo, merged_leaves: tuple[str, str], git_calls: list[GitCall]
+) -> None:
+    repo.git("pull", "--quiet", "--ff-only")
+    repo.commit_on_forge("main", "d", "new upstream work\n", "move main")
+    refs = repo.git("show-ref")
+    git_calls.clear()
+
+    result = repo.stack("clean", "-n", "-d", "both")
+
+    assert result.stdout.splitlines()[0] == "checking tracked branches for cleanup"
+    assert "current local and remote-tracking refs" in result.stdout
+    assert "Would fast-forward" not in result.stdout
+    assert "RepositoryPath" not in result.stdout
+    assert not any("fetch" in call for call in git_calls)
+    assert repo.git("show-ref") == refs
+    for branch in merged_leaves:
+        assert f"Would untrack {branch} (merged into main)" in result.stdout
+        assert repo.config(branch, "stackParent") == "main"
+
+
+def test_clean_dry_run_shares_patches_for_overlapping_history_walks(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    original = "".join(f"line {n}\n" for n in range(20))
+    repo.commit("a", original, "common base")
+    for branch, line in (("first", 2), ("second", 15)):
+        repo.git("switch", "--quiet", "main")
+        client.branch(branch)
+        repo.commit("a", original.replace(f"line {line}\n", f"{branch}\n"), branch)
+    repo.git("switch", "--quiet", "main")
+    repo.git("cherry-pick", "-x", "first", "second")
+    # Further edits to both hunks mean only patch history proves the branches landed.
+    landed = (repo.path / "a").read_text(encoding="utf-8")
+    repo.commit("a", landed.replace("first", "edited first").replace("second", "edited second"), "edit both hunks")
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run")
+
+    assert "Would untrack first (merged into main)" in result.stdout
+    assert "Would untrack second (merged into main)" in result.stdout
+    walks = [call for call in git_calls if call[0] == "log" and "--full-diff" in call]
+    assert len(walks) >= 2
+    assert all("--no-patch" in call for call in walks)
 
 
 def test_clean_no_verify_skips_hook_when_deleting_merged_remote_branch(repo: Repo, client: StackClient) -> None:
@@ -210,3 +399,26 @@ def test_clean_says_how_to_move_a_branch_off_a_deleted_parent(
     client.track("main", ["pr2"], base=base[:12])
     client.sync()
     repo.assert_stacked("pr2", "main", ["pr2 c1"])
+
+
+def test_clean_delete_remote_prints_no_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.merge_on_forge("pr1", delete_branch=False)
+
+    result = repo.stack("clean", "--delete", "remote")
+
+    assert "\t" not in result.stdout
+    assert "[deleted]" not in result.stdout
+
+
+def test_clean_delete_remote_with_a_failing_hook_shows_its_output_once(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.merge_on_forge("pr1", delete_branch=False)
+    repo.add_hook(repo.path, "pre-push", "#!/bin/sh\necho HOOK-STDOUT\nexit 1\n")
+
+    result = repo.stack("clean", "--delete", "remote")
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert repo.git("branch", "--list", "pr1", cwd=repo.origin).strip() == "pr1"

@@ -12,7 +12,7 @@ local rewrites, including with `--latest`, and follow the open-PR checks in
 `git-stack` before publishing.
 
 - Use `git stack restack` for the current stack or `git stack restack <branch>`
-  for a named stack. Pass `-g` to include its group. Restacking an
+  for that branch and its descendants. Pass `-g` to select a group. Restacking an
   integration or work above it also restacks tracked sources and their
   ancestors. Check those dependencies for shared work and queued PRs.
 - A branch directly on an ordinary root moves if it conflicts with that

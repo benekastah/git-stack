@@ -9,8 +9,7 @@ from typing import cast
 
 from git_stack.errors import StackError
 from git_stack.git import GitClient, is_object_id
-from git_stack.git_command import ProcessEnv
-from git_stack.git_read import GIT_REPOSITORY_ENV
+from git_stack.git_command import GIT_REPOSITORY_ENV, ProcessEnv
 
 
 def read_version(checkout: Path) -> str:

@@ -241,6 +241,10 @@ def link_stack(path: str, numbers: list[int], state: dict[str, Any]) -> str:
 def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]]) -> str:
     """The pull requests of the branches query names, and the default branch."""
     found: dict[str, Any] = {"id": "REPO_ID", "defaultBranchRef": {"name": "main"}}
+    for alias in re.findall(r"(\w+): defaultBranchRef", query):
+        found[alias] = found["defaultBranchRef"]
+    for alias in re.findall(r"(\w+): id\b", query):
+        found[alias] = found["id"]
     connections = [
         (alias, ref_field, variable, False)
         for alias, ref_field, variable in re.findall(r"(\w+): pullRequests\((headRefName|baseRefName): \$(\w+)", query)
@@ -252,6 +256,10 @@ def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]])
     for alias, ref_field, variable, associated in connections:
         repository = f"{opt_value(args, 'owner')}/{opt_value(args, 'name')}"
         ref = opt_value(args, variable).removeprefix("refs/heads/") if associated else opt_value(args, variable)
+        states: list[str] = ["OPEN"] if associated else []
+        if match := re.search(rf"\b{alias}: pullRequests\([^)]*states: (\$?\w+)", query):
+            selected = match[1]
+            states = json.loads(opt_value(args, selected[1:])) if selected.startswith("$") else [selected]
         # Newest first, taking higher numbers as newer.
         matching = sorted(
             (
@@ -263,13 +271,7 @@ def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]])
                     or p["state"] == "OPEN"
                     and p.get("headRepository", repository if not p["isCrossRepository"] else "") == repository
                 )
-                and (
-                    f"{alias}: pullRequests({ref_field}: ${variable}, states: MERGED" not in query
-                    or p["state"] == "MERGED"
-                )
-                and (
-                    f"{alias}: pullRequests({ref_field}: ${variable}, states: OPEN" not in query or p["state"] == "OPEN"
-                )
+                and (not states or p["state"] in states)
             ),
             key=lambda p: p["number"],
             reverse=True,
@@ -414,8 +416,20 @@ def run(args: list[str], stdin: Callable[[], bytes] = bytes) -> tuple[int, bytes
         try:
             if args[:2] == ["api", "graphql"] and "--input" in args:
                 request = json.loads(read_stdin())
-                handler = create_pull_requests if ": createPullRequest(" in request["query"] else update_pull_requests
-                out = handler(request, state)
+                query = request["query"]
+                if query.startswith("query"):
+                    fields = [
+                        entry
+                        for key, value in request["variables"].items()
+                        for entry in ("-f", f"{key}={json.dumps(value) if isinstance(value, list) else value}")
+                    ]
+                    read_args = [*fields, "-f", f"query={query}"]
+                    # Keep selections visible to tests for both GraphQL transports.
+                    state["calls"][-1] = [*args, *read_args]
+                    out = respond_graphql(read_args, state)
+                else:
+                    handler = create_pull_requests if ": createPullRequest(" in query else update_pull_requests
+                    out = handler(request, state)
             else:
                 out = respond(args, state)
         except GhError as e:

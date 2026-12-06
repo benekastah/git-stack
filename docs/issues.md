@@ -33,6 +33,14 @@ because the setting has several values keeps the cache. So if another process
 added a second value to a setting in the file `GIT_CONFIG` names, git-stack
 keeps reading the old one.
 
+## Clean leaves an integration pointing at a removed source
+
+With a stack `a -> b -> c` and an integration branch built from `c` and
+`d`, merge `c` into `b` and push `b`. Running `git stack clean` removes
+`c` from the stack but leaves the integration pointing at `c`. Clean
+should replace `c` with `b` as a source and rebuild the integration from
+the updated `b` and `d`.
+
 ## A killed group sync or pull can lose its integration selector
 
 A group sync or pull records that the group should still select an integration
@@ -42,31 +50,21 @@ an exception) after untracking the group's last work on the integration, before
 that point, nothing is recorded, and a later group sync leaves the integration
 unpublished. Retry with `git stack sync <integration>`, naming it.
 
-## A push URL that failed outright can look finished
+## Creating an integration with explicit sources needs two
 
-When a remote has several push URLs and the push fails, git-stack reports each
-destination from py-git-client's parse of `git push --porcelain`, which takes a
-destination's report as finished when Git prints `Done` after it. Git ends a
-destination that failed outright (e.g. with an unpacker error) without `Done`,
-but a later destination that succeeds can print a bare `Done` that completes the
-earlier one's report too. git-stack then takes that report as finished: the
-error's partial-publication summary can list that destination's refs as
-updated, rejected or up to date rather than uncertain, and it can offer a
-rollback command for it. The command's leases still require the tips Git
-reported, so it fails rather than overwrite anything else, but it suggests
-undoing an update that may never have happened. This predates pinning
-py-git-client e599be1, which only documents it. git-stack never passes
-`--quiet` to `git push`, so the related problem the library also documents
-(Git leaving successful destinations out of the report) doesn't apply.
+`git stack integrate <name> <source> <source>...` refuses fewer than two distinct sources ("an
+integration needs at least 2 distinct local sources"; the README documents the rule). An existing
+integration can be reconfigured down to one source, and a group with one eligible leaf can be made
+from one, so only creating one by naming its sources can't. It should be valid to make an integration
+branch with a single source.
 
-## A hook's long-lived descendant inherits GIT_STACK_LOCK_HELD
+## The macOS and Windows test shards are near their time limit
 
-A process a hook starts that outlives the command (e.g. a daemon) keeps the
-variable, so a git-stack it starts later doesn't wait if it finds the lock
-taken, by another command that would have finished: a reading command skips
-settling, and one that changes metadata fails. With the lock free, it takes
-it as usual. Telling a stale value from a live one would need more than the
-holder's process ID (e.g. a token the lock file holds).
+Over five runs on main, a test shard took up to 246s on Windows and 230s on macOS, and earlier
+runs up to 263s, against the 5-minute limit AGENTS.md allows. That's past its "over about 4
+minutes" point for splitting a system's tests into more shards, and a slow runner (they vary by up
+to 2 times) can hit the limit. Speed the tests up, or raise `test_shards_macos` and
+`test_shards_windows` (see "Tests and checks" in AGENTS.md).
 
 ## Commands start processes for every branch, many of them one at a time
 
@@ -97,3 +95,19 @@ that record behind, and the next run of a newer one may then apply it over
 what the older one did since (e.g. a `track` onto another parent, which a
 batch record would put back). Finish a stopped restack with the version
 that started it, or a newer one.
+
+## The operation-count tests allow more than commands run
+
+After the move to py-git-client's typed calls, many commands run fewer git processes than the
+`expect_operations` budgets allot (72 `UnderBudget` warnings at the time), so a regression that
+adds a process, up to the slack, still passes the `performance-tests` job. The budgets should be
+lowered to what runs (`UnderBudget` lists the numbers), once the commands moved to Plans settle.
+
+## GitClient decides what to forget with git command lines it no longer has
+
+`GitClient._ran` takes the arguments of a command that "just ran" (`("worktree", "add")`,
+`("update-ref",)`), and `split_command`, `READ_ONLY_COMMANDS` and `changes_refs` read them as git
+command lines, though every call is a typed function now; the typed methods also call `_ran` before
+the command where `rebase`, `push` and `fetch` call it after. A typed `_forgets(refs=..., worktrees=...)`
+called the same way everywhere would be simpler. `ProcessEnv` likewise has no production caller of
+`adding`, so it adds nothing to what gh starts with.

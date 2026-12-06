@@ -20,6 +20,8 @@ from (see `build_version`), which is what tells them apart in performance logs.
 Commands must run without interactive user input. Do not prompt or read
 stdin for user input. Use explicit arguments to authorize changes and
 offer a preview or actionable diagnostic when a user needs to inspect them.
+The one exception is `GIT_STACK_SAMPLE=1`, which a person sets to profile a
+command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 ## GitHub access
 
@@ -27,6 +29,9 @@ GitHub-backed `push`, `sync`, and remote `clean` consult live PR state before
 changing refs. Other commands access GitHub only with `--prs` or when they are
 GitHub-specific. The Git adapter never starts `gh`. Protected writes require
 `--force`, and tests must cover approved and queued PRs and unavailable checks.
+Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
+check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
+same query checkpoint. The adapter checks the results before syncing writes or publishing.
 
 ## Shape of the code
 
@@ -38,6 +43,11 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   live GitHub state before writes. The Git push leases still guard ref
   updates independently. Publish the whole selection with one leased atomic
   Git push. Use py-git-client's structured push report for multiple push URLs.
+  `GitClient.push`, `push_report` and `delete_remote_branch` (so push, sync and clean) run it as
+  `git_client.plan.Push` nodes in a Plan (`GitClient._push_updates`): one `git push`, and a rejection is
+  `PushRejectedError`'s whole `PushResult`. A plan captures git's output, so it's shown when the push ends,
+  not as it runs.
+  Configured-remote fetches use one Plan Fetch per remote to preserve live output and FETCH_HEAD.
   Report the outcome of each push destination when publication fails. Leave
   partial updates in place and suggest a leased atomic rollback only for
   confirmed changes at an unambiguous, independently addressable destination
@@ -46,9 +56,11 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   rollback commands. Report PR edits left by a failed push.
   Recheck known GitHub stacks before unstacking them for retargets. Batch
   draft creation, eligible retargets and description updates in bounded GraphQL
-  requests on stdin. Check live PR protection before mutating existing PRs.
+  requests on stdin. Batch commit subject reads for the branches that need
+  drafts. Check live PR protection before mutating existing PRs.
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
+  Read the root tree once to locate its template directories.
   Close blocking drafts only with explicit authorization from `--force`
   and a fresh check of authorship, stack membership, PR protection and open dependents.
   Batch the orphan checks and do read-only rebuild preflight before the live
@@ -60,16 +72,25 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication. Branch containment uses local trees and ancestry when it can
-  prove a fast-forward result and uses Git for the remaining merge checks.
+  publication. Push batches commit history reads and patch reads for replay
+  comparisons before adopting upstream rebases. Adoption proceeds parent
+  first, choosing the fork from the current refs and reusing the results for
+  the exact commit ranges it verifies. A checkout update invalidates batched
+  replay results. When Git reads attributes from a configured tree, verify each
+  replay at adoption because a ref update can change that tree.
+  Branch containment uses trees and ancestry when they prove a
+  fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config
-  operations. Info batches fallback line counts for all selected branches in one
-  `git diff-tree --stdin` invocation. `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
-  for each invocation. Git-stack uses pygit2 for local object and ancestry queries,
-  discovery, and worktree state. The snapshot also owns the library's cache for
-  Git metadata queries. Per-command reference and graph caches live in `GitClient`.
-  Workers share the graph safety decision for a snapshot and keep separate libgit2
-  repository handles. Text `info` overlaps the color query with collecting branches.
+  operations. Each branch config write runs in its own Plan through `WriteConfig`,
+  so callers control when each save or recovery record takes effect. Info batches
+  fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
+  `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
+  for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
+  write goes through py-git-client, which answers in process where it can. Sync and
+  pull run Git operations through Plan nodes, including reads outside the batched
+  merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
+  reference caches live in `GitClient`. Text `info` overlaps the color query with
+  collecting branches.
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with
@@ -83,9 +104,11 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   The merge checkpoint stores only the step and HEAD so it can advance without rewriting those
   inputs. A build that cherry-picks pins its plan on disk. Fast-forward changes to
   independent, linear sources can extend a previous build, and successful builds
-  reuse a detached worktree. A conflict in an existing integration keeps the
-  cache only if the failed step aborts and leaves a clean detached worktree. Existing stopped operations are recoverable. Sync records merged
-  source tips and stack selectors before untracking
+  reuse a detached worktree. Worktree creation and removal, cherry-picks, skips, and
+  aborts each run in their own Plan through the GitClient for that operation.
+  A conflict in an existing integration keeps the cache only if the failed step
+  aborts and leaves a clean detached worktree. Existing stopped operations are recoverable.
+  Sync records merged source tips and stack selectors before untracking
   them so a retry can recover the inputs, group scope and remote. A sync or pull that untracks a selected group's
   work above an integration keeps the group and remote in memory, and records them
   (`retry_groups`) only for the integrations it didn't publish: at its end, or as an error
@@ -124,32 +147,74 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   A `@snapshot` command writes only to record a restack or pull finished by
   hand (see `StackClient.settled_stacks`): it checks for one without the lock
   or a write, and takes the lock only while it records one, which forgets
-  what the snapshot read before (see `StackCore.exclusive`). Under the lock,
-  `GIT_STACK_LOCK_HELD` (`LOCK_HELD_ENV`) tells the processes a command starts,
-  e.g. a hook running git-stack, not to wait for it. It reaches them through
-  the `GitClient`'s `process_env` (`git_stack/git_command.py`), never
-  `os.environ`. `GitClient` requires one: a new `ProcessEnv()` only for a new
-  command (as `cli.py` makes), and otherwise the command's own, which
-  `GitClient.at` gives a client for another worktree. gh starts through
-  `GitHubAdapter.run_gh`, which passes it `process_env.environ()`; pass that
-  to any other process started without git that could run git-stack. `ssh -G`
-  (`ssh_hostname`) only prints ssh's configuration, so it goes without. `StackCore.exclusive`
-  then raises `LockHeldByCaller` when the lock is taken, which a reading
-  command takes as a reason to leave settling for later. Run git through `GitClient` so the snapshot is forgotten when a git command
+  what the snapshot read before (see `StackCore.exclusive`). Nothing git-stack
+  starts, git's hooks included, runs git-stack: a command that holds the lock
+  makes a hook's `git stack` wait for it forever, and running git-stack from a
+  hook is not supported. Run git through `GitClient` so the snapshot is forgotten when a git command
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
   its commit IDs describe an unmodified history graph.
+- `info` uses the evidence Plan for branch details so merge and patch checks can batch
+  across branches. Evidence belongs to the executing thread, leaving concurrent integration
+  root reporting and GitHub lookup independent. Line counts are computed only when requested
+  with `--line-counts`.
+- `git_stack/evidence.py` puts checks that read git into a `GitClient.plan()` (a py-git-client `Plan`) as
+  nodes, so their reads are answered together, with each other's and the plan's. A check is an
+  ordinary function (`GitAdapter.merge_state`) that reads through `GitClient`; while
+  `GitClient.evidence` is set, a read that takes a git process (a merge tree, patch ids, the files
+  changed, a walk) looks for its answer in the `Evidence`, and if it isn't there, notes the read as a
+  node and raises `NeedsEvidence`, which ends that run of the check. `add_checks` adds each check as an
+  expanding `Map`: it runs the check, and where the check stopped returns the nodes it wanted (which
+  join the plan, shared by the checks that want the same one) and a `Map` of them that records their
+  answers and runs the check again, till it finishes; one that raises has `Failed`, and its caller asks
+  it itself when it's its turn. `ask` adds checks to a plan of its own and executes it; a read that
+  fails fails only the checks waiting for it (a plan runs the rest), which run once more without the
+  Evidence, so the error is the one they raise alone. A check is the
+  same function of the same reads, so what it decides doesn't change, only the processes it starts.
+  `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
+  the first is synced, using an error boundary on the Plan that holds fetch and publication.
+  The boundary keeps batched read failures local so the existing fallback still runs; a branch is judged against the commits it has then: one whose parent took
+  commits from its upstream (`SyncState.changed`) or was untracked is asked again when its turn comes.
+  `restack` asks the same for the branches it selects, and so do `push`, `prs` and the integration
+  refresh (`StackClient.skip_merged`, `classify_together`): the branches whose parent has moved since
+  their recorded base are asked together, so a stack whose branches all changed starts the checks'
+  processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
+  plan before the writes that may change what they read. A read added to `GitClient` that starts a
+  process asks `self.evidence` first.
+  `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
+  protection, deletions and checkout. The evidence batch shares whole-commit
+  patches across overlapping history walks with the same patch settings.
+  Its checkpoints apply removals parent first
+  and recheck a changed parent or upstream. Independent leaf deletions share a
+  leased, non-atomic push per remote and a local branch deletion. A partial
+  failure leaves a branch tracked unless its required deletions succeeded.
+  Cleanup verifies that the local branch and its parent still have the tips
+  used for the merge check after the push and before removing the local branch.
+  `clean --dry-run` uses the current refs and already-fetched upstream tips.
+  It projects trunk fast-forwards into its command snapshot before checking
+  removals and reports only the predicted branch changes.
+`sync` restacks branches that follow one another, and have nothing in their upstream to take or pull
+  (`SyncState.deferred`, `StackClient.flush_restacks`), with one rebase, as `restack` does
+  (`StackCore.restack_all`); the first branch that has something to take or pull, or that isn't
+  unmerged, flushes the ones before it, so each such branch still sees its parent restacked.
 - Progress and warnings are events (`git_stack/events.py`), passed to the
   client's `on_event`. `git_stack/output.py` turns them into text, or into JSON
   lines.
 - When `stack.perfLog` is set, `git_stack/performance.py` records one timeline at
-  the library's `PerformanceRecorder`, both `gh` launch sites, and native
-  object and graph reads. CatFile work contributes active intervals to Git time.
-  Native reads are part of the remaining wall time. Branch-status workers and
+  the library's `PerformanceRecorder` and both `gh` launch sites. CatFile work
+  contributes active intervals to Git time. Reads the library answers in process
+  start no launch, so they are part of the remaining wall time. Branch-status workers and
   linked-worktree clients share the command's recorder. Keep subprocess input,
   output and environment out of the timeline.
   The CLI writes the command line, version and timeline to `stack.perfLog`,
   capped by `stack.perfLogMaxBytes`. Tests configure their own log paths.
+- `git_stack/profiler.py` profiles a command when `GIT_STACK_PROFILE` or
+  `GIT_STACK_SAMPLE` is set: `cli.main` runs it under cProfile, or reruns it in a
+  child process, without those variables, with the sampling profiler attached
+  through `sudo`. It writes one pstats file per process, says where on stderr,
+  never on stdout, and prunes the directory to `GIT_STACK_PROFILE_MAX_MB`. The
+  tests' environment has no `GIT_*` variables, so it's off there unless a test
+  sets it.
 - `git_stack/_version.py` reads the package version from `version.txt` (or, installed, from the
   package's metadata) and adds the source commit to performance reports when it can identify it.
 - A value from a fixed set (an option's, a setting's, GitHub's) is an enum,
@@ -157,7 +222,7 @@ GitHub-specific. The Git adapter never starts `gh`. Protected writes require
   the code compares members rather than strings, and adding a value happens in
   one place. Give it the values the outside world uses, so JSON output, which
   prints an enum as its value, doesn't change.
-- The runtime dependency on py-git-client enables its pygit2 extra. Integration
+- The runtime dependency on py-git-client brings pygit2 with it, which git-stack never imports. Integration
   fixtures use the installed Git.
 
 - `git_stack/skills/<name>/SKILL.md` are agent skills for people's agents, kept short and pointing at
@@ -180,8 +245,8 @@ so these are interfaces:
   (e.g. `json_name("stacks")`). So renaming or removing a field of an event or
   result, or an `event_type`, breaks scripts, even when it's only a refactor.
 - **`info --json`**, which prints a single list, for compatibility. Line counts
-  compare each tracked tip's tree with its recorded base, using native diff
-  statistics when possible. Other commands that list stacks omit the counts
+  compare each tracked tip's tree with its recorded base, counted together by
+  one batched diff. Other commands that list stacks omit the counts
   in text and return `null` for them in JSON.
 - **The scripting commands** (`parent`, `base`, `show-stack`), which print one
   thing per line, and `show-stack --quiet`'s exit status.
@@ -223,7 +288,10 @@ Text meant for people (messages, `info`'s tree) can change.
   `kill_tree`), which kills it with what it started, its process group or (on Windows)
   its tree, past its timeout. `tests/conftest.py`'s `fail_hung_test` prints every
   thread's traceback and ends the test's process past `HANG_TIMEOUT`, for what has no
-  timeout of its own, like a thread waiting for git-stack's lock.
+  timeout of its own, like a thread waiting for git-stack's lock. Give a process or a
+  wait that only a hang would keep from finishing `tests/helpers.py`'s `PROCESS_TIMEOUT`,
+  which stays under `HANG_TIMEOUT`, and keep both short enough that a hang reports itself inside
+  CI's job time limits.
 - Performance tests declare how many git processes and `gh` commands they may run, with
   `tests/operations.py`'s `expect_operations(git=N, gh=M)`: as a decorator for the whole test
   body, or as a `with` target for a block (e.g. one stack size in a loop). It counts what git-stack
@@ -266,7 +334,8 @@ On top of `AGENTS.md`'s rules:
   resolving a path doesn't fix its case.
 - Name a branch to git as `refs/heads/<name>` (or `refs/remotes/<remote>/<name>`),
   never by its bare name, which git takes for a tag of the same name first. Only
-  `git switch` takes a bare name, through `git.SWITCH`.
+  `git switch` takes a bare name, through `GitClient.switch` (which turns off git's
+  ambiguity warning, as a branch can't be meant by a tag's name).
   `tests/test_branch_names.py` runs commands with a tag named like every branch
   and fails on git's "ambiguous" warning; add a case there for a new command.
 - Run git through `GitClient`.

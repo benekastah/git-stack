@@ -40,7 +40,7 @@ class PRProtectionArgs(argparse.Namespace):
 
 
 def add_pr_access_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--prs", action="store_true", help="enable pull request integration for this command")
+    parser.add_argument("-p", "--prs", action="store_true", help="enable pull request integration for this command")
 
 
 def add_pr_protection_arguments(parser: argparse.ArgumentParser) -> None:
@@ -56,7 +56,12 @@ def pr_protection(args: PRProtectionArgs) -> PRProtectionOptions:
 
 
 def add_stack_arguments(
-    parser: argparse.ArgumentParser, verb: str, default: str = "the current stack", optional_group: bool = False
+    parser: argparse.ArgumentParser,
+    verb: str,
+    default: str = "the current stack",
+    optional_group: bool = False,
+    *,
+    branch_help: str | None = None,
 ) -> None:
     """Add the branches and --group arguments that name stacks, as
     StackCore.named takes them."""
@@ -64,8 +69,11 @@ def add_stack_arguments(
         "branches",
         nargs="*",
         metavar="branch|glob",
-        help=f"{verb} the stacks of these branches, or of the branches these globs match (quote "
-        f"them, so the shell doesn't expand them), instead of {default}",
+        help=branch_help
+        or (
+            f"{verb} the stacks of these branches, or of the branches these globs match (quote "
+            f"them, so the shell doesn't expand them), instead of {default}"
+        ),
     )
     parser.add_argument(
         "-g",

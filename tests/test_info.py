@@ -2,41 +2,43 @@
 
 import json
 import re
-from contextlib import AbstractContextManager
 from threading import Event, get_ident
 
 import pytest
+from git_client.plan import PatchId, Plan
 
-from git_stack import events, git
+from git_stack import events
 from git_stack.adapters.github import GitHubAdapter
 from git_stack.commands import info
 from git_stack.core import CURRENT_GROUP
 from git_stack.errors import StackError
-from git_stack.git import GitClient
 from git_stack.stack import BranchInfo, BranchStatus, StackClient
 from tests.git_support import GitCall
 from tests.helpers import FakeGitHub, Repo
 
 
-def test_info_checks_native_graph_safety_once_per_snapshot(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_info_accepts_short_line_counts_and_pr_options(repo: Repo, gh: FakeGitHub) -> None:
     repo.make_stack()
-    measured = git.measure_native
-    calls: list[str] = []
+    repo.stack("push", "--prs")
 
-    def record(name: str) -> AbstractContextManager[None]:
-        calls.append(name)
-        return measured(name)
+    output = repo.stack("info", "-alp").stdout
 
-    monkeypatch.setattr(git, "measure_native", record)
-    repo.stack("info", "--json")
-    assert calls.count("graph") == 1
-    repo.stack("info", "--json")
-    assert calls.count("graph") == 2
+    assert "+1/-1" in output
+    assert "/pull/" in output
 
 
-@pytest.mark.parametrize("native", [True, False])
+def test_info_line_counts_are_opt_in(repo: Repo, git_calls: list[GitCall]) -> None:
+    repo.make_stack()
+    git_calls.clear()
+
+    assert "+1/-1" not in repo.stack("info", "-a").stdout
+    rows = json.loads(repo.stack("info", "-a", "--json").stdout)
+    assert all(row["additions"] is None and row["deletions"] is None for row in rows)
+    assert not any("--numstat" in call for call in git_calls)
+
+
 def test_info_counts_each_branch_from_its_recorded_base(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, native: bool, git_calls: list[GitCall]
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
 ) -> None:
     client.branch("first")
     repo.commit("a", "one\n" + "two\n" * 11, "first")
@@ -45,35 +47,28 @@ def test_info_counts_each_branch_from_its_recorded_base(
     repo.git("switch", "--quiet", "first")
     repo.commit("b", "later\n", "parent moves")
 
-    if not native:
-        monkeypatch.setattr(GitClient, "_graph_repository", lambda _git: None)
-
-    rows = json.loads(repo.stack("info", "--json").stdout)
+    rows = json.loads(repo.stack("info", "--line-counts", "--json").stdout)
     branches = {row["name"]: row for row in rows}
     assert (branches["first"]["additions"], branches["first"]["deletions"]) == (13, 2)
     assert (branches["second"]["additions"], branches["second"]["deletions"]) == (1, 11)
     assert branches["main"]["additions"] is branches["main"]["deletions"] is None
-    _, first, second = repo.stack("info").stdout.splitlines()
+    _, first, second = repo.stack("info", "--line-counts").stdout.splitlines()
     assert first.endswith("+13/-2")
     assert second.endswith("+1/-11")
     assert first.rindex("/") == second.rindex("/")
     stats_calls = [call for call in git_calls if "--numstat" in call]
-    assert len(stats_calls) == (0 if native else 2)
-    assert all(call[:2] == ["diff-tree", "-r"] for call in stats_calls)
+    assert len(stats_calls) == 2
+    assert all(call[0] == "diff-tree" for call in stats_calls)
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_info_counts_only_edits_to_renamed_files(repo: Repo, monkeypatch: pytest.MonkeyPatch, native: bool) -> None:
+def test_info_counts_only_edits_to_renamed_files(repo: Repo) -> None:
     original = "".join(f"line {i} contains unchanged text\n" for i in range(20))
     repo.commit("a", original, "add source")
     repo.client.branch("rename")
     repo.git("mv", "a", "new name")
     repo.commit("new name", original.replace("line 10 contains unchanged text", "an edited line"), "rename source")
 
-    if not native:
-        monkeypatch.setattr(GitClient, "_graph_repository", lambda _git: None)
-
-    branch = repo.branch_info("rename")
+    branch = repo.branch_info("rename", count_lines=True)
     assert (branch.additions, branch.deletions) == (1, 1)
 
 
@@ -85,14 +80,14 @@ def test_info_counts_net_text_changes_and_handles_missing_base(repo: Repo, clien
     repo.git("add", "binary")
     repo.git("commit", "--quiet", "-m", "add binary")
 
-    branch = repo.branch_info("feature")
+    branch = repo.branch_info("feature", count_lines=True)
     assert (branch.additions, branch.deletions) == (0, 0)
-    assert "feature * +0/-0" in repo.stack("info").stdout
+    assert "feature * +0/-0" in repo.stack("info", "--line-counts").stdout
 
     repo.git("config", "--unset", "branch.feature.stackBase")
-    branch = repo.branch_info("feature")
+    branch = repo.branch_info("feature", count_lines=True)
     assert branch.additions is branch.deletions is None
-    assert "+0/-0" not in repo.stack("info").stdout
+    assert "+0/-0" not in repo.stack("info", "--line-counts").stdout
 
 
 def test_info_skips_patch_comparison_when_branch_already_contains_parent(
@@ -118,7 +113,7 @@ def test_info_lists_every_stack_parent_before_child(repo: Repo, client: StackCli
     repo.git("switch", "--quiet", "main")
     client.branch("solo")
 
-    assert client.info() == [
+    assert client.info(count_lines=True) == [
         BranchInfo("main", None, None, current=False),
         BranchInfo("pr1", "main", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1),
         BranchInfo("pr2", "pr1", BranchStatus.NEEDS_RESTACK, current=False, additions=1, deletions=1),
@@ -358,19 +353,18 @@ def test_info_shows_reverted_branch(repo: Repo, client: StackClient) -> None:
 
 
 def test_info_reads_its_settings_with_the_config(repo: Repo, git_calls: list[GitCall]) -> None:
-    """stack.adapter, stack.orientation and the remote's URL come from the one
-    `git config --list` that reads the branches' settings, not a `git config
-    --get` each."""
+    """stack.adapter, stack.orientation and the remote's URL come from the config read in this
+    process with the branches' settings, not a `git config --get` each."""
     repo.make_stack()
     repo.git("config", "stack.orientation", "root-at-bottom")
     git_calls.clear()
 
-    assert repo.stack("info").stdout == "      ┌─ pr3 * +1/-1\n   ┌─ pr2      +1/-1\n┌─ pr1         +1/-1\nmain\n"
+    assert (
+        repo.stack("info", "--line-counts").stdout
+        == "      ┌─ pr3 * +1/-1\n   ┌─ pr2      +1/-1\n┌─ pr1         +1/-1\nmain\n"
+    )
 
-    assert [call[:2] for call in git_calls if call[0] == "config"] == [
-        ["config", "--list"],
-        ["config", "--get-colorbool"],
-    ]
+    assert [call[:2] for call in git_calls if call[0] == "config"] == [["config", "--get-colorbool"]]
 
 
 def test_info_overlaps_color_lookup_with_collecting_branches(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -385,11 +379,11 @@ def test_info_overlaps_color_lookup_with_collecting_branches(repo: Repo, monkeyp
         return True
 
     def collect(
-        stack: StackClient, branches: list[str], groups: list[str], *, offline: bool, current: bool
+        stack: StackClient, branches: list[str], groups: list[str], *, offline: bool, current: bool, count_lines: bool
     ) -> list[BranchInfo]:
         collecting.set()
         assert checking_color.wait(timeout=3)
-        return original(stack, branches, groups, offline=offline, current=current)
+        return original(stack, branches, groups, offline=offline, current=current, count_lines=count_lines)
 
     monkeypatch.setattr(info, "use_color", color)
     monkeypatch.setattr(StackClient, "info", collect)
@@ -414,3 +408,49 @@ def test_info_colors_unless_no_color_is_set(
     assert asked is (no_color is None)
     assert ("\033[" in output) is (no_color is None)
     assert all(branch in output for branch in ("pr1", "pr2", "pr3"))
+
+
+def test_info_keeps_patch_path_filter_when_the_command_exceeds_argv(
+    repo: Repo, client: StackClient, git_calls: list[GitCall], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    client.push()
+    repo.squash_merge_on_forge("pr1")
+    repo.commit_on_forge("main", "a", "later\n", "main edits a again")
+    repo.git("fetch", "--quiet")
+    repo.git("branch", "--force", "main", "origin/main")
+
+    def too_large(*_args: object) -> bool:
+        return False
+
+    monkeypatch.setattr("git_client.history.read_arguments_fit", too_large)
+    git_calls.clear()
+    branches = {branch.name: branch for branch in client.info()}
+
+    assert branches["pr1"].status is BranchStatus.MERGED
+    full_diffs = [call for call in git_calls if "log" in call and "--full-diff" in call]
+    assert full_diffs
+    assert all(":(top,literal)a" not in call for call in full_diffs)
+
+
+def test_info_batches_patch_checks_from_multiple_branches(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    for branch, path in [("main", "b"), ("pr1", "d"), ("pr2", "e")]:
+        repo.git("switch", "--quiet", branch)
+        (repo.path / path).write_text("parent change\n", encoding="utf-8")
+        repo.git("add", path)
+        repo.git("commit", "--quiet", "-m", f"advance {branch}")
+    execute = Plan.execute
+    patch_plans: list[Plan] = []
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, PatchId) for node in plan.state().ran):
+            patch_plans.append(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
+    client.info()
+
+    assert len(patch_plans) == 1
