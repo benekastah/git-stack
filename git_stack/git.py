@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -375,6 +376,19 @@ class GitClient:
                 raise node.error
         return node.get()
 
+    def _read_all[T](self, nodes: Sequence[Node[T]]) -> list[T]:
+        """Several reads in one execution, as _read makes one, grouped as their classes allow. They run
+        inside an ErrorBoundary, so a failed one isn't run again when the command's plan executes later
+        (a boundary is done whether or not its body failed)."""
+        plan = self.plan()
+        plan.add(ErrorBoundary(nodes))
+        self.execute_plan(plan)
+        for node in nodes:
+            if node.error is not None:
+                with git_errors():
+                    raise node.error
+        return [node.get() for node in nodes]
+
     @contextmanager
     def record_performance(self, recorder: PerformanceRecorder) -> Generator[None]:
         """Send Git events to the command's recorder while it runs."""
@@ -675,38 +689,49 @@ class GitClient:
         return self.branch_config().get((branch, key.lower())) or None
 
     def config_set(self, branch: str, key: str, value: str) -> None:
-        self._write_config(ConfigSet(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value)])
+
+    def config_set_all(self, settings: Iterable[tuple[str, str, str]]) -> None:
+        """Set each (branch, key, value) in turn, in one plan execution, stopping at the first that fails."""
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value) for branch, key, value in settings])
 
     def config_unset(self, branch: str, key: str, value: str | None = None) -> None:
         """Unset a branch setting, optionally only if it still has the given value."""
-        self._write_config(ConfigUnset(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigUnset(f"branch.{branch}.{key}", value)])
 
-    def _write_config(self, change: ConfigSet | ConfigUnset) -> None:
-        """Write one branch setting through a plan, retrying while the config file is locked."""
+    def _write_configs(self, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+        """Write branch settings in order through one plan execution, which writes them together, retrying
+        while the config file is locked; the first that fails leaves the rest unmade. They run inside an
+        ErrorBoundary, so a failed write isn't run again when the command's plan executes later."""
+        writes = {WriteConfig(change): change for change in changes}
+        if not writes:
+            return
         # Unless git says it changed nothing (an unset of a setting that isn't
         # there, or of one with several values), assume it changed something.
         # An unset git found nothing for, though the cache has the setting,
         # counts as a change too: the cache may be stale (see _cache_has).
-        changed = True
+        changed = list(changes)
         try:
             plan = self.plan()
-            write = WriteConfig(change)
-            if self._command_plan is not None:
-                write.on_failure(lambda _: True)
-            plan.add(write)
+            plan.add(ErrorBoundary(writes))
             plan.execute()
-            if write.error is not None:
-                raise write.error
-            result = write.get()
-            changed = result is ConfigResult.CHANGED or (
-                result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value)
-            )
-        except (ExecutionException, GitError, NoAnswerError) as failed:
-            error = failed.failures[failed.node] if isinstance(failed, ExecutionException) else failed
+            changed = [
+                change
+                for write, change in writes.items()
+                if not write.done
+                or (result := write.get()) is ConfigResult.CHANGED
+                or (result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value))
+            ]
+            for write in writes:
+                if write.error is not None:
+                    raise write.error
+        except (ExecutionException, GitError, NoAnswerError) as failure:
+            error = failure.failures[failure.node] if isinstance(failure, ExecutionException) else failure
             if isinstance(error, NoAnswerError):
                 raise StackError(str(error)) from error
             if not isinstance(error, GitError):
                 raise error from None
+            change = next((change for write, change in writes.items() if write.error is error), None)
             if isinstance(change, ConfigSet):
                 raise StackError(f"git config {change.key} {change.value} failed:\n{error.stderr.strip()}") from error
         finally:
@@ -715,7 +740,7 @@ class GitClient:
                 # with GIT_CONFIG set, git config writes that file), so the
                 # cache wouldn't see it change.
                 self._config_read = False
-                if not change.key.rpartition(".")[2].lower().startswith("stack"):
+                if any(not change.key.rpartition(".")[2].lower().startswith("stack") for change in changed):
                     # It may have changed an upstream. A config write can't
                     # move a worktree's HEAD.
                     self._forget_refs(worktrees=False)
@@ -737,10 +762,31 @@ class GitClient:
         remote-tracking branch's full refname, or a local branch's
         <name>@{upstream}, is looked up in the snapshot, if there is one and
         has it (see snapshot)."""
+        return self.revs([ref])[ref]
+
+    def revs(self, refs: Iterable[str]) -> dict[str, str | None]:
+        """What rev gives for each of refs, with those the snapshot and the object cache can't answer
+        resolved together, in one execution."""
+        found: dict[str, str | None] = {}
+        asked: dict[str, Peel] = {}
+        for ref in dict.fromkeys(refs):
+            known = self._known_rev(ref)
+            if known is _UNKNOWN:
+                asked[ref] = Peel(parse_revision(ref), "commit")
+            else:
+                found[ref] = cast("str | None", known)
+        for ref, commit in zip(asked, self._resolve_all(list(asked.values())), strict=True):
+            if commit is not None and is_object_id(ref):
+                self._objects[ref, "commit"] = commit
+            found[ref] = commit
+        return found
+
+    def _known_rev(self, ref: str) -> str | None | object:
+        """What rev gives for ref without reading anything, or _UNKNOWN."""
         if not ref:
             return None
         if is_object_id(ref):
-            return self._object(ref, "commit")
+            return self._objects.get((ref, "commit"), _UNKNOWN)
         branch = ref.removesuffix("@{upstream}")
         # Only read the snapshot if it could answer, e.g. not for HEAD.
         cacheable = is_branch_name(branch) and (branch != ref or ref.startswith(("refs/heads/", "refs/remotes/")))
@@ -753,7 +799,7 @@ class GitClient:
                 return None
             if upstream in refs:
                 return refs[upstream].object
-        return self._resolve(Peel(parse_revision(ref), "commit"))
+        return _UNKNOWN
 
     def tip(self, branch: str) -> str:
         """The commit a local branch points at. Fail if the branch does not exist."""
@@ -871,6 +917,14 @@ class GitClient:
     def _resolve(self, rev: Peel) -> str | None:
         """Resolve a revision."""
         return self._read(RevParse(rev), evidence_key=("resolve", rev))
+
+    def _resolve_all(self, revs: Sequence[Peel]) -> list[str | None]:
+        """Resolve revisions together, as _resolve resolves one."""
+        if len(revs) <= 1:
+            return [self._resolve(rev) for rev in revs]
+        if self._command_plan is not None and (evidence := self.evidence) is not None:
+            return evidence.read_all([(("resolve", rev), functools.partial(RevParse, rev), _same) for rev in revs])
+        return self._read_all([RevParse(rev) for rev in revs])
 
     def author_email(self) -> str | None:
         """The email address git authors commits with, or None if it has none."""
@@ -1127,7 +1181,9 @@ class GitClient:
         if defaults is not None:
             # This is a cache: a busy config lock should not prevent an otherwise safe push.
             with suppress(StackError):
-                self._write_config(ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)})))
+                self._write_configs(
+                    [ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)}))]
+                )
         return defaults
 
     def push_default_identity(self, remote: str) -> str | None:
@@ -1624,28 +1680,27 @@ class GitClient:
         """Make updates with a Plan of Push nodes, which run as one `git push`, and give git's whole report
         of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
         (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
-        is a StackError."""
+        is a StackError.
+
+        The pushes run inside an ErrorBoundary, which is done whether or not they fail, so a command's
+        plan executed again later doesn't push a second time."""
+        # git's argument limit can split a non-atomic push into several gits, each reporting its own part.
+        assert atomic or len(updates) == 1, "a non-atomic push of several updates would report only part"
         plan = self._sync_plan if self._sync_plan is not None else self.plan()
         pushes = [
-            plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
-            for update in updates
+            Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream) for update in updates
         ]
-        try:
-            try:
-                plan.execute()
-            except ExecutionException as failed:
-                cause = failed.__cause__
-                if isinstance(cause, PushRejectedError):
-                    return cause.result
-                if isinstance(cause, GitError):
-                    self._print_stdout(without_report(cause.stdout or ""))
-                if isinstance(cause, Exception):
-                    with git_errors():
-                        raise cause from None
-                raise
-            return pushes[0].get().result
-        finally:
-            self._ran(("push",))
+        plan.add(ErrorBoundary(pushes))
+        self.execute_plan(plan, ("push",))
+        error = pushes[0].error
+        if isinstance(error, PushRejectedError):
+            return error.result
+        if isinstance(error, GitError):
+            self._print_stdout(without_report(error.stdout or ""))
+        if error is not None:
+            with git_errors():
+                raise error
+        return pushes[0].get().result
 
     def push(
         self,
@@ -2125,6 +2180,14 @@ class GitClient:
 # Git's --porcelain report of one destination: `To <url>`, a line for each ref, and `Done`.
 # The messages git prints about upstreams come between the refs and `Done`; they stay. The URL
 # has no `To ` in it, so hook text glued before the report (no final newline) is kept even if it has one.
+_UNKNOWN = object()
+"""What GitClient._known_rev gives for a ref it would have to read."""
+
+
+def _same[T](value: T) -> T:
+    return value
+
+
 _PUSH_REPORT = re.compile(r"To (?:(?!To )[^\n])*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
 
 

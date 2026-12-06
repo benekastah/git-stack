@@ -101,7 +101,7 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
 
     def record(plan: Plan, *, dry_run: bool = False) -> None:
         execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch | Push) for node in plan.state().ran) and plan not in network_plans:
+        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in network_plans:
             network_plans.append(plan)
 
     monkeypatch.setattr(Plan, "execute", record)
@@ -113,13 +113,14 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
 
     ran = list(plan.state().ran)
     [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
-    classification, *replays = [node for node in ran if isinstance(node, ErrorBoundary)]
+    classification, *later = [node for node in ran if isinstance(node, ErrorBoundary)]
     assert ran.index(trunk_update) < ran.index(classification)
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
     assert len(classification.body) == 3
     assert all(node in classification.get().ran for node in classification.body)
-    assert any(isinstance(node, Rebase) for replay in replays for node in replay.get().ran)
-    assert any(isinstance(node, Push) for node in plan.state().ran)
+    assert any(isinstance(node, Rebase) for boundary in later for node in boundary.get().ran)
+    # A push runs inside an ErrorBoundary of its own, so a later execution never pushes again.
+    assert any(isinstance(node, Push) for boundary in later for node in boundary.get().ran)
 
 
 def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackClient) -> None:

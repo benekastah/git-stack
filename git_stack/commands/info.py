@@ -6,8 +6,6 @@ import shutil
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from dataclasses import dataclass
 
 from git_stack.adapters.git import PullRequestState
@@ -201,9 +199,7 @@ def run(stack: StackClient, args: Args) -> Info:
 
     if args.json or os.environ.get("NO_COLOR"):
         return Info(collect())
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        color = pool.submit(copy_context().run, use_color, stack)
-        return Info(collect(), color.result())
+    return Info(collect(), use_color(stack))
 
 
 def show(stack: StackClient, args: Args, result: Info) -> None:

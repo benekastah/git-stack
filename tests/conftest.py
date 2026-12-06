@@ -242,13 +242,13 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
 def config_writes(monkeypatch: pytest.MonkeyPatch) -> list[ConfigSet | ConfigUnset]:
     """Each setting git-stack writes, in order (a write is in this process, so no git process shows it)."""
     changes: list[ConfigSet | ConfigUnset] = []
-    write = GitClient._write_config  # pyright: ignore[reportPrivateUsage]
+    write = GitClient._write_configs  # pyright: ignore[reportPrivateUsage]
 
-    def recording(self: GitClient, change: ConfigSet | ConfigUnset) -> None:
-        changes.append(change)
-        write(self, change)
+    def recording(self: GitClient, batch: Sequence[ConfigSet | ConfigUnset]) -> None:
+        changes.extend(batch)
+        write(self, batch)
 
-    monkeypatch.setattr(GitClient, "_write_config", recording)
+    monkeypatch.setattr(GitClient, "_write_configs", recording)
     return changes
 
 
