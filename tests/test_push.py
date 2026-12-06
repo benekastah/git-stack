@@ -72,7 +72,7 @@ def test_push_dry_run_with_prs_leaves_up_to_date_branches_and_prs_alone(repo: Re
 
     assert "No remote branches would change." in preview.stdout
     assert gh.load()["prs"] == before
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_push_dry_run_reports_a_stale_lease_instead_of_a_change(repo: Repo) -> None:
@@ -208,7 +208,7 @@ def test_plain_push_checks_prs_without_editing_them(repo: Repo, gh: FakeGitHub) 
     repo.stack("push")
     assert gh.load()["prs"] == before
     assert gh.calls("api", "graphql")
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_push_lists_all_protected_prs_before_updating_refs(repo: Repo, gh: FakeGitHub) -> None:
@@ -1196,7 +1196,7 @@ def test_protected_prs_keeps_ready_or_queued_pr_targeting_main(
     assert "#2" in result.stderr
     assert reason in result.stderr
     assert [pr["number"] for pr in gh.load()["prs"]] == [2]
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_protected_push_only_checks_prs_whose_heads_would_change(repo: Repo, gh: FakeGitHub) -> None:
@@ -1238,7 +1238,6 @@ def test_push_batches_retargets_to_published_bases(repo: Repo, gh: FakeGitHub, f
 
     result = repo.stack("push", "--prs", expect_success=not failed)
 
-    assert not gh.calls("pr", "edit")
     assert [pr["baseRefName"] for pr in gh.load()["prs"][:2]] == ["main" if failed else "pr1", "pr2"]
     assert repo.remote_subject("pr3") == ("pr3 c1" if failed else "advance pr3")
     if failed:
@@ -1276,7 +1275,7 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
     push = client.git.push
 
     def publish(*args: Any, **kwargs: Any) -> bool:
-        assert not gh.calls("pr", "edit")
+        assert not gh.edited()
         assert not any("--input" in call for call in gh.calls("api", "graphql"))
         succeeded = push(*args, **kwargs)
         if succeeded and queued:
@@ -1293,7 +1292,6 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
         client.push(work_branches, prs=True)
 
     assert [repo.remote_subject(f"base-{i}") for i in (1, 2)] == ["base 1", "base 2"]
-    assert not gh.calls("pr", "edit")
     batches = [call for call in gh.calls("api", "graphql") if "--input" in call]
     retargeted = [event for event in emitted if isinstance(event, events.PullRequestRetargeted)]
     bases = [pr["baseRefName"] for pr in gh.load()["prs"]]

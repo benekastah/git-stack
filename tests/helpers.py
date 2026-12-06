@@ -420,9 +420,14 @@ class FakeGitHub:
         """The gh commands run so far that start with prefix."""
         return [call for call in self.load()["calls"] if call[: len(prefix)] == list(prefix)]
 
+    def edited(self) -> list[int]:
+        """The pull requests changed so far (their base or description), in order."""
+        return list(self.load().get("edited", []))
+
     def clear_calls(self) -> None:
         state = self.load()
         state["calls"] = []
+        state["edited"] = []
         self.save(state)
 
     def fail(self, *commands: str) -> None:

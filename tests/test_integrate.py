@@ -2454,15 +2454,15 @@ def test_integration_ref_change_after_retarget_reports_pr_recovery(
     )
     repo.commit("c", "next work commit\n", "advance work")
 
-    respond = fake_gh.respond
+    update = fake_gh.update_pull_requests
 
-    def move_local_ref(args: list[str], state: dict[str, Any]) -> str | None:
-        response = respond(args, state)
-        if args[:3] == ["pr", "edit", "1"] and "--base" in args:
+    def move_local_ref(request: dict[str, Any], state: dict[str, Any]) -> str:
+        response = update(request, state)
+        if any(v["pullRequestId"] == "PR_1" and "baseRefName" in v for v in request["variables"].values()):
             repo.git("update-ref", "refs/heads/combined", tip(repo, "main"))
         return response
 
-    monkeypatch.setattr(fake_gh, "respond", move_local_ref)
+    monkeypatch.setattr(fake_gh, "update_pull_requests", move_local_ref)
     git_calls.clear()
 
     result = repo.stack("push", "--prs", expect_success=False)
@@ -2503,7 +2503,7 @@ def test_integrated_push_publishes_only_from_a_clean_worktree(repo: Repo, gh: Fa
     if dirty:
         assert "you have uncommitted changes" in result.stderr
         assert tip(repo, "work", remote=True) == original_tip
-        assert gh.calls("pr", "edit") == []
+        assert gh.edited() == []
     else:
         assert tip(repo, "work", remote=True) == tip(repo, "work")
 

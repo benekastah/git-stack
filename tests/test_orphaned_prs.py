@@ -419,14 +419,14 @@ def test_push_refuses_new_blocker_after_publishing_parent(
     repo.commit("a", "new parent\n", "new parent")
     repo.git("switch", "pr3")
     repo.client.restack(onto="new-parent")
-    respond = fake_gh.respond
+    update = fake_gh.update_pull_requests
 
-    def add_blocker_at_retarget(args: list[str], state: dict[str, Any]) -> str | None:
-        if args[:3] == ["pr", "edit", "3"] and "--base" in args:
+    def add_blocker_at_retarget(request: dict[str, Any], state: dict[str, Any]) -> str:
+        if any(v["pullRequestId"] == "PR_3" and "baseRefName" in v for v in request["variables"].values()):
             state["stacks"][0]["prs"].insert(1, 2)
-        return respond(args, state)
+        return update(request, state)
 
-    monkeypatch.setattr(fake_gh, "respond", add_blocker_at_retarget)
+    monkeypatch.setattr(fake_gh, "update_pull_requests", add_blocker_at_retarget)
 
     result = repo.stack("push", "--prs", "--force", expect_success=False)
 

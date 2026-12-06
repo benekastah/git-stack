@@ -19,7 +19,9 @@ from git_client.plan.github import (
     LandingPullRequest,
     ProtectedPullRequest,
     PullRequestPage,
+    UpdatePullRequest,
 )
+from git_client.plan.github import PullRequest as LivePullRequest
 
 from git_stack import events, stack_section
 from git_stack.adapters.git import ApplyPushRetargets, GitAdapter, PullRequestLink, PullRequestState
@@ -72,6 +74,9 @@ BASE_CHANGES = (
 )
 # What GitHub says when asked to change the base of a pull request in a stack.
 STACKED_BASE_ERROR = "Cannot change the base branch because the pull request is part of a stack"
+# What py-git-client's UpdatePullRequest takes of the pull request it changes, read with the
+# live fields the change is checked against (see live_pull_request).
+LIVE_PR_FIELDS = "number state headRefName baseRefName isCrossRepository author { login } id"
 
 
 def parse_json(out: str) -> object:
@@ -113,6 +118,30 @@ def github_state(data: object) -> GitHubState:
         return GitHubState(value)
     except ValueError:
         raise StackError(f"GitHub gave a pull request state git-stack doesn't know: {value}") from None
+
+
+def live_pull_request(data: object) -> LivePullRequest:
+    """A pull request read with LIVE_PR_FIELDS, as UpdatePullRequest takes it."""
+    author = optional_field(data, "author", dict)
+    return LivePullRequest(
+        number=field(data, "number", int),
+        state=field(data, "state", str),
+        head=field(data, "headRefName", str),
+        base=field(data, "baseRefName", str),
+        fork=field(data, "isCrossRepository", bool),
+        author=None if author is None else field(author, "login", str),
+        id=field(data, "id", str),
+    )
+
+
+@dataclass(frozen=True)
+class PullRequestUpdate:
+    """A change to an open pull request (live, as live_pull_request reads it): its base, its
+    description, or both."""
+
+    live: LivePullRequest
+    base: str | None = None
+    body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -378,13 +407,23 @@ class GitHubAdapter(GitAdapter):
         """Return the complete GraphQL envelope, including partial errors for the Plan."""
         errors: list[str] = []
         payload = json.dumps({"query": query, "variables": dict(variables)})
-        result = parse_json(
-            self.gh("api", "graphql", "--hostname", self.host, "--input", "-", input=payload, partial_errors=errors)
-        )
+        out = self.gh("api", "graphql", "--hostname", self.host, "--input", "-", input=payload, partial_errors=errors)
+        try:
+            result = parse_json(out)
+        except StackError:
+            if not errors:
+                raise
+            result = None
         if not isinstance(result, dict):
-            raise StackError("unexpected response from GitHub: expected a GraphQL response object")
-        if errors and not result.get("errors"):
-            raise StackError("\n".join(errors))
+            raise StackError("\n".join(errors) or "unexpected response from GitHub: expected a GraphQL response object")
+        # Where gh failed, its own error explains the failure unless GitHub's errors do. As an error
+        # of the whole request, so a read fails, and a mutation GitHub answered still stands.
+        reported = result.get("errors")
+        explained = isinstance(reported, list) and all(
+            isinstance(error, dict) and isinstance(error.get("message"), str) for error in reported
+        )
+        if errors and not (reported and explained):
+            return {**result, "errors": [{"message": "\n".join(errors)}]}
         return result
 
     def execute_queries(self, plan: Plan, nodes: Iterable[Node[object]]) -> None:
@@ -1230,11 +1269,8 @@ class GitHubAdapter(GitAdapter):
 
     def retarget_batch(self, changes: dict[int, str], targets: dict[int, str]) -> None:
         prs = self.pull_requests()
-        fields = f"{self.protection.fields} id"
-        if not self.protection.protect:
-            fields += " baseRefName"
-        inputs: dict[int, dict[str, str]] = {}
-        for number, live in self.pull_request_fields(changes, fields).items():
+        updates: dict[int, PullRequestUpdate] = {}
+        for number, live in self.pull_request_fields(changes, f"{self.protection.fields} {LIVE_PR_FIELDS}").items():
             base = targets[number]
             pr = prs[changes[number]]
             current = field(live, "baseRefName", str)
@@ -1244,10 +1280,10 @@ class GitHubAdapter(GitAdapter):
                 prs[changes[number]] = replace(pr, base=base)
                 continue
             self.protection.check(live, "retarget", repo=f"{self.owner}/{self.name}", new_base=base)
-            inputs[number] = {"pullRequestId": field(live, "id", str), "baseRefName": base}
+            updates[number] = PullRequestUpdate(live_pull_request(live), base=base)
 
-        if inputs:
-            for number in self.apply_pr_update_batch(inputs, "retarget", result_field="baseRefName"):
+        if updates:
+            for number in self.update_pull_requests(updates, "retarget"):
                 branch = changes[number]
                 self.record_retarget(branch, prs[branch], targets[number])
 
@@ -1298,10 +1334,8 @@ class GitHubAdapter(GitAdapter):
         base = self.git.remote_branch_name(base, self.remote)
         if pr.base == base:
             return
-        self.protect_edits({pr.number: base}, "retarget")
-        edit = ("pr", "edit", str(pr.number), "--repo", self.repo, "--base", base)
         try:
-            self.gh(*edit)
+            self.retarget_pull_request(pr.number, base)
         except StackError as e:
             # GitHub only changes a stack's bases itself, when one of its pull
             # requests merges, so a stack that's been reshaped (e.g. a branch
@@ -1321,8 +1355,15 @@ class GitHubAdapter(GitAdapter):
                     )
                 ) from e
             self.unstack(pr.number, allowed or set(), new_base=base, allow_new_closures=allow_new_closures)
-            self.gh(*edit)
+            self.retarget_pull_request(pr.number, base)
         self.record_retarget(branch, pr, base)
+
+    def retarget_pull_request(self, number: int, base: str) -> None:
+        """Point pull request number at base, checking its live state first."""
+        live = self.pull_request_fields([number], f"{self.protection.fields} {LIVE_PR_FIELDS}")[number]
+        self.protection.check(live, "retarget", repo=f"{self.owner}/{self.name}", new_base=base)
+        for _ in self.update_pull_requests({number: PullRequestUpdate(live_pull_request(live), base=base)}, "retarget"):
+            pass
 
     def record_retarget(self, branch: str, pr: PullRequest, base: str) -> None:
         self.changes.append(
@@ -1695,11 +1736,11 @@ class GitHubAdapter(GitAdapter):
         history_roots = self.stack_section_history_roots(branches, stacks, prs, to_update)
         numbers = sorted(set(to_update.values()) | history_roots.keys())
         try:
-            fields = self.pull_request_fields(numbers, f"id body {BASE_CHANGES} {STACK_FIELDS}")
+            fields = self.pull_request_fields(numbers, f"{LIVE_PR_FIELDS} body {BASE_CHANGES} {STACK_FIELDS}")
         except StackError:
             # E.g. GitHub Enterprise without stacked pull requests, which
             # doesn't know the field.
-            fields = self.pull_request_fields(numbers, f"id body {BASE_CHANGES}")
+            fields = self.pull_request_fields(numbers, f"{LIVE_PR_FIELDS} body {BASE_CHANGES}")
         merged = self.merged_parents({n: fields[n] for n in history_roots}, history_roots)
         edits: dict[int, str] = {}
         for root in sorted({stacks.root(b) for b in branches}):
@@ -1792,61 +1833,34 @@ class GitHubAdapter(GitAdapter):
         return edits
 
     def update_descriptions(self, edits: dict[int, str], fields: dict[int, object]) -> None:
-        """Batch body-only changes and verify each mutation's result."""
-        if len(edits) == 1:
-            number = next(iter(edits))
-            self.protect_edits({number: None}, "edit the description of")
-            self.gh("pr", "edit", str(number), "--repo", self.repo, "--body-file", "-", input=edits[number])
-            return
+        """Give the pull requests in edits, {number: new description}, read with LIVE_PR_FIELDS
+        in fields, their new descriptions, checking each batch's live state first."""
         for batch in batched(edits, PR_UPDATE_BATCH_SIZE, strict=False):
             self.protect_edits(dict.fromkeys(batch), "edit the description of")
-            inputs = {n: {"pullRequestId": field(fields[n], "id", str), "body": edits[n]} for n in batch}
-            for _ in self.apply_pr_update_batch(inputs, "update descriptions for"):
+            updates = {n: PullRequestUpdate(live_pull_request(fields[n]), body=edits[n]) for n in batch}
+            for _ in self.update_pull_requests(updates, "update descriptions for"):
                 pass
 
-    def apply_pr_update_batch(
-        self, updates: dict[int, dict[str, str]], action: str, *, result_field: str = ""
-    ) -> Iterator[int]:
-        """Yield confirmed changes before raising any error from a partial result."""
-        inputs = {f"p{n}": update for n, update in updates.items()}
-        declarations = ", ".join(f"${alias}: UpdatePullRequestInput!" for alias in inputs)
-        mutations = " ".join(
-            f"{alias}: updatePullRequest(input: ${alias}) {{ pullRequest {{ number {result_field} }} }}"
-            for alias in inputs
-        )
-        # The descriptions can be long and belong on stdin, outside the
-        # command line and performance log.
-        request = json.dumps({"query": f"mutation({declarations}) {{ {mutations} }}", "variables": inputs})
-        errors: list[str] = []
-        raw_response = self.gh(
-            "api", "graphql", "--hostname", self.host, "--input", "-", input=request, partial_errors=errors
-        )
-        try:
-            response = parse_json(raw_response)
-            data = optional_field(response, "data", dict) or {}
-        except StackError as error:
-            if errors:
-                raise StackError("\n".join(errors)) from error
-            raise
+    def update_pull_requests(self, updates: dict[int, PullRequestUpdate], action: str) -> Iterator[int]:
+        """Make updates, {number: its change}, in one request, yielding each change GitHub
+        confirmed before raising for the rest: the changes before one that failed were made."""
+        github = self.query_nodes()
+        writes = {n: UpdatePullRequest(github, Value(u.live), base=u.base, body=u.body) for n, u in updates.items()}
+        plan = self.git.plan()
+        # In a boundary, so a command's plan executed again later doesn't make a failed write again.
+        plan.add(ErrorBoundary(writes.values()))
+        self.git.execute_plan(plan)
         failed: list[int] = []
-        for n in updates:
-            entry = data.get(f"p{n}")
-            expected: dict[str, object] = {"number": n}
-            if result_field:
-                expected[result_field] = updates[n][result_field]
-            if isinstance(entry, dict) and entry.get("pullRequest") == expected:
-                yield n
-            else:
-                failed.append(n)
+        errors: list[str] = []
+        for number, write in writes.items():
+            if write.done and write.error is None and updates[number].base in (None, write.get().base):
+                yield number
+                continue
+            failed.append(number)
+            if write.error is not None and str(write.error) not in errors:
+                errors.append(str(write.error))
         if failed:
             names = ", ".join(f"#{n}" for n in failed)
-            # A partial response can omit or garble these diagnostics.
-            with suppress(StackError):
-                for item in optional_field(response, "errors", list) or []:
-                    with suppress(StackError):
-                        message = optional_field(item, "message", str)
-                        if message and not any(message in error for error in errors):
-                            errors.append(message)
             details = "".join(f"\n{error}" for error in errors)
             raise StackError(f"couldn't {action} {names}; rerun to update the remaining pull requests{details}")
 

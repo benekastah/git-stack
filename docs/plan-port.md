@@ -316,8 +316,11 @@ the count and is a commit of its own:
   `push_refspecs` check, and the commits `unpulled_commits` checks exist (`GitClient.revs`).
 - B (done). `record_pulled_tips`'s config writes in one execution (`GitClient.config_set_all`), after
   the push.
-- C. In py-git-client: GitHub write nodes (the `createPullRequest` and description mutations,
-  retargets, the stacks `POST`) through the transport `GitHubQueries` uses.
+- C. In py-git-client: GitHub write nodes through the transport `GitHubQueries` uses. Landed:
+  `UpdatePullRequest`, which retargets and descriptions use (`GitHubAdapter.update_pull_requests`,
+  still a plan execution per batch, in an `ErrorBoundary`). Asked: `CreatePullRequest` taking
+  `maintainerCanModify` and giving the `url` (`PullRequestStep.url` is in `--json`), a
+  `ClosePullRequest`, the stacks REST calls, and a read node for a selection of git-stack's own (below).
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 
@@ -341,8 +344,8 @@ steps into `Map`s. What it took:
 
 Asked of py-git-client and done: equal nodes grouped whatever their identity; a node belonging to one
 plan; no retries but an explicit `Retry(body, on=...)` for the errors its caller names (git-stack
-retries nothing of its own yet). Still to come: GitHub writes as nodes; `Push`'s own dry run with
-per-destination results.
+retries nothing of its own yet); `UpdatePullRequest`. Still to come: the rest of the GitHub writes as
+nodes (phase C); `Push`'s own dry run with per-destination results.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
 landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a
@@ -366,11 +369,17 @@ default-branch checks), go with their commands' conversions (`LsRemote` nodes fo
 there (its own PR, then a pin update here), not a workaround in git-stack. Known so far, to confirm
 as each conversion reaches it:
 
-1. *GitHub writes as nodes.* `GitHubQueries` covers GraphQL reads through an injected transport;
-   git-stack's writes (the batched `createPullRequest` and description mutations, retargets, and the
-   REST `POST` that links a GitHub stack, all through `gh` in `adapters/github.py`) have no nodes, so
-   today they run between plan executions. Nodes for them, ordered after the live protection reads they
-   depend on, let push's and sync's GitHub work join the plan.
+1. *GitHub writes and reads as nodes.* Retargets and descriptions are `UpdatePullRequest` nodes.
+   Draft creation waits on `CreatePullRequest` taking `maintainerCanModify` and giving the `url`;
+   closing orphans on a `ClosePullRequest`; the stacks REST calls (the `GET` of a pull request's
+   stack, and the `POST`s that create, add to and unstack one, 404 on creation being "no stacked pull
+   requests here") on a REST transport. And about ten of git-stack's GraphQL reads select what
+   `GitHubQueries` doesn't decode (live protection fields, `stack`, `baseChanges`, `body`, the
+   viewer's open pull requests, `merged_heads`, `source_landings`), so they need a node for a
+   selection the caller gives, with its decoder, batched as the other reads are. With those, push's
+   and sync's GitHub work joins the plan, ordered after the live protection reads it depends on.
+   Also asked: a mutation whose alias GitHub answered null, with only an error of the whole request,
+   fails with "Expected a GraphQL response object" rather than that error.
 2. *Reading a stopped rebase's state.* `rebasing_in` reads `rebase-merge/head-name` and
    `update-refs` from the git directory in Python. `RebaseInProgress` may cover it; if it doesn't
    give the branches `--update-refs` will move, that's a node to add (a `Map` must stay pure, so it

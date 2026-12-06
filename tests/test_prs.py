@@ -1,5 +1,6 @@
 """git stack prs, with tests/fake_gh.py standing in for gh."""
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -43,6 +44,14 @@ def opened(gh: FakeGitHub) -> list[tuple[str, str, str, str, bool]]:
         for pr in gh.load()["prs"]
         if "title" in pr
     ]
+
+
+def live_pull_request(number: int) -> bytes:
+    """Pull request number of make_stack's stack, as GitHub answers a change to it."""
+    base = "main" if number == 1 else f"pr{number - 1}"
+    fields = {"number": number, "state": "OPEN", "headRefName": f"pr{number}", "baseRefName": base}
+    author = {"isCrossRepository": False, "author": {"login": "me"}, "id": f"PR_{number}"}
+    return json.dumps(fields | author).encode()
 
 
 def record_mutations(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
@@ -450,7 +459,6 @@ def test_prs_batches_changed_descriptions(
     # the numbers the first assigned.
     assert mutations == [("create", ["pr1", "pr2", "pr3"]), ("update", ["PR_1", "PR_2", "PR_3"])]
     assert len(gh.calls("api", "graphql", "--hostname", "github.com", "--input", "-")) == 2
-    assert not gh.calls("pr", "edit")
     assert body(gh, 2) == stack("- `main`", "  - #1", "    - #2 👈", "      - #3")
 
 
@@ -467,7 +475,7 @@ def test_prs_rechecks_protection_for_later_description_batches(
 
     def approve_after_first_update(request: dict[str, Any], state: dict[str, Any]) -> str:
         response = update_pull_requests(request, state)
-        if "p1" in request["variables"]:
+        if any(value["pullRequestId"] == "PR_1" for value in request["variables"].values()):
             state["prs"][1]["reviewDecision"] = "APPROVED"
         return response
 
@@ -505,7 +513,9 @@ def test_prs_reports_the_failed_description_from_a_partial_batch(
     [
         b"caf\xe9",
         b"[]",
-        b'{"data":{"p1":{"pullRequest":{"number":1}},"p2":null,"p3":{"pullRequest":{"number":3}}},"errors":[null]}',
+        # GitHub's answers to the first and last stand; the second it didn't answer.
+        b'{"data":{"m0":{"pullRequest":%s},"m2":{"pullRequest":%s}},"errors":[null]}'
+        % (live_pull_request(1), live_pull_request(3)),
     ],
 )
 def test_description_batch_keeps_gh_error_with_an_invalid_response(
@@ -528,7 +538,7 @@ def test_description_batch_keeps_gh_error_with_an_invalid_response(
 
     with pytest.raises(StackError, match="gh: upstream proxy failed") as failure:
         client.prs()
-    if b'"p2":null' in payload:
+    if b'"m0"' in payload:
         assert "couldn't update descriptions for #2;" in str(failure.value)
 
 
@@ -544,7 +554,7 @@ def test_prs_moves_the_stack_to_the_end_keeping_the_rest(repo: Repo, gh: FakeGit
     client.prs()
 
     assert body(gh, 1) == "added later\n\n" + stack("- `main`", "  - #1 👈", "    - #2", "      - #3")
-    assert [call[2] for call in gh.calls("pr", "edit")] == ["1"]  # the rest were up to date
+    assert gh.edited() == [1]  # the rest were up to date
 
 
 def test_push_with_prs_pushes_then_opens_pull_requests(
@@ -941,7 +951,7 @@ def test_prs_shows_the_group_across_roots_in_the_selected_pr(
         client.prs(["a"])
 
     assert body(gh, 1) == stack("- `main`", "  - #1 👈", "- `release`", "  - #2")
-    assert [call[2] for call in gh.calls("pr", "edit")] == ["1"]
+    assert gh.edited() == [1]
 
 
 def test_prs_batches_descriptions_across_roots(
@@ -959,7 +969,6 @@ def test_prs_batches_descriptions_across_roots(
     client.prs(groups=["g"])
 
     assert mutations == [("create", ["a", "b"]), ("update", ["PR_1", "PR_2"])]
-    assert gh.calls("pr", "edit") == []
     assert body(gh, 1) == stack("- `main`", "  - #1 👈", "- `release`", "  - #2")
     assert body(gh, 2) == stack("- `main`", "  - #1", "- `release`", "  - #2 👈")
 
