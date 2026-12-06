@@ -19,6 +19,8 @@ from git_stack.json_fields import to_json
 from git_stack.stack import (
     BranchInfo,
     BranchStatus,
+    CleanAction,
+    CleanPreview,
     ImportAction,
     ImportResult,
     ImportStep,
@@ -61,7 +63,9 @@ def stack(autospec_stack: Any) -> Any:
     these return values."""
     stack = autospec_stack
     stack.reset_mock(return_value=True, side_effect=True)
-    stack.git.run.return_value = ""
+    stack.git.config_text.return_value = ""
+    stack.git.config_int.return_value = 0
+    stack.git.color_enabled.return_value = False
     stack.git.config_value.return_value = None  # every setting unset
     stack.branch.return_value = "main"
     stack.integrate.return_value = Integrated("combined", "abc")
@@ -125,20 +129,21 @@ def stack(autospec_stack: Any) -> Any:
         (["untrack", "pr1", "pr2"], "untrack", (["pr1", "pr2"],), {}),
         (["rename", "new"], "rename", ("new",), {"old": None}),
         (["rename", "old", "new"], "rename", ("new",), {"old": "old"}),
-        (["info"], "info", ([], []), {"offline": True, "current": True}),
+        (["info"], "info", ([], []), {"count_lines": False, "offline": True, "current": True}),
         (
             ["info", "fix-*", "-g", "search"],
             "info",
             (["fix-*"], ["search"]),
-            {"offline": True, "current": True},
+            {"count_lines": False, "offline": True, "current": True},
         ),
-        (["info", "--json"], "info", ([], []), {"offline": True, "current": True}),
-        (["info", "--all", "--json"], "info", (), {"offline": True}),
-        (["info", "-a"], "info", (), {"offline": True}),
-        (["info", "--prs"], "info", ([], []), {"offline": False, "current": True}),
-        (["info", "--all", "--prs"], "info", (), {"offline": False}),
-        (["info", "-g"], "info", ([], [CURRENT_GROUP]), {"offline": True, "current": True}),
-        (["info", "--group="], "info", ([], [""]), {"offline": True, "current": True}),
+        (["info", "--json"], "info", ([], []), {"count_lines": False, "offline": True, "current": True}),
+        (["info", "--all", "--json"], "info", (), {"count_lines": False, "offline": True}),
+        (["info", "-a"], "info", (), {"count_lines": False, "offline": True}),
+        (["info", "--prs"], "info", ([], []), {"count_lines": False, "offline": False, "current": True}),
+        (["info", "--all", "--prs"], "info", (), {"count_lines": False, "offline": False}),
+        (["info", "-g"], "info", ([], [CURRENT_GROUP]), {"count_lines": False, "offline": True, "current": True}),
+        (["info", "--group="], "info", ([], [""]), {"count_lines": False, "offline": True, "current": True}),
+        (["info", "-alp"], "info", (), {"count_lines": True, "offline": False}),
         (
             ["pull"],
             "sync",
@@ -269,7 +274,7 @@ def test_command_calls_its_client_method(
     if method == "restack":
         kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
     if method == "clean":
-        kwargs = {**kwargs, "no_verify": "--no-verify" in argv}
+        kwargs = {**kwargs, "no_verify": "--no-verify" in argv, "prs": "--prs" in argv}
     rebuild = "--force" in argv and ("--prs" in argv or argv[0] in ("prs", "pr"))
     if argv[0] in ("sync", "push", "prs", "pr"):
         kwargs = {**kwargs, "close_orphaned_prs": rebuild}
@@ -282,9 +287,9 @@ def test_command_calls_its_client_method(
     if method == "sync":
         kwargs = {**kwargs, "pull_tracked_upstream": "--pull-tracked-upstream" in argv}
         kwargs = {**kwargs, "rewritten_upstream": "--rewritten-upstream" in argv}
-        kwargs = {**kwargs, "only_remote": "--remote" in argv}
+        kwargs = {**kwargs, "only_remote": "--remote" in argv, "prs": "--prs" in argv}
         if argv[0] == "sync":
-            kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
+            kwargs = {**kwargs, "force": "--force" in argv}
     kwargs.update(prs_force_options(argv))
     getattr(stack, method).assert_called_once_with(*args, **kwargs)
 
@@ -342,7 +347,7 @@ def test_import_dry_run_says_what_it_would_do_for_each_pull_request(
 
 
 def test_import_shows_the_stacks_with_what_it_tracked_in_green(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
 
     def info(name: str, parent: str, number: int) -> BranchInfo:
         url = f"https://github.com/acme/widgets/pull/{number}"
@@ -388,7 +393,7 @@ def test_import_takes_dry_run_or_force_but_not_both(stack: Any) -> None:
 def test_prs_shows_the_stack_with_new_pull_requests_in_green(
     stack: Any, capsys: pytest.CaptureFixture[str], dry_run: bool
 ) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     url = "https://github.com/acme/widgets/pull/1"
     existing = PullRequestLink(7, "https://github.com/acme/widgets/pull/7", PullRequestState.OPEN)
     stack.prs.return_value = PrsResult(
@@ -432,7 +437,7 @@ def test_prs_fits_colored_dry_run_text_by_display_width(
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setenv("COLUMNS", "27")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.prs.return_value = PrsResult(
         [PullRequestStep("feature", "main", PullRequestAction.OPEN, "機能")],
         [
@@ -638,7 +643,7 @@ def test_info_integration_heading_does_not_pad_pr_links(stack: Any, capsys: pyte
 
 
 def test_info_colors_each_part(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.info.return_value = [
         BranchInfo("main", None, None, current=False),
         BranchInfo(
@@ -677,7 +682,7 @@ def test_info_colors_each_part(stack: Any, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_info_colors_non_current_branch_needing_restack(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.info.return_value = [
         BranchInfo("main", None, None, current=False),
         BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, current=False),
@@ -811,7 +816,7 @@ def test_push_shows_the_stacks(stack: Any, capsys: pytest.CaptureFixture[str]) -
 
 
 def test_push_highlights_branches_needing_restack(stack: Any, capsys: pytest.CaptureFixture[str]) -> None:
-    stack.git.run.side_effect = lambda *args, check=True: "true" if "--get-colorbool" in args else ""
+    stack.git.color_enabled.return_value = True
     stack.push.return_value = PushResult(
         ["pr1"],
         [BranchInfo("main", None, None, current=False), BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, False)],
@@ -951,6 +956,16 @@ def test_clean_json_ends_with_the_error_when_it_fails(stack: Any, capsys: pytest
             },
         ),
         (["restack"], "restack", None, {}),
+        (
+            ["clean", "--dry-run", "-d", "both"],
+            "preview_clean",
+            CleanPreview("Plan", [CleanAction("pr1", "main", True, "origin/pr1")]),
+            {
+                "plan": "Plan",
+                "actions": [{"branch": "pr1", "parent": "main", "delete_local": True, "delete_upstream": "origin/pr1"}],
+                "stop_reason": None,
+            },
+        ),
         (
             ["integrate", "combined", "a", "b"],
             "integrate",

@@ -144,10 +144,37 @@ selected by `-C`. Use a regular file dedicated to performance reports.
 
 The timeline lists Git and `gh` launches in start order with their offsets and
 elapsed times. A persistent `git cat-file` launch has a zero-duration entry. Its
-active work appears separately and contributes to Git time. Native object and
-ancestry reads appear as `native` entries and contribute to the remaining wall
-time. Inline GraphQL query bodies are abbreviated. Reports show total wall time,
-time in Git and `gh`, time spent elsewhere, and any overlap between the two tools.
+active work appears separately and contributes to Git time. The timeline also shows typed
+Git reads, Plan execution, and evidence callbacks. Those entries are inclusive. The totals
+attribute each interval once, in order of subprocess work, reads, callbacks, and Plan
+execution. The Plan total is execution time outside the recorded Git reads, subprocesses,
+and callbacks. Reports show any overlap between Git and `gh`. Inline GraphQL query bodies
+are abbreviated.
+
+### Profiling
+
+The performance log times Git and `gh`; a profile shows where git-stack's own Python code
+spends its time. Set `GIT_STACK_PROFILE=1` to profile every command into
+`~/.local/git-stack/profiles`, or set it to another directory. Each command writes
+`<directory>/YYYY-MM-DD/<command>-HHMMSS-<pid>.prof` and says where on stderr. A git-stack that
+one of git's hooks starts writes its own. Profiles past `GIT_STACK_PROFILE_MAX_MB` megabytes
+(100 by default) are deleted oldest first, so it can stay set, in your shell's startup file, and
+a slow command's profile is there afterwards:
+
+```sh
+export GIT_STACK_PROFILE=1
+python3 -m pstats ~/.local/git-stack/profiles/2026-12-05/sync-142233-87004.prof   # then: sort cumtime, stats 30
+uvx snakeviz <file>    # or pipx run snakeviz <file>: the same, as a chart in a browser
+```
+
+This profiles with Python's `cProfile`, which adds a few percent. It counts each function's own
+time in every thread, but its cumulative times for code in worker threads (the branch checks,
+and probes of remotes) are unreliable. `GIT_STACK_SAMPLE=1` profiles with Python's sampling
+profiler instead, which sees each thread as it is, into the same place. It runs the command in
+a process of its own and attaches the profiler to it, as root on macOS, where only root may: so
+it asks `sudo` for your password first, the one time git-stack ever asks. The command itself
+doesn't run as root. The profiler attaches just after the command starts, so its first moment
+isn't in the profile.
 
 ### Groups
 
@@ -489,7 +516,7 @@ git stack rename add-api api-v2
   Delete the old remote branch yourself (`git push origin :add-api`) if you
   no longer want it.
 
-### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [--prs]`
+### `git stack info [<branch|glob>...] [-g [<group>]] [-a] [--json] [-p] [-l]`
 
 Show the current stack (or the ones named, see [Groups](#groups)) as a tree,
 with its root (e.g. `main`) on top and the branches built on it below.
@@ -506,11 +533,11 @@ a name.
 **When would I use it?** When you want to see your stacks and what needs doing:
 which branches depend on which, which need a restack, and which were merged.
 It's a good first step before `restack`, `sync` or `push`.
-`info` checks local history by default. Add `--prs` to look up pull request
+`info` checks local history by default. Add `--prs` (or `-p`) to look up pull request
 links and merge status with the [GitHub adapter](#github).
 
 ```sh
-git stack info --prs
+git stack info --prs --line-counts
 # main
 # └─ add-api *                  +42/-7  https://github.com/acme/widgets/pull/12
 #    ├─ use-api (needs restack) +18/-3  https://github.com/acme/widgets/pull/13
@@ -518,7 +545,7 @@ git stack info --prs
 ```
 
 - `*` marks the current branch.
-- `+N/-N` counts text lines added and deleted between the branch's recorded
+- With `--line-counts` (or `-l`), `+N/-N` counts text lines added and deleted between the branch's recorded
   base and its committed tip. The slashes align across branches. The counts
   exclude binary diffs and changes to existing submodules. For detected file
   renames, only edits within the file count.
@@ -587,7 +614,7 @@ git stack info --prs
   included tip landed on the root, or is `null` for other branches.
   `integration_needs_restack` says whether the integration needs refreshing.
   `additions` and `deletions` are the branch's line counts, or `null` when
-  the counts are unavailable.
+  `--line-counts` was omitted or the counts are unavailable.
   `pr` is the branch's pull request's `number`, `url` and `state` (`open`,
   `draft` or `merged`) when requested with `--prs`. It is `null` for roots and
   when no pull request information is available.
@@ -677,7 +704,9 @@ permission or a substitute for coordinating with contributors.
 Rebase every branch in the current stack (or the ones named, see
 [Groups](#groups)) onto its parent, bottom-up, except
 that a branch on the stack's root (e.g. `main`) only moves if it conflicts
-with the root's latest commit.
+with the root's latest commit. With one exact tracked branch name and no
+`--group`, restack starts at that branch, using its recorded parent, and
+continues through its descendants.
 
 **When would I use it?** After you commit to a branch that has other branches
 stacked on it, e.g. to address review feedback on PR 1, so the branches above
@@ -692,6 +721,7 @@ to be up to date before they're merged.
 
 ```sh
 git stack restack
+git stack restack pr2                   # start at pr2, using its recorded parent
 git stack restack --onto main           # move the current branch onto main, then restack
 git stack restack pr2 --onto main       # move pr2 onto main, from wherever you are
 git stack restack --latest              # also move the stack onto main's latest commit
@@ -716,7 +746,7 @@ git stack restack --latest              # also move the stack onto main's latest
 - A branch checked out in another worktree is skipped, with a warning; see
   [Branches checked out in other worktrees](#branches-checked-out-in-other-worktrees).
 
-### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs]`
+### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [-n]`
 
 Bring the current stack (or the ones named, see [Groups](#groups)) up to date
 with the remote:
@@ -731,6 +761,12 @@ with the remote:
      [Pulling commits others pushed](#pulling-commits-others-pushed)).
 4. Push the branches that differ from the remote branch they already have,
    like `push` does.
+
+Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes and predictable
+trunk fast-forwards. The preview contacts
+the Git remotes and can download objects. It leaves refs, FETCH_HEAD, the checkout, and
+GitHub unchanged. Add `--prs` to also show the GitHub repository's default branch.
+Trunk predictions use Git 2.41's fetch report and currently require a locally known upstream ref.
 
 Pass `--no-verify` to skip the local pre-push hook.
 
@@ -757,7 +793,8 @@ git stack sync --prs -d both  # ...and their remote branches
   rewritten commits. Inspect them, then use `--pull-tracked-upstream` if you
   want them, or `git stack push --prs --force` if they are obsolete and should be
   replaced. The usual force-push lease still applies.
-- It ends by showing the stacks it synced, as `info` does.
+- It ends by showing the stacks it synced, as `info` does. Add `--prs` to
+  include pull request details.
 - Merged branches are kept unless `-d`/`--delete` says to delete their local
   branches, their remote branches, or both. A branch is untracked by the first
   `sync` or `clean` that sees it merged, so pass `-d` on that run if you want
@@ -776,13 +813,12 @@ git stack sync --prs -d both  # ...and their remote branches
   including when its name differs. A branch that was never pushed isn't,
   and no pull requests are opened: use `git stack push` and `git stack prs`
   for those. It never forces, so it fails if `push` would refuse. As with
-  `push`, the branches are pushed in one atomic push. Pushing to the remote's
-  default branch, or to a stack root's remote branch, requires `--force`. The
-  default branch is checked before syncing branches that track the remote.
-  When fetch and push use the same direct HTTPS URL of a github.com
-  repository, sync can reuse the default from its PR lookup; otherwise,
-  ssh remotes included, it asks the remote for its HEAD. If the default
-  cannot be determined, sync refuses unless `--force` is given.
+  `push`, the branches are pushed in one atomic push. Pushing to a stack root's
+  remote branch requires `--force`. Sync shares push's default-branch guard,
+  including its per-remote cache, pins, and opt-out. When discovery is needed,
+  sync can reuse the PR lookup for direct github.com HTTPS destinations.
+  Otherwise it asks the remote for its HEAD. With the guard enabled, sync
+  refuses if it cannot determine the default unless you pass `--force`.
 - Nothing is pushed if a restack or pull stops on a conflict; rerun `sync`
   once it's resolved.
 - A branch whose remote branch was deleted without being merged (e.g. a
@@ -823,7 +859,7 @@ git stack sync --prs -d both  # ...and their remote branches
 
 Fetch and update the selected stacks locally. It can
 fast-forward local roots, untrack merged branches, and restack or pull into
-local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Unseen upstream
+local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Add `--prs` to include pull request details in the branch listing. Unseen upstream
 merge commits need manual inspection and integration before pulling.
 For stacks whose branches track different remotes, select one with `--remote`.
 When the upstream has unseen commits and its history was rewritten (or its
@@ -832,7 +868,7 @@ commits are new work or old copies. Inspect the histories, then pass
 `--rewritten-upstream` to replay the unseen commits, or use
 `git stack push --prs --force` to explicitly replace the remote with local history.
 
-### `git stack clean [--remote <name>] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
+### `git stack clean [--remote <name>] [-n] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
 
 Fetch with `--prune`, fast-forward every stack's root, and stop tracking merged
 branches in every stack, moving their children onto their parent.
@@ -845,12 +881,23 @@ working on, use `sync`.
 ```sh
 git stack clean
 git stack clean -d local
+git stack clean --dry-run -d both
 ```
 
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
 - `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
-- It ends by showing every stack, as `info` does.
+- `-n` / `--dry-run` lists planned untracks and deletions, and any local
+  trunks that can fast-forward to their recorded upstreams. The preview uses
+  current local and remote-tracking refs, including those predicted trunk
+  tips. A fresh fetch can change what a real cleanup does.
+- Independent eligible remote deletions on the same remote can share a
+  non-atomic push. Git runs the pre-push hook once for that push. A rejected
+  remote deletion leaves its local branch tracked. If a local branch or its
+  parent moves during the push, `clean` reports the change and leaves that
+  branch alone locally.
+- It ends by showing every stack, as `info` does. Add `--prs` to include
+  pull request details.
 - Runs from any branch, even one that isn't in a stack. Uncommitted changes
   are fine, unless you're on a stack's root, which `clean` fast-forwards, or,
   with `-d local` or `-d both`, on a tracked branch, which it could delete.
@@ -869,10 +916,31 @@ PR edits made by git-stack, including changes to GitHub stack membership. Review
 the affected branches and PRs before publishing a stack. A remote PR's status
 can change between a check and the update.
 
-### `git stack push [<branch|glob>...] [-g [<group>]] [--remote <name>] [--force] [--no-verify] [--prs] [--allow-shared]`
+### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--force] [--no-verify] [--prs] [--allow-shared]`
 
 Force-push (with lease) every branch in the current stack (or the ones named,
 see [Groups](#groups)), and set each one's upstream.
+
+Use `git stack push -n` (or `--dry-run`) to list the remote branches Git would
+create, advance, or force-update for an ordinary stack. It contacts the push
+destination and checks leases. Checking GitHub merge evidence may download
+missing PR objects. The preview skips local hooks, remote writes, upstream
+configuration, and pull request updates. Integration builds, GitHub PR
+protection, and server-side push checks are outside this preview.
+
+For real pushes and sync, git-stack protects the remote default branch by default.
+It caches the discovered defaults in this repository's Git config and looks
+them up again when the fetch or push URLs change. If a server changes its default
+branch at the same URL, clear the cached answer with
+`git config --local --unset remote.origin.stackDefaultBranchCache`.
+
+To pin the branch name yourself, run
+`git config --local remote.origin.stackDefaultBranch main`. Use `git config --add`
+for each additional default if the remote pushes to multiple repositories.
+The pin is an explicit override, so update it if the destination or its default changes.
+To rely on the server's default-branch protections for updates, run
+`git config --local stack.protectDefaultBranch false`. Stack root protection and
+remote-deletion checks still apply. Push previews skip default-branch discovery.
 
 **When would I use it?** Whenever the remote should match your local branches:
 after committing, after a `restack`, and for a branch `sync` doesn't push
@@ -895,8 +963,9 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   publishes both together. Source branches are pushed when they belong to
   the selected stacks. `--prs` opens pull requests for the work branches.
 - Each branch is pushed to its configured upstream, or to a new branch of the
-  same name if it has no upstream. Pushing to the remote's default branch (as
-  the remote reports it), or to a stack root's remote branch, requires `--force`.
+  same name if it has no upstream. Pushing to a stack root's remote branch
+  requires `--force`. The default-branch guard also requires `--force` for
+  pushes to protected defaults when enabled.
   A branch whose upstream config names the remote but no branch on it (which
   git ignores) is refused, even with `--force`, rather than pushed to the
   remote branch of the same name.
@@ -906,7 +975,8 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   branches track, or else the one its root tracks, or else `origin`.
 - If a pull request's parent tracks another remote, git-stack refuses to
   retarget it instead of guessing its base on the selected remote.
-- It ends by showing the stacks it pushed, as `info` does.
+- It ends by showing the stacks it pushed, as `info` does. Add `--prs` to
+  include pull request details in that listing.
 - Refuses, even with `--force`, if that remote branch exists but isn't the
   branch's upstream, since it's probably someone else's branch that happens to
   have the same name. Rename yours with `git stack rename`, or, if the remote
@@ -1313,9 +1383,12 @@ What each command's result has, besides `type` and `events`:
 | `next`, `prev` | the `branch` it switched to |
 | `integrate` | `name` and `tip` (null after abort) |
 | `restack` | nothing; what it did is in its events |
+| `sync --dry-run` | `plan`, `stop_reason`, and `github_default_branch` (if queried) |
 | `sync`, `pull` | `stacks`, and `unpushed`, the branches whose remote branch is out of date because they weren't pushed |
 | `clean` | `stacks`: every stack |
+| `clean --dry-run` | `plan` summarizes predicted local trunk moves. `actions` lists each merged `branch`, its `parent`, whether to `delete_local`, and the remote branch to `delete_upstream` (or `null`). `stop_reason` explains when removals could not be planned, or is `null` |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |
+| `push --dry-run` | `remote`, `destinations` (number of push destinations checked), and `updates` (changed destination branches with `branch`, `action`, and 1-based `destination`) |
 | `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request) or `no-commits` (skipped, since it has no commits of its own). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |
 | `unrevert` | the `branch` it created, the `parent` it created it on, the `reverts` it reverted, newest first, and the `children` it moved onto it |
 | `parent`, `base` | the `parent` or `base` |
@@ -1373,6 +1446,14 @@ what it skipped. A merged branch it didn't delete is no longer tracked, so
 delete it yourself with `git branch -D`.
 
 ## Common issues
+
+### A git hook runs `git stack` and nothing happens
+
+Don't run git-stack from a git hook. git runs a repository's hooks while a git-stack
+command is using git (e.g. a restack's `post-checkout` or `post-commit`), and that command
+holds [git-stack's lock](#how-it-works), so a `git stack` command in the hook waits for
+the lock, which is released only once the command that started it finishes, which waits for
+the hook. Do what the hook does from the command that triggers it, or after it.
 
 ### The same line conflicts on every commit during a restack
 
@@ -1474,14 +1555,9 @@ run, so two of them never interleave their writes: one started while another
 is running (in any worktree of the repository) says on stderr that it's
 waiting, or as a `--json` event, and waits for it to finish. Read-only commands like `info` take it only to record a
 restack or pull you finished by hand (see [Scripting](#scripting)), and only
-while they record it. While a command holds the lock, what it starts (e.g.
-git's hooks) has `GIT_STACK_LOCK_HELD` set (its own environment, and that of a
-program using git-stack as a library, stays as it is), and a command started with it set
-doesn't wait for the lock its caller holds: it takes the lock if it's free,
-but if it's taken, a read-only one leaves such a restack or pull to a later
-command, and one that changes stack metadata (e.g.
-`git stack track` in a post-checkout hook of `git stack branch`) fails with
-exit status 1. The lock is
+while they record it. Don't run git-stack from a git hook: git runs hooks
+while a git-stack command holds the lock, so a `git stack` command there waits for the
+lock until the command that started it finishes, which waits for the hook. The lock is
 released when a command exits, including when a rebase stops on a conflict,
 so resolving it never waits on anything.
 
@@ -1796,8 +1872,8 @@ Dependabot proposes new versions weekly. Arguments are passed to pytest, so
 `python3 dev.py check -k sync` runs only the tests whose names contain `sync`.
 git-stack uses [py-git-client](https://github.com/benekastah/py-git-client)
 to run the installed Git for repository changes, network operations, and reads
-that depend on Git's configuration or revision syntax. Local object and ancestry
-queries can use [pygit2](https://www.pygit2.org/) in process.
+that depend on Git's configuration or revision syntax. It never uses libgit2 itself:
+py-git-client answers reads in process where it can.
 
 The tests run in parallel, with one worker per CPU (pytest-xdist's
 `--numprocesses auto`; in CI, 8). Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to use another

@@ -18,22 +18,23 @@ pytestmark = [pytest.mark.usefixtures("separate_processes", "gh")]
 
 # Each is (git processes, gh commands) at 1, 3 and 10 branches. A command that ends by printing
 # the stack runs one `git config --get-colorbool` to decide whether to color it.
-# Publishing records two config keys for each new branch.
-PUSH = {1: (9, 0), 3: (13, 0), 10: (27, 0)}
-# ...and opening a pull request for each costs more of both.
-PUSH_OPENING_PRS = {1: (9, 3), 3: (13, 7), 10: (27, 7)}
+# Publishing records its config in process, so a push is the same four processes for any size:
+# the refs, the push, the refs again and the colour query.
+PUSH = {1: (5, 0), 3: (5, 0), 10: (5, 0)}
+# Opening pull requests adds one batch of subject reads. A missing template is found in process.
+PUSH_OPENING_PRS = {1: (6, 3), 3: (6, 7), 10: (6, 7)}
 # With every pull request open, git and gh no longer grow with the stack, and gh stays at 4
 # (2 for a stack of 1).
-PUSH_WITH_PRS_OPEN = {1: (7, 3), 3: (7, 5), 10: (7, 5)}
+PUSH_WITH_PRS_OPEN = {1: (6, 3), 3: (6, 5), 10: (6, 5)}
 PRS_ALL_OPEN = {1: (3, 3), 3: (3, 5), 10: (3, 5)}
 # Nothing to do: gh is asked once, and git seven times.
 SYNC_NOTHING = {1: (7, 1), 3: (7, 1), 10: (7, 1)}
 # The bottom merged, as GitHub reports it (the merge commit and the head it had): the rest are
 # restacked onto main and pushed again. The fake supplies the GitHub merge evidence.
 # With --prs, sync also updates descriptions and links the surviving PRs.
-SYNC_BOTTOM_MERGED = {1: (30, 1), 3: (62, 13), 10: (174, 13)}
+SYNC_BOTTOM_MERGED = {1: (28, 1), 3: (47, 13), 10: (61, 13)}
 # gh is asked twice, however many pull requests there are.
-IMPORT = {1: (14, 2), 3: (28, 2), 10: (77, 2)}
+IMPORT = {1: (9, 2), 3: (13, 2), 10: (27, 2)}
 # info asks GitHub about all the branches in one request.
 INFO = {1: (3, 1), 3: (3, 1), 10: (3, 1)}
 
@@ -81,14 +82,17 @@ def test_push_opening_prs_for_multiple_stacks_in_a_group(repo: Repo, gh: FakeGit
     for i in range(count):
         repo.git("switch", "--quiet", "main")
         lower, upper = f"lower-{i}", f"upper-{i}"
-        repo.client.branch(lower)
-        repo.commit("a", f"{lower}\n", lower)
-        repo.client.branch(upper)
-        repo.commit("b", f"{upper}\n", upper)
+        # This scenario also runs in the large repository, which doesn't track a or b.
+        for branch in (lower, upper):
+            repo.client.branch(branch)
+            filename = f"{branch}.txt"
+            repo.write(filename, f"{branch}\n")
+            repo.git("add", "--", filename)
+            repo.git("commit", "--quiet", "-m", branch)
         expected.extend(((lower, "main"), (upper, lower)))
     repo.client.group_add("work", [f"lower-{i}" for i in range(count)])
 
-    with expect_operations(git=7 + 4 * count, gh=5):
+    with expect_operations(git=6, gh=5):
         repo.stack_process("push", "--group", "work", "--prs")
 
     requests = gh.load()["prs"]
@@ -174,7 +178,7 @@ def test_group_sync_after_its_work_on_an_integration_landed(repo: Repo) -> None:
     repo.git("cherry-pick", landed)
 
     # What a retry of the group would need is recorded only if the sync stops before publishing.
-    with expect_operations(git=53, gh=4):
+    with expect_operations(git=54, gh=4):
         repo.stack_process("sync", "-g", "topic", "--delete", "local")
 
     assert not repo.config_exists("work", "stackParent")

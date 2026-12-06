@@ -1,8 +1,11 @@
 """git stack restack."""
 
 import subprocess
+from typing import Any
 
 import pytest
+from git_client import ConfigSet, ConfigUnset, Revisions
+from git_client.plan import Map, Plan, RevCount
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -303,14 +306,13 @@ def test_restack_survives_scripting_command_run_before_each_rebase(
     # As a shell prompt would, while restack has written a branch's pending
     # parent and base but its rebase hasn't started yet.
     prompt = StackClient(GitClient(repo.path, process_env=ProcessEnv()))
-    passthrough = client.git.passthrough
+    rebase = client.git.rebase
 
-    def run_prompt_first(*args: str) -> bool:
-        if args[0] == "rebase":
-            prompt.parent(args[-1])
-        return passthrough(*args)
+    def run_prompt_first(base: str, branch: str, **kwargs: Any) -> bool:
+        prompt.parent(branch)
+        return rebase(base, branch, **kwargs)
 
-    monkeypatch.setattr(client.git, "passthrough", run_prompt_first)
+    monkeypatch.setattr(client.git, "rebase", run_prompt_first)
 
     client.restack()
 
@@ -389,6 +391,56 @@ def test_restack_skips_branch_merged_locally(repo: Repo, client: StackClient, em
     repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
 
 
+def change_every_branch(repo: Repo) -> None:
+    """A commit on each of pr1, pr2 and pr3 that git-stack didn't make, so none has a remembered
+    check of having landed in its parent."""
+    for branch, name in (("pr1", "a"), ("pr2", "b"), ("pr3", "c")):
+        repo.git("switch", "--quiet", branch)
+        repo.commit(name, f"{branch} extra\n", f"{branch} extra")
+
+
+def test_restack_skips_a_merged_branch_among_branches_that_all_changed(
+    repo: Repo, client: StackClient, emitted: list[events.Event]
+) -> None:
+    repo.make_stack()
+    change_every_branch(repo)
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--squash", "pr1")
+    repo.git("commit", "--quiet", "-m", "pr1 (squashed)")
+    repo.git("switch", "--quiet", "pr3")
+
+    client.restack()
+
+    assert events.SkippedMerged("pr1", "main") in emitted
+    repo.assert_stacked("pr2", "main", ["pr2 extra", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 extra", "pr3 c1"])
+
+
+def test_restack_checks_branches_one_at_a_time_when_its_plan_fails(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    change_every_branch(repo)
+
+    execute = Plan.execute
+    attempts: list[Plan] = []
+
+    def fails(self: Plan, *, dry_run: bool = False) -> None:
+        if any(isinstance(node, Map) for node in self.ops):
+            attempts.append(self)
+            # A read of a ref that doesn't exist fails the plan that collects branch evidence.
+            self.add(RevCount(Revisions("refs/heads/nonexistent")))
+        execute(self, dry_run=dry_run)
+
+    monkeypatch.setattr(Plan, "execute", fails)
+    client.restack()
+
+    assert attempts
+
+    repo.assert_stacked("pr2", "pr1", ["pr2 extra", "pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 extra", "pr3 c1"])
+
+
 def test_restack_leaves_reverted_branch_and_its_children_alone(
     repo: Repo, client: StackClient, emitted: list[events.Event]
 ) -> None:
@@ -420,9 +472,7 @@ def test_conflict_resolved_with_rebase_continue_records_new_base(repo: Repo, cli
     repo.write("b", "resolved\n")
     repo.git("add", "b")
     repo.git("rebase", "--continue")
-    assert repo.branch_info("pr2") == BranchInfo(
-        "pr2", "pr1", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr2") == BranchInfo("pr2", "pr1", BranchStatus.UP_TO_DATE, current=False)
     client.restack()
 
     repo.assert_stacked("pr1", "main", ["pr1 touches b", "pr1 c2", "pr1 c1"])
@@ -517,9 +567,7 @@ def test_aborted_restack_keeps_previous_base(repo: Repo, client: StackClient) ->
 
     # The rebase of the chain pr1, pr2, pr3 started from pr3, where we were taken to leave pr1 alone for
     # `--update-refs` to move.
-    assert repo.branch_info("pr1") == BranchInfo(
-        "pr1", "main", BranchStatus.NEEDS_RESTACK, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr1") == BranchInfo("pr1", "main", BranchStatus.NEEDS_RESTACK, current=False)
     assert repo.config("pr1", "stackBase") == old_base
 
 
@@ -617,6 +665,26 @@ def test_restack_onto_suggests_tracking_untracked_branch(repo: Repo, client: Sta
         client.restack(onto="main")
 
 
+def test_restack_named_branch_preserves_ancestors_and_siblings(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.branch("sibling", from_branch="pr1")
+    repo.commit("c", "sibling\n", "sibling work")
+    sibling = repo.git("rev-parse", "sibling")
+    repo.git("switch", "--quiet", "pr1")
+    repo.commit("a", "fix\n", "review fix")
+    parent = repo.git("rev-parse", "pr1")
+    repo.git("switch", "--quiet", "main")
+    repo.commit("a", "trunk conflict\n", "advance trunk")
+
+    repo.stack("restack", "pr2")
+
+    assert repo.git("rev-parse", "pr1") == parent
+    assert repo.git("rev-parse", "sibling") == sibling
+    repo.assert_stacked("pr2", "pr1", ["pr2 c1"])
+    repo.assert_stacked("pr3", "pr2", ["pr3 c1"])
+    assert repo.git("branch", "--show-current") == "main"
+
+
 def test_restack_onto_moves_the_named_branch_without_switching_to_it(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     repo.git("switch", "--quiet", "main")
@@ -704,18 +772,18 @@ def test_restack_of_a_chain_says_it_is_restacking_each_branch(
 
 
 def test_a_chain_records_where_it_was_in_one_setting_for_all_of_it_and_removes_it(
-    repo: Repo, client: StackClient, git_calls: list[GitCall]
+    repo: Repo, client: StackClient, config_writes: list[ConfigSet | ConfigUnset]
 ) -> None:
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "pr1 review fix\n", "pr1 review fix")
-    git_calls.clear()
+    config_writes.clear()
 
     client.restack()
 
     # Written before the rebase, so a process that dies during it leaves it to be finished, and removed
     # once the bases are recorded: two writes for the whole chain, not for each branch.
-    writes = [call for call in git_calls if "stackPendingRestackBatch" in " ".join(call)]
+    writes = [change for change in config_writes if "stackPendingRestackBatch" in change.key]
     assert len(writes) == 2
     assert pending_batch_keys(repo) == []
     assert repo.config("pr3", "stackBase") == repo.git("rev-parse", "pr2")
@@ -737,9 +805,7 @@ def test_a_conflict_in_a_chain_moves_no_branch_until_it_is_resolved_and_continue
     repo.write("c", "resolved\n")
     repo.git("add", "c")
     assert continue_rebase(repo)
-    assert repo.branch_info("pr2") == BranchInfo(
-        "pr2", "pr1", BranchStatus.UP_TO_DATE, current=False, additions=1, deletions=1
-    )
+    assert repo.branch_info("pr2") == BranchInfo("pr2", "pr1", BranchStatus.UP_TO_DATE, current=False)
     client.restack()
 
     repo.assert_stacked("pr2", "pr1", ["pr2 c1"])
@@ -818,14 +884,14 @@ def test_a_chain_rebase_interrupted_while_stopped_can_be_finished_by_hand(
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("c", "pr1 change\n", "pr1 touches c")
-    passthrough = GitClient.passthrough
+    rebase = GitClient.rebase
 
-    def interrupted(self: GitClient, *args: str, **kwargs: object) -> bool:
+    def interrupted(self: GitClient, *args: Any, **kwargs: Any) -> bool:
         """As if the user pressed Ctrl-C once the rebase had stopped on its conflict."""
-        passthrough(self, *args, **kwargs)  # type: ignore[arg-type]
+        rebase(self, *args, **kwargs)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(GitClient, "passthrough", interrupted)
+    monkeypatch.setattr(GitClient, "rebase", interrupted)
     with pytest.raises(KeyboardInterrupt):
         client.restack()
     monkeypatch.undo()
@@ -843,15 +909,15 @@ def test_a_chain_is_recorded_before_its_rebase_starts(
     repo.make_stack()
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "pr1 review fix\n", "pr1 review fix")
-    passthrough = GitClient.passthrough
+    rebase = GitClient.rebase
     recorded: list[bool] = []
 
-    def checking(self: GitClient, *args: str, **kwargs: object) -> bool:
+    def checking(self: GitClient, *args: Any, **kwargs: Any) -> bool:
         """What a process killed by a signal that raises nothing in Python leaves behind."""
         recorded.append(repo.config_exists("pr2", "stackPendingRestackBatch"))
-        return passthrough(self, *args, **kwargs)  # type: ignore[arg-type]
+        return rebase(self, *args, **kwargs)
 
-    monkeypatch.setattr(GitClient, "passthrough", checking)
+    monkeypatch.setattr(GitClient, "rebase", checking)
 
     client.restack()
 

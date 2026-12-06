@@ -22,6 +22,7 @@ class Args(argparse.Namespace):
     latest: bool
     ignore_reverts: list[str]
     allow_shared: bool
+    prs: bool
     pull_tracked_upstream: bool
     rewritten_upstream: bool
 
@@ -56,4 +57,5 @@ def run(stack: StackClient, args: Args) -> SyncResult:
         pull_tracked_upstream=args.pull_tracked_upstream,
         rewritten_upstream=args.rewritten_upstream,
         rebuild_stack=False,
+        prs=args.prs,
     )

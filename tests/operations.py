@@ -31,15 +31,17 @@ import tempfile
 import threading
 import time
 import warnings
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Self
 
+import git_client.client
 import pytest
 from git_client import Git
 
 from tests import fake_gh
+from tests.git_support import without_config
 
 TRACE_VARIABLE = "GIT_TRACE2_EVENT"
 """Names the file git writes a JSON event to for each process it starts, and each one they start."""
@@ -102,30 +104,29 @@ def install(monkeypatch: pytest.MonkeyPatch) -> None:
     It wraps the places every command goes through, the ones the `git_calls` fixture wraps
     too, rather than use that fixture: a decorator can't ask for a fixture without changing
     the test's signature, and a `with` block inside a test has no way to reach one."""
-    process = Git.process
-    popen = Git.popen
+    process, popen = git_client.client.start_process, git_client.client.start_popen
     gh_run = fake_gh.run
 
-    def record_git(git: Git, args: tuple[str, ...]) -> None:
-        command = ["-C", git.directory, *args]
+    def record_git(git: Git, args: Sequence[str]) -> None:
+        command = ["-C", str(git.directory), *without_config(args)]
         for ran in _running():
             ran.git.append(command)
 
-    def recording_process(self: Git, *args: str, **kwargs: Any) -> Any:
-        record_git(self, args)
-        return process(self, *args, **kwargs)
+    def recording_process(git: Git, args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+        record_git(git, args)
+        return process(git, args, *rest, **kwargs)
 
-    def recording_popen(self: Git, *args: str, **kwargs: Any) -> Any:
-        record_git(self, args)
-        return popen(self, *args, **kwargs)
+    def recording_popen(git: Git, args: Sequence[str], *rest: Any) -> Any:
+        record_git(git, args)
+        return popen(git, args, *rest)
 
     def recording_gh(args: list[str], *rest: Any, **kwargs: Any) -> Any:
         for ran in _running():
             ran.gh.append(list(args))
         return gh_run(args, *rest, **kwargs)
 
-    monkeypatch.setattr(Git, "process", recording_process)
-    monkeypatch.setattr(Git, "popen", recording_popen)
+    monkeypatch.setattr(git_client.client, "start_process", recording_process)
+    monkeypatch.setattr(git_client.client, "start_popen", recording_popen)
     monkeypatch.setattr(fake_gh, "run", recording_gh)
 
 

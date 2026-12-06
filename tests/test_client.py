@@ -17,4 +17,7 @@ def test_client_reports_through_events_without_printing(
     client.sync()
 
     assert events.Untracked("pr1", "main", ("pr2",), deleted_tip=None) in emitted
-    assert capsys.readouterr() == ("", "")
+    printed = capsys.readouterr()
+    # Only git's own output (here, that it set upstreams), which the push's hooks and git print.
+    assert printed.err == ""
+    assert all(line.startswith("branch '") for line in printed.out.splitlines())
