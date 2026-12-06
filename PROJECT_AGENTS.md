@@ -170,7 +170,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   changed, a walk) looks for its answer in the `Evidence`, and if it isn't there, notes the read as a
   node and raises `NeedsEvidence`, which ends that run of the check. `add_checks` adds each check as an
   expanding `Map`: it runs the check, and where the check stopped returns the nodes it wanted (which
-  join the plan, shared by the checks that want the same one) and a `Map` of them that records their
+  join the plan, fresh nodes that the plan answers with one git where checks want the same read,
+  as py-git-client groups equal nodes) and a `Map` of them that records their
   answers and runs the check again, till it finishes; one that raises has `Failed`, and its caller asks
   it itself when it's its turn. `ask` adds checks to a plan of its own and executes it; a read that
   fails fails only the checks waiting for it (a plan runs the rest), which run once more without the
