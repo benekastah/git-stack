@@ -1,0 +1,204 @@
+"""git_stack.evidence: the reads of many checks, answered together by one Plan."""
+
+import functools
+from collections.abc import Callable
+
+import pytest
+from git_client import Revisions
+from git_client.plan import RevCount, RevParse
+
+from git_stack.adapters.git import GitAdapter
+from git_stack.adapters.merge_state import MergeState
+from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask
+from git_stack.stack import StackClient
+from tests.git_support import GitCall
+from tests.helpers import Repo
+
+
+def merge_states(client: StackClient, pairs: list[tuple[str, str]], batched: bool) -> dict[tuple[str, str], object]:
+    adapter = GitAdapter(client)
+    checks: dict[tuple[str, str], Callable[[], MergeState]] = {
+        pair: functools.partial(adapter.merge_state, *pair) for pair in pairs
+    }
+    # As a command runs them: within a snapshot, which a merge's commits are resolved in.
+    with client.git.snapshot():
+        if not batched:
+            return {pair: check() for pair, check in checks.items()}
+        return dict(ask(Evidence(client.git.plan), client.git, checks))
+
+
+def landed_stack(repo: Repo) -> list[tuple[str, str]]:
+    """main <- pr1 <- pr2 <- pr3, with pr1 squash-merged into main, and the local main brought up to it."""
+    repo.make_stack()
+    repo.client.push()
+    repo.squash_merge_on_forge("pr1")
+    repo.git("fetch", "--quiet")
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--ff-only", "origin/main")
+    return [("pr1", "main"), ("pr2", "pr1"), ("pr3", "pr2")]
+
+
+def test_a_batch_of_checks_decides_what_each_decides_alone(repo: Repo, client: StackClient) -> None:
+    pairs = landed_stack(repo)
+
+    assert merge_states(client, pairs, batched=True) == merge_states(client, pairs, batched=False)
+
+
+def test_a_batch_starts_fewer_git_processes_than_one_check_at_a_time(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """Six branches, each squash-merged into main on its own: each one's check reads the patches of
+    what landed, which takes a process a branch one at a time, and a few together."""
+    names = [f"s{n}" for n in range(6)]
+    for name in names:
+        client.branch(name, from_branch="main")
+        repo.write(f"file-{name}", f"{name}\n")
+        repo.git("add", f"file-{name}")
+        repo.git("commit", "--quiet", "-m", f"{name} c1")
+        client.push([name])
+    for name in names:
+        repo.squash_merge_on_forge(name)
+    repo.git("fetch", "--quiet")
+    repo.git("switch", "--quiet", "main")
+    repo.git("merge", "--quiet", "--ff-only", "origin/main")
+    pairs = [(name, "main") for name in names]
+    git_calls.clear()
+
+    alone = merge_states(client, pairs, batched=False)
+    alone_processes = len(git_calls)
+    # The answers are remembered between runs, which would leave nothing to ask.
+    for name in names:
+        for key in ("stackLandedCheck2", "stackRevertedCheck"):
+            client.checks.set(name, key, "", set(names))
+    client.git.forget_snapshot()
+    git_calls.clear()
+
+    together = merge_states(client, pairs, batched=True)
+
+    assert together == alone
+    assert len(git_calls) < alone_processes
+
+
+def test_a_check_that_fails_has_no_answer_for_its_caller_to_ask_again(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+
+    def fails() -> str:
+        raise RuntimeError("boom")
+
+    assert ask(evidence, client.git, {"fails": fails, "works": lambda: "yes"}) == {"works": "yes"}
+
+
+@pytest.mark.parametrize("reuse_plan", [False, True])
+def test_a_read_a_plan_cannot_answer_is_asked_one_at_a_time_instead(
+    repo: Repo, client: StackClient, reuse_plan: bool
+) -> None:
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/nonexistent")
+    asked: list[str] = []
+
+    def check() -> str:
+        if not evidence.disabled:
+            evidence.read(("count", walk), lambda: RevCount(walk), int)
+        asked.append("asked")
+        return "answered"
+
+    plan = client.git.plan() if reuse_plan else None
+    assert ask(evidence, client.git, {"check": check}, plan=plan) == {"check": "answered"}
+    assert evidence.disabled
+    assert asked == ["asked"]
+    if plan is not None:
+        head = plan.add(RevParse("refs/heads/main"))
+        plan.execute()
+        assert head.get() == repo.git("rev-parse", "main")
+
+
+def test_a_failing_read_costs_only_the_checks_that_wait_for_it(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    good, bad = Revisions("refs/heads/main"), Revisions("refs/heads/nonexistent")
+    asked: list[str] = []
+
+    def counting(walk: Revisions, name: str) -> Callable[[], int]:
+        def check() -> int:
+            if not evidence.disabled:
+                return evidence.read(("count", walk), lambda: RevCount(walk), int)
+            asked.append(name)
+            return -1
+
+        return check
+
+    results = ask(evidence, client.git, {"good": counting(good, "good"), "bad": counting(bad, "bad")})
+
+    # The good check kept its answer from the plan; only the one that waited for the failed read ran again.
+    assert results == {"good": int(repo.git("rev-list", "--count", "main")), "bad": -1}
+    assert asked == ["bad"]
+
+
+def test_reads_several_checks_want_are_in_the_plan_once_each(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    """Two checks that want the same walk share one read, and a check that wants it after another
+    answered it finds the answer."""
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/main")
+
+    def check() -> int:
+        return evidence.read(("count", walk), lambda: RevCount(walk), int)
+
+    git_calls.clear()
+    results = ask(evidence, client.git, {1: check, 2: check, 3: check})
+
+    assert results == dict.fromkeys((1, 2, 3), int(repo.git("rev-list", "--count", "main")))
+    assert len([call for call in git_calls if call[:1] == ["rev-list"]]) <= 1
+
+
+def test_checks_are_nodes_that_join_a_plan_with_other_nodes(repo: Repo, client: StackClient) -> None:
+    """A plan holding other reads too runs the checks' reads with them, and each check's result is its node's."""
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/main")
+    plan = client.git.plan()
+    head = plan.add(RevParse("HEAD"))
+
+    nodes = add_checks(
+        plan, evidence, client.git, {"count": lambda: evidence.read(("count", walk), lambda: RevCount(walk), int)}
+    )
+    plan.execute()
+
+    assert nodes["count"].get() == int(repo.git("rev-list", "--count", "main"))
+    assert head.get() == repo.git("rev-parse", "HEAD")
+
+
+def test_a_read_that_isnt_answered_stops_its_check(repo: Repo, client: StackClient) -> None:
+    evidence = Evidence(client.git.plan)
+    walk = Revisions("refs/heads/main")
+
+    with pytest.raises(NeedsEvidence):
+        evidence.read(("count", walk), lambda: RevCount(walk), int)
+
+    assert [key for key, _, _ in evidence.take()] == [("count", walk)]
+    assert evidence.take() == []
+
+
+def test_skipping_merged_branches_leaves_what_it_does_one_branch_at_a_time(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pr1 landed, so it's skipped and pr2, now on main, is asked again against it: both the
+    branches asked together and the one asked after its parent was dropped are decided as alone."""
+    landed_stack(repo)
+    adapter = GitAdapter(client)
+
+    def skipped(together: bool) -> tuple[list[str], dict[str, str]]:
+        if not together:
+            monkeypatch.setattr(client, "classify_together", lambda pairs: {})
+        stacks = client.stacks()
+        with client.git.snapshot():
+            remaining = client.skip_merged(["pr1", "pr2", "pr3"], stacks, adapter)
+        return remaining, {b: stacks.parent(b) for b in remaining}
+
+    alone = skipped(together=False)
+    monkeypatch.undo()
+    for name in ("pr1", "pr2", "pr3"):
+        for key in ("stackLandedCheck2", "stackRevertedCheck"):
+            client.checks.set(name, key, "", {"pr1", "pr2", "pr3"})
+    client.git.forget_snapshot()
+
+    assert skipped(together=True) == alone == (["pr2", "pr3"], {"pr2": "main", "pr3": "pr2"})

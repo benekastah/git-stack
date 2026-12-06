@@ -25,17 +25,21 @@ class Args(argparse.Namespace):
 def register(subparsers: Subparsers) -> None:
     p = subparsers.add_parser(
         "restack",
-        help="rebase every branch in the current stack (or the named ones) onto its parent, "
-        "except that branches on the stack's root only move if "
-        "they conflict with it",
+        help="rebase branches in the selected stacks onto their parents",
     )
-    add_stack_arguments(p, "restack", optional_group=True)
+    add_stack_arguments(
+        p,
+        "restack",
+        optional_group=True,
+        branch_help="one exact tracked branch without --group selects it and its descendants; "
+        "multiple names or quoted globs select their stacks",
+    )
     p.add_argument(
         "--onto",
         help="first change the parent of the one branch named (default: the current branch) to ONTO",
     )
     p.add_argument("--force", action="store_true", help="replace the tip of an explicitly named integration root")
-    p.add_argument("--prs", action="store_true", help="also check GitHub pull requests for merge evidence")
+    p.add_argument("-p", "--prs", action="store_true", help="also check GitHub pull requests for merge evidence")
     add_latest_argument(p)
     add_allow_shared_argument(p)
     p.set_defaults(run=run, show=show)

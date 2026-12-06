@@ -92,14 +92,11 @@ def test_failed_import_leaves_created_branches_shared(
     repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     open_pr(repo, gh, 1, "pr1", "main", author="alice")
-    run = client.git.run
 
-    def fail_author_lookup(*args: str, check: bool = True, input: str | None = None) -> str:
-        if args[:2] == ("log", "--format=%ae"):
-            raise StackError("author lookup failed")
-        return run(*args, check=check, input=input)
+    def fail_author_lookup(*args: str) -> set[str]:
+        raise StackError("author lookup failed")
 
-    monkeypatch.setattr(client.git, "run", fail_author_lookup)
+    monkeypatch.setattr(client.git, "commit_authors", fail_author_lookup)
     with pytest.raises(StackError, match="author lookup failed"):
         client.import_stacks(force=True, author="alice")
 
@@ -271,7 +268,8 @@ def test_import_asks_for_a_trunks_upstream_once_while_planning(
     client.import_stacks()
 
     # Once while planning, and once more to fast-forward it, which it can't.
-    assert [call[:3] for call in git_calls].count(["rev-parse", "--abbrev-ref", "main@{upstream}"]) == 2
+    asked = [call for call in git_calls if call[0] == "for-each-ref" and "%(upstream:short)" in call[1]]
+    assert len(asked) == 2
 
 
 def test_import_skips_a_pr_built_on_a_trunk_that_diverged(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:

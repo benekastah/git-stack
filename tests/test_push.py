@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from git_client import PushDestination, PushRef, PushStatus
+from git_client import PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
 
 from git_stack import events
@@ -26,6 +26,154 @@ from tests.helpers import FakeGitHub, Repo, install_command
 def publication_calls(calls: list[GitCall]) -> list[list[str]]:
     commands = (split_command(tuple(call)) for call in calls)
     return [[command, *args] for command, args in commands if command == "push"]
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_dry_run_lists_only_changed_and_new_branches(
+    repo: Repo, git_calls: list[GitCall], json_mode: bool
+) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.git("switch", "--quiet", "pr2")
+    repo.commit("b", "updated\n", "update pr2")
+    repo.stack("create", "pr4")
+    repo.commit("c", "new\n", "new branch")
+    refs = repo.git("show-ref")
+    remote_refs = repo.git("show-ref", cwd=repo.origin)
+    config = repo.git("config", "--local", "--list")
+    git_calls.clear()
+
+    preview = repo.stack("push", "--dry-run", *(["--json"] if json_mode else []))
+
+    if json_mode:
+        result = json.loads(preview.stdout.splitlines()[-1])
+        assert [(item["branch"], item["action"]) for item in result["updates"]] == [
+            ("pr2", "update"),
+            ("pr4", "create"),
+        ]
+    else:
+        assert "Would update origin/pr2" in preview.stdout
+        assert "Would create origin/pr4" in preview.stdout
+        assert "origin/pr1" not in preview.stdout
+        assert "origin/pr3" not in preview.stdout
+    [push] = publication_calls(git_calls)
+    assert {"--dry-run", "--no-verify"} <= set(push)
+    assert repo.git("show-ref") == refs
+    assert repo.git("show-ref", cwd=repo.origin) == remote_refs
+    assert repo.git("config", "--local", "--list") == config
+
+
+def test_push_dry_run_with_prs_leaves_up_to_date_branches_and_prs_alone(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    before = gh.load()["prs"]
+    gh.clear_calls()
+
+    preview = repo.stack("push", "--dry-run", "--prs")
+
+    assert "No remote branches would change." in preview.stdout
+    assert gh.load()["prs"] == before
+    assert not gh.calls("pr", "edit")
+
+
+def test_push_dry_run_reports_a_stale_lease_instead_of_a_change(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit("c", "local update\n", "local work")
+    repo.commit_on_forge("pr3", "c", "remote update\n", "remote work")
+
+    preview = repo.stack("push", "--dry-run", expect_success=False)
+
+    assert "pr3" in preview.stderr and "stale info" in preview.stderr
+    assert "Would update" not in preview.stdout
+    assert repo.remote_subject("pr3") == "remote work"
+
+
+def test_push_caches_default_across_commands_and_refreshes_when_destination_changes(
+    repo: Repo, git_calls: list[GitCall]
+) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    git_calls.clear()
+    repo.stack("push")
+    assert any(call[0] == "ls-remote" for call in git_calls)
+
+    git_calls.clear()
+    repo.stack("push")
+    assert not any(call[0] == "ls-remote" for call in git_calls)
+
+    mirror = repo.tmp / "preview-mirror.git"
+    repo.git("clone", "--bare", "--quiet", str(repo.origin), str(mirror))
+    repo.git("config", "remote.origin.pushurl", str(mirror))
+    git_calls.clear()
+    repo.stack("push")
+    assert any(call[0] == "ls-remote" for call in git_calls)
+
+
+@pytest.mark.parametrize("setting", ["pin", "opt-out", "preview"])
+def test_push_can_avoid_default_branch_lookup(repo: Repo, git_calls: list[GitCall], setting: str) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    if setting == "pin":
+        repo.git("config", "remote.origin.stackDefaultBranch", "main")
+    elif setting == "opt-out":
+        repo.git("config", "stack.protectDefaultBranch", "false")
+    git_calls.clear()
+    repo.stack("push", *(["--dry-run"] if setting == "preview" else []))
+    assert not any(call[0] == "ls-remote" for call in git_calls)
+
+
+def test_pinned_default_and_opt_out_preserve_stack_root_protection(repo: Repo) -> None:
+    repo.git("push", "--quiet", "origin", "main:release")
+    repo.git("fetch", "--quiet", "origin")
+    repo.stack("create", "feature")
+    repo.commit("a", "feature\n", "feature")
+    repo.git("branch", "--set-upstream-to=origin/release", "feature")
+    repo.git("config", "remote.origin.stackDefaultBranch", "release")
+
+    pinned = repo.stack("push", expect_success=False)
+    assert "track origin's default branch" in pinned.stderr
+
+    repo.git("config", "stack.protectDefaultBranch", "false")
+    repo.stack("push")
+    assert repo.remote_subject("release") == "feature"
+
+    repo.git("branch", "--set-upstream-to=origin/main", "feature")
+    root = repo.stack("push", expect_success=False)
+    assert "stack root's remote branch" in root.stderr
+
+
+@pytest.mark.parametrize("only_remote", [False, True])
+@pytest.mark.parametrize("prs", [False, True])
+def test_push_lists_pr_details_only_on_request(repo: Repo, gh: FakeGitHub, only_remote: bool, prs: bool) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    remote = ["--remote", "origin"] if only_remote else []
+    flags = ["--prs"] if prs else []
+
+    text = repo.stack("push", *remote, *flags).stdout
+    assert ("github.com/acme/widgets/pull/" in text) == prs
+
+    result = json.loads(repo.stack("push", *remote, *flags, "--json").stdout.splitlines()[-1])
+    rows = result["stacks"]
+    assert any(row["name"] == "pr3" for row in rows)
+    assert any(row["pr"] is not None for row in rows) == prs
+
+
+@pytest.mark.parametrize("command", [("sync",), ("pull",), ("clean", "--delete", "remote")])
+@pytest.mark.parametrize("prs", [False, True])
+def test_update_commands_list_pr_details_only_on_request(
+    repo: Repo, gh: FakeGitHub, command: tuple[str, ...], prs: bool
+) -> None:
+    repo.make_stack()
+    repo.stack("push", "--prs")
+    flags = ["--prs"] if prs else []
+
+    text = repo.stack(*command, *flags).stdout
+    assert ("github.com/acme/widgets/pull/" in text) == prs
+
+    result = json.loads(repo.stack(*command, *flags, "--json").stdout.splitlines()[-1])
+    assert any(row["pr"] is not None for row in result["stacks"]) == prs
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -124,7 +272,8 @@ def test_push_records_changed_tips_together(repo: Repo, client: StackClient, git
 
     assert not any(call[:2] in (["log", "--walk-reflogs"], ["rev-list", "--parents"]) for call in git_calls)
     publication = next(i for i, call in enumerate(git_calls) if call[0] == "push" and "--set-upstream" in call)
-    assert sum(call[:2] == ["config", "--list"] for call in git_calls[publication + 1 :]) == 2
+    # The refs are read once more, for all three, not for each as it is recorded.
+    assert sum(call[:1] == ["for-each-ref"] for call in git_calls[publication + 1 :]) == 1
     for branch in ("pr1", "pr2", "pr3"):
         assert repo.config(branch, "stackPulled") == repo.git("rev-parse", f"refs/heads/{branch}")
         assert repo.config(branch, "stackPulledUpstream") == f"origin refs/heads/{branch}"
@@ -153,16 +302,16 @@ def test_push_does_not_record_a_tracking_ref_changed_after_publication(
     planned = repo.git("rev-parse", "feature")
     tree = repo.git("rev-parse", f"{planned}^{{tree}}")
     unseen = repo.git("commit-tree", tree, "-p", planned, "-m", "another writer's commit")
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish_and_fetch(*args: str) -> bool:
-        result = passthrough(*args)
-        if result and args[0] == "push":
+    def publish_and_fetch(*args: Any, **kwargs: Any) -> bool:
+        result = push(*args, **kwargs)
+        if result:
             repo.git("push", "--quiet", str(repo.origin), f"{unseen}:refs/heads/feature")
             repo.git("fetch", "--quiet", "origin")
         return result
 
-    monkeypatch.setattr(client.git, "passthrough", publish_and_fetch)
+    monkeypatch.setattr(client.git, "push", publish_and_fetch)
 
     client.push()
 
@@ -264,7 +413,9 @@ def test_partial_push_does_not_attribute_a_report_with_a_redacted_url_collision(
     old, new = "a" * 40, "b" * 40
     refs = (PushRef(ref, ref, PushStatus.FAST_FORWARD, "", old, new),)
     independent = "ssh://example.com/independent"
-    result = GitPushResult(1, "", "", (PushDestination(redacted_url, refs), PushDestination(independent, refs)))
+    result = GitPushResult(
+        1, "", "", (PushDestination(redacted_url, refs, True), PushDestination(independent, refs, True))
+    )
 
     details, repairs = StackClient.describe_partial_push(
         result, (configured_url, redacted_url, independent), {redacted_url, independent}, {ref: (old, ref)}
@@ -417,8 +568,8 @@ def test_partial_push_withholds_unsafe_repair_commands(
     report = GitClient.push_report
     protect = StackClient.protect_remote_heads
 
-    def incomplete_report(git: GitClient, *args: str) -> GitPushResult:
-        outcome = report(git, *args)
+    def incomplete_report(git: GitClient, *args: Any, **kwargs: Any) -> GitPushResult:
+        outcome = report(git, *args, **kwargs)
         return replace(outcome, destinations=outcome.destinations[:1])
 
     def protect_heads(client: StackClient, *args: Any, **kwargs: Any) -> None:
@@ -471,7 +622,7 @@ def test_push_reports_partial_success_when_a_second_attempt_fails(repo: Repo, cl
     tip = repo.git("rev-parse", "feature")
     repo.add_hook(repo.path, "pre-push", "#!/bin/sh\n[ ! -e .git/push-once ] || exit 1\n: > .git/push-once\n")
 
-    with pytest.raises(StackError, match="some destinations may have been updated"):
+    with pytest.raises(StackError, match="Some destinations may have been updated"):
         client.push()
 
     assert repo.git("rev-parse", "refs/heads/feature", cwd=repo.origin) == tip
@@ -736,6 +887,96 @@ def test_push_takes_a_rebase_from_the_remote(repo: Repo, client: StackClient) ->
 
     assert repo.git("rev-parse", "pr1") == rebased == repo.git("rev-parse", "pr1", cwd=repo.origin)
     assert repo.config("pr1", "stackBase") == repo.git("rev-parse", "origin/main")
+
+
+def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_behind(
+    repo: Repo, client: StackClient
+) -> None:
+    client.branch("topic")
+    repo.commit("a", "topic\n", "topic work")
+    client.push()
+    old_tip = repo.git("rev-parse", "topic")
+    old_base = repo.git("rev-parse", "origin/main")
+    repo.git("switch", "main")
+    repo.commit("b", "new trunk work\n", "move local trunk")
+    new_base = repo.git("rev-parse", "main")
+    repo.git("switch", "--detach", "main")
+    repo.git("cherry-pick", old_tip)
+    new_tip = repo.git("rev-parse", "HEAD")
+    repo.git("push", "--force-with-lease", "origin", "HEAD:refs/heads/topic")
+    repo.git("switch", "topic")
+
+    with client.git.snapshot():
+        checks = client.upstream_rebase_checks(["topic"], client.stacks(), "origin")
+
+    local = Revisions(old_tip, exclude=old_base)
+    upstream = Revisions(new_tip, exclude=new_base)
+    assert set(checks.histories) == {local, upstream}
+    assert checks.replays == {(local, upstream): True}
+    client.push()
+    assert repo.git("rev-parse", "topic") == new_tip
+    assert repo.config("topic", "stackBase") == new_base
+
+
+@pytest.mark.parametrize("attribute_source", ["environment", "config"])
+def test_push_rechecks_replay_attributes_after_moving_their_source(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, attribute_source: str
+) -> None:
+    lines = "".join(f"line {n}\n" for n in range(1, 13))
+    repo.write("d", lines)
+    repo.git("add", "d")
+    repo.git("commit", "--quiet", "-m", "add d")
+    repo.git("push", "--quiet")
+    client.branch("lower")
+    repo.commit("a", "lower\n", "lower work")
+    client.branch("upper")
+    repo.commit("d", lines.replace("line 12", "upper"), "upper work")
+    local_upper = repo.git("rev-parse", "upper")
+    client.push()
+    repo.commit_on_forge("main", ".gitattributes", "d -merge\n", "disable text merge")
+    repo.commit_on_forge("main", "d", lines.replace("line 1\n", "main\n"), "main work")
+    # The forge enables text merging even after rebasing onto the new main.
+    (repo.forge / ".git" / "info" / "attributes").write_text("d merge\n", encoding="utf-8")
+    repo.rebase_stack_on_forge("lower", "upper")
+
+    with monkeypatch.context() as probe:
+        config = ()
+        if attribute_source == "environment":
+            probe.setenv("GIT_ATTR_SOURCE", "refs/remotes/origin/lower")
+        else:
+            config = ("-c", "attr.tree=refs/remotes/origin/lower")
+        if repo.git(*config, "check-attr", "merge", "--", "d") != "d: merge: unset":
+            pytest.skip("Git does not support the configured attribute source")
+
+    if attribute_source == "environment":
+        monkeypatch.setenv("GIT_ATTR_SOURCE", "refs/heads/lower")
+    else:
+        repo.git("config", "attr.tree", "refs/heads/lower")
+
+    with pytest.raises(StackError, match="conflict|different changes"):
+        client.push()
+
+    assert repo.git("rev-parse", "lower") == repo.git("rev-parse", "origin/lower")
+    assert repo.git("rev-parse", "upper") == local_upper
+
+
+def test_push_rejects_a_remote_rebase_with_matching_identities_but_different_changes(
+    repo: Repo, client: StackClient, git_calls: list[GitCall]
+) -> None:
+    edit_near_on_main_then_rebase_on_forge(repo, client)
+    local_tip = repo.git("rev-parse", "pr1")
+    (repo.forge / "d").write_text("different changes\n", encoding="utf-8")
+    repo.git("add", "d", cwd=repo.forge)
+    repo.git("commit", "--quiet", "--amend", "--no-edit", cwd=repo.forge)
+    repo.git("push", "--quiet", "--force-with-lease", "origin", "pr1", cwd=repo.forge)
+    repo.git("fetch", "--quiet")
+    git_calls.clear()
+
+    with pytest.raises(StackError, match="but different changes"):
+        client.push()
+
+    assert not publication_calls(git_calls)
+    assert repo.git("rev-parse", "pr1") == local_tip
 
 
 def test_upstream_rebase_must_change_the_same_occurrence(repo: Repo, client: StackClient) -> None:
@@ -1041,19 +1282,19 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
             mergeCommit=None,
         )
 
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def publish(*args: str) -> bool:
+    def publish(*args: Any, **kwargs: Any) -> bool:
         assert not gh.calls("pr", "edit")
         assert not any("--input" in call for call in gh.calls("api", "graphql"))
-        succeeded = passthrough(*args)
+        succeeded = push(*args, **kwargs)
         if succeeded and queued:
             state = gh.load()
             state["prs"][1]["isInMergeQueue"] = True
             gh.save(state)
         return succeeded
 
-    monkeypatch.setattr(client.git, "passthrough", publish)
+    monkeypatch.setattr(client.git, "push", publish)
     if not queued:
         gh.fail_editing(1)
 
@@ -1158,7 +1399,8 @@ def test_fork_pr_requires_consent_scoped_to_its_base_repo(repo: Repo, gh: FakeGi
     assert repo.remote_subject("pr3") == "update fork"
 
 
-def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub) -> None:
+@pytest.mark.parametrize("command", ["push", "sync"])
+def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub, command: str) -> None:
     repo.make_stack()
     repo.stack("push")
     for number in range(1, 12):
@@ -1173,7 +1415,7 @@ def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub) -> 
         )
     repo.commit("c", "advance\n", "update pr3")
 
-    result = repo.stack("push", expect_success=False)
+    result = repo.stack(command, expect_success=False)
 
     assert "PR #1: it is in the merge queue" in result.stderr
     assert repo.remote_subject("pr3") == "pr3 c1"
@@ -1267,3 +1509,83 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
     assert len(checks) == 1
     assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
+
+
+def hook(repo: Repo, script: str) -> None:
+    repo.add_hook(repo.path, "pre-push", f"#!/bin/sh\n{script}\n")
+
+
+def test_push_shows_what_the_pre_push_hook_prints_but_not_gits_machine_report(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo HOOK-STDERR >&2")
+
+    result = repo.stack("push")
+
+    assert "HOOK-STDOUT" in result.stdout
+    assert "HOOK-STDERR" in result.stderr
+    assert "\t" not in result.stdout
+    assert "Done" not in result.stdout.splitlines()
+    assert "To " not in result.stdout
+
+
+def test_push_keeps_hook_output_that_looks_like_gits_report(repo: Repo) -> None:
+    repo.make_stack()
+    url = repo.origin.as_posix()
+    hook(repo, f"printf 'Done\\nTo {url}\\nDone\\n \\tindented\\n'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith(f"Done\nTo {url}\nDone\n \tindented\n")
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_hides_gits_report_after_hook_output_with_no_final_newline(repo: Repo) -> None:
+    repo.make_stack()
+    hook(repo, "printf 'no newline'")
+
+    result = repo.stack("push")
+
+    assert result.stdout.startswith("no newline")
+    assert "To " not in result.stdout
+    assert "refs/heads" not in result.stdout
+
+
+def test_push_to_two_urls_shows_the_hooks_output_once_each_and_no_report(repo: Repo, tmp_path: pathlib.Path) -> None:
+    repo.make_stack()
+    second = tmp_path / "second.git"
+    repo.git("init", "--bare", "--quiet", str(second))
+    repo.git("config", "remote.origin.pushurl", str(repo.origin))
+    repo.git("config", "--add", "remote.origin.pushurl", str(second))
+    hook(repo, 'echo "hook for $2"; case "$2" in *second.git) echo REFUSED >&2; exit 1;; esac')
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count(f"hook for {repo.origin}") == 1
+    assert result.stdout.count("hook for ") == 2
+    assert "refs/heads" not in result.stdout
+    assert "REFUSED" in result.stderr
+
+
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_push_shows_a_failing_hooks_output(repo: Repo, json_mode: bool) -> None:
+    repo.make_stack()
+    hook(repo, "echo HOOK-STDOUT; echo REFUSED-BY-HOOK >&2; exit 1")
+
+    result = repo.stack("push", *(["--json"] if json_mode else []), expect_success=False)
+
+    assert "REFUSED-BY-HOOK" in result.stderr
+    assert (result.stderr if json_mode else result.stdout).count("HOOK-STDOUT") == 1
+
+
+def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_the_ref(repo: Repo) -> None:
+    repo.make_stack()
+    repo.stack("push")
+    repo.commit_on_forge("pr3", "d", "theirs\n", "theirs")
+    repo.commit("c", "mine\n", "mine")
+    hook(repo, "echo HOOK-STDOUT")
+
+    result = repo.stack("push", expect_success=False)
+
+    assert result.stdout.count("HOOK-STDOUT") == 1
+    assert "refs/heads" not in result.stdout
+    assert "pr3 -> pr3 (stale info)" in result.stderr
