@@ -324,6 +324,26 @@ the count and is a commit of its own:
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 
+**Where push stands.** The classification is one method (`merge_states`). Running push under a
+plan of its own, with every branch classified in it, is written but parked (a stash on
+`command-plan`, "push under its own plan"), because it fails in ways to fix first:
+
+- `PlanError: RevParse(...) has its outcome already`: `Evidence` shares one node per read between
+  checks, and a read that failed inside an `ErrorBoundary`'s body (a plan of its own) is later added
+  to the command's plan, which runs it again. py-git-client is adding grouping of equal nodes
+  whatever their identity; then `Evidence` makes fresh nodes, and no node crosses plans.
+- Partial pushes to several push URLs report wrongly under the command's plan (five tests in
+  `tests/test_push.py`): to investigate once the above is fixed.
+- `test_push_overlaps_independent_remote_default_probes` pins the probes running in threads, which
+  a command's plan already makes sequential: it goes, as the other overlap tests did.
+- Two operation scenarios fail outright: a push after the remote rebased the stack, and a group
+  push whose main moved.
+
+Asked of py-git-client (in progress): grouping equal nodes (merging only reads no write between
+them changes); settling, or refusing, a node that arrives with an outcome from another plan; no
+retries by default (an explicit `Retry` for what should be); GitHub writes as nodes; `Push`'s own
+dry run with per-destination results.
+
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
 landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a
 command's plan through `Evidence` (`git_stack/evidence.py`), not rewritten as `Map`s by hand.
