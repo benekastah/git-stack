@@ -281,7 +281,7 @@ failed, and a node a dry run left pending would be made). git-stack starts no th
 either: work that should overlap (a branch's status checks, remote probes, the colour query, GitHub
 reads beside git's) is nodes in the plan, whose rounds run them in parallel. Today 86 of `GitClient`'s
 methods make or join a plan and execute it, reached from 218 call sites; `GitClient.plan()`, `_read`,
-`_write_config`, `use_command_plan`, `use_sync_plan` and `Evidence` bridge the two ways, each with an
+`_write_configs`, `use_command_plan`, `use_sync_plan` and `Evidence` bridge the two ways, each with an
 `if a command plan … else Plan(...)` fork.
 
 **How: one command at a time, straight to one execution.** (Not one shared plan executed in
@@ -330,18 +330,18 @@ writes, and `ensure_sync_destination`'s default-branch probe and cache write. Ph
 steps into `Map`s. What it took:
 
 - `Evidence` makes a fresh node for each read a check wants: py-git-client groups equal nodes
-  whatever their identity, so two checks wanting one read still start one git, and no node is
-  carried into another plan (where one that failed ran again, with `PlanError: ... has its outcome
-  already`).
-- The pushes run inside an `ErrorBoundary` (`GitClient._push_updates`): a plan executed again runs
-  again what failed, so a rejected push sat in the command's plan and was pushed a second time by
-  the next execution. A boundary is done whether its body failed or not.
+  whatever their identity, so two checks wanting one read still start one git. A node belongs to one
+  plan (py-git-client refuses one another plan has taken), so none is carried into another.
+- Writes and batched reads run inside an `ErrorBoundary` (`_push_updates`, `_write_configs`,
+  `_read_all`): a plan executed again resumes, running again what failed, so a rejected push left in
+  the command's plan was pushed a second time by the next execution. A boundary is done whether its
+  body failed or not. This stays until push executes once (phase D), when there's no next execution.
 - `branch_infos` is given the command's plan, so its branch-status workers don't run beside it:
   threads sharing one plan executed each other's nodes.
 
-Asked of py-git-client, still to come: settling, or refusing, a node that arrives with an outcome
-from another plan; no retries by default (an explicit `Retry` for what should be), which would
-retire the boundary around the pushes; GitHub writes as nodes; `Push`'s own dry run with
+Asked of py-git-client and done: equal nodes grouped whatever their identity; a node belonging to one
+plan; no retries but an explicit `Retry(body, on=...)` for the errors its caller names (git-stack
+retries nothing of its own yet). Still to come: GitHub writes as nodes; `Push`'s own dry run with
 per-destination results.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
