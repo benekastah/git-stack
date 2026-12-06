@@ -3,9 +3,8 @@ import fnmatch
 import functools
 import shlex
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from itertools import takewhile
 from pathlib import Path
@@ -72,11 +71,11 @@ def exclusive[Client: StackCore, **Params, Result](
     """Run method holding the repository's git-stack lock (see
     StackCore.exclusive), as every command that changes stack metadata does,
     and with a snapshot of its refs (see GitClient.snapshot), taken once it
-    has the lock."""
+    has the lock, writing the check cache when it ends (see StackCore.writing_checks)."""
 
     @functools.wraps(method)
     def locked(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
-        with client.exclusive(), client.git.snapshot():
+        with client.exclusive(), client.git.snapshot(), client.writing_checks():
             return method(client, *args, **kwargs)
 
     return locked
@@ -86,11 +85,12 @@ def snapshot[Client: StackCore, **Params, Result](
     method: Callable[Concatenate[Client, Params], Result],
 ) -> Callable[Concatenate[Client, Params], Result]:
     """Run method, a command that only reads, with a snapshot of the
-    repository's refs (see GitClient.snapshot)."""
+    repository's refs (see GitClient.snapshot), writing the check cache when
+    it ends (see StackCore.writing_checks)."""
 
     @functools.wraps(method)
     def snapshotted(client: Client, /, *args: Params.args, **kwargs: Params.kwargs) -> Result:
-        with client.git.snapshot():
+        with client.git.snapshot(), client.writing_checks():
             return method(client, *args, **kwargs)
 
     return snapshotted
@@ -1448,6 +1448,7 @@ class StackClient(StackCore):
         branches: Iterable[str],
         stacks: Stacks,
         adapter: GitAdapter,
+        known: Mapping[tuple[str, str], MergeState],
         *,
         branch_adapters: dict[str, GitAdapter] | None = None,
     ) -> list[str]:
@@ -1455,16 +1456,15 @@ class StackClient(StackCore):
         their children down in stacks (see Stacks.drop). Leave reverted ones
         out too, with the branches stacked on them, as sync does.
 
-        The branches whose parent has moved since they were based on it are asked against the
-        parent they have now, all together (see classify_together): only those have anything to
-        read, and a Plan costs a process or two of its own. One whose parent is dropped as merged
-        is asked again against its new one."""
+        known is the merge state of the (branch, parent) pairs the caller asked together (see
+        merge_states, or classify_together for a command without a plan of its own); a branch
+        it doesn't have, such as one whose parent is dropped as merged, is asked alone, against
+        its new parent."""
         branches = list(branches)
 
         def adapter_of(branch: str) -> GitAdapter:
             return branch_adapters.get(branch, adapter) if branch_adapters is not None else adapter
 
-        known = self.classify_together([(branch, stacks.parent(branch), adapter_of(branch)) for branch in branches])
         remaining: list[str] = []
         skipped: set[str] = set()
         for branch in branches:
@@ -2052,7 +2052,13 @@ class StackClient(StackCore):
         )
         self.preflight_integration_worktrees(selection, expected)
         sources, remaining = selection.ordered(stacks)
-        unmerged = self.skip_merged(sources, stacks, adapter, branch_adapters=branch_adapters)
+        unmerged = self.skip_merged(
+            sources,
+            stacks,
+            adapter,
+            self.moved_merge_states(sources, stacks, adapter, branch_adapters),
+            branch_adapters=branch_adapters,
+        )
         unmerged_names = set(unmerged)
         self.ensure_restack_preserves_landings(selection, unmerged_names, stacks, latest)
         self.preflight_restack_dependencies(dependencies, unmerged_names, stacks, latest)
@@ -2061,7 +2067,10 @@ class StackClient(StackCore):
             if blocked:
                 raise StackError(f"couldn't update selected integration source stacks: {', '.join(blocked)}")
         self.refresh_integrations(selection, remote, expected, fetch=False, prs=prs)
-        self.restack_all(self.skip_merged(remaining, stacks, adapter, branch_adapters=branch_adapters), stacks, latest)
+        known = self.moved_merge_states(remaining, stacks, adapter, branch_adapters)
+        self.restack_all(
+            self.skip_merged(remaining, stacks, adapter, known, branch_adapters=branch_adapters), stacks, latest
+        )
         self.restore_checkout(original)
 
     def sync_selection(
@@ -2703,28 +2712,62 @@ class StackClient(StackCore):
         A branch whose check fails is left to sync_branch, which asks it again when it's its turn and
         raises what it raises then."""
         state.merge_states.update(
-            self.ask_merge_states(
-                {
-                    (branch, parent): functools.partial(
-                        adapter.merge_state, branch, parent, ignore_revert=branch in state.ignore_reverts
-                    )
-                    for branch in branches
-                    for parent in [state.stacks.parent(branch)]
-                },
+            self.merge_states(
+                [(branch, state.stacks.parent(branch)) for branch in branches],
+                lambda _: adapter,
+                ignore_reverts=state.ignore_reverts,
                 plan=plan,
             )
         )
 
+    def moved_merge_states(
+        self,
+        branches: Iterable[str],
+        stacks: Stacks,
+        adapter: GitAdapter,
+        branch_adapters: Mapping[str, GitAdapter] | None = None,
+    ) -> dict[tuple[str, str], MergeState]:
+        """For skip_merged, in a command without a plan of its own yet (docs/plan-port.md): the merge
+        state of each of branches whose parent has moved, asked together (see classify_together); a
+        command with a plan asks every branch's in it, with merge_states."""
+        found = branch_adapters or {}
+        return self.classify_together(
+            [(branch, stacks.parent(branch), found.get(branch, adapter)) for branch in branches]
+        )
+
     def classify_together(self, pairs: Sequence[tuple[str, str, GitAdapter]]) -> dict[tuple[str, str], MergeState]:
         """The merge state of each (branch, parent) pair whose parent has moved since the branch was based on
-        it (the others have nothing to read), asked together (see ask_merge_states)."""
+        it (the others have nothing to read), asked together (see merge_states)."""
         git = self.git
+        adapters = {branch: adapter for branch, _, adapter in pairs}
+        return self.merge_states(
+            [
+                (branch, parent)
+                for branch, parent, _ in pairs
+                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
+            ],
+            adapters.__getitem__,
+        )
+
+    def merge_states(
+        self,
+        pairs: Iterable[tuple[str, str]],
+        adapter_of: Callable[[str], GitAdapter],
+        *,
+        ignore_reverts: Collection[str] = (),
+        plan: Plan | None = None,
+    ) -> dict[tuple[str, str], MergeState]:
+        """The merge state of each (branch, parent) pair, as adapter_of(branch) says, ignoring the
+        reverts of ignore_reverts' branches: the classification push, sync and clean each make,
+        asked together (see ask_merge_states)."""
         return self.ask_merge_states(
             {
-                (branch, parent): functools.partial(adapter.merge_state, branch, parent)
-                for branch, parent, adapter in pairs
-                if git.config_get(branch, BASE_KEY) != git.rev(f"refs/heads/{parent}")
-            }
+                (branch, parent): functools.partial(
+                    adapter_of(branch).merge_state, branch, parent, ignore_revert=branch in ignore_reverts
+                )
+                for branch, parent in pairs
+            },
+            plan=plan,
         )
 
     def ask_merge_states(
@@ -3075,7 +3118,7 @@ class StackClient(StackCore):
         says, without restacking anything. ignore_reverts is as for sync; no_verify
         skips the pre-push hook when deleting remote branches.
         Returns every stack, as info() lists them."""
-        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive():
+        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive(), self.writing_checks():
             return self.clean_on_plan(plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs)
 
     def clean_on_plan(
@@ -3210,18 +3253,18 @@ class StackClient(StackCore):
         self, plan: Plan, stacks: Stacks, adapter: GitAdapter, ignore_reverts: Sequence[str]
     ) -> dict[CleanBranch, MergeState]:
         """Check the original parents and upstream tips together before changing them."""
-        return ask(
-            Evidence(self.git.plan),
-            self.git,
-            {
-                checked: functools.partial(
-                    adapter.merge_state, checked.name, checked.parent, ignore_revert=checked.name in ignore_reverts
-                )
-                for checked in (self.clean_branch(branch, stacks.parent(branch)) for branch in stacks)
-                if checked.parent_tip is not None
-            },
+        checked = [
+            clean
+            for clean in (self.clean_branch(branch, stacks.parent(branch)) for branch in stacks)
+            if clean.parent_tip
+        ]
+        states = self.merge_states(
+            [(clean.name, clean.parent) for clean in checked],
+            lambda _: adapter,
+            ignore_reverts=ignore_reverts,
             plan=plan,
         )
+        return {clean: states[clean.name, clean.parent] for clean in checked if (clean.name, clean.parent) in states}
 
     def clean_branch(self, branch: str, parent: str) -> CleanBranch:
         git = self.git
@@ -3447,7 +3490,7 @@ class StackClient(StackCore):
         adapter = self.checked_push_adapter(
             push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan, preview=True
         )
-        candidates = self.skip_merged(stack, stacks, adapter)
+        candidates = self.skip_merged(stack, stacks, adapter, self.moved_merge_states(stack, stacks, adapter))
         if not candidates:
             return PushPreview(push_remote, [], 0)
         self.ensure_remote_branches_ours(candidates, push_remote)
@@ -3507,68 +3550,72 @@ class StackClient(StackCore):
         unless force is set. Either way, the push fails if a remote branch changed
         since it was last fetched.
         """
-        self.ensure_no_operation_in_progress()
-        stacks = self.stacks()
-        selected = self.selected_stacks(branches, groups, stacks, "push")
-        self.ensure_owned(selected, stacks, allow_shared, "push")
-        stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
-        if only_remote:
-            for branch in stack:
-                self.settle(branch)
-        else:
-            self.settle_all()
-        stacks = self.stacks()
-        selected = self.selected_stacks(branches, groups, stacks, "push")
-        self.ensure_owned(selected, stacks, allow_shared, "push")
-        stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
-        remotes = self.upstream_remotes(stack)
-        if not stack or len(remotes) > 1 or (remotes and push_remote not in remotes):
-            raise StackError("the selected upstreams changed while settling; retry the push")
-        lookup_branches = dict.fromkeys(stack)
-        if prs:
-            # PR descriptions show the full group, even if push selected one stack.
-            branches_for_sections: dict[str, None] = {}
-            for branch in stack:
-                if branch not in branches_for_sections:
-                    branches_for_sections.update(dict.fromkeys(stacks.stack_of(branch)))
-            lookup_branches.update(branches_for_sections)
-        roots = {stacks.root(branch) for branch in stack}
-        integrations = Integrations(self)
-        selection = RefreshSelection(
-            stack, {root: config for root in sorted(roots) if (config := integrations.read(root)) is not None}
-        )
-        adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force)
-        self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
-        protection = self.configure_pr_protection(adapter, protection, force)
-        github = adapter if prs and isinstance(adapter, GitHubAdapter) else None
-        branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force)
-        pushed = self.push_branches(
-            branches,
-            stacks,
-            adapter,
-            push_remote,
-            force,
-            opening=github is not None,
-            rebuild_stack=rebuild_stack,
-            use_upstreams=True,
-            no_verify=no_verify,
-            protection=protection,
-            integration_pushes=integration_pushes,
-        )
-        steps = (
-            self.open_pull_requests(pushed, stacks, github, push_remote, rebuild_stack=rebuild_stack, preflight=False)
-            if github and pushed
-            else None
-        )
-        error = None
-        if prs and github is None and pushed:
-            error = f"pushed, but didn't open or update any pull requests: {not_github(push_remote)}"
-        shown = (
-            self.branch_infos(stacks.restricted(stack), adapter, show_prs=prs)
-            if only_remote
-            else self.stack_infos(stack, adapter, show_prs=prs)
-        )
-        return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
+        # The command's plan, which its classification joins (see merge_states).
+        with self.git.use_command_plan() as plan:
+            self.ensure_no_operation_in_progress()
+            stacks = self.stacks()
+            selected = self.selected_stacks(branches, groups, stacks, "push")
+            self.ensure_owned(selected, stacks, allow_shared, "push")
+            stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
+            if only_remote:
+                for branch in stack:
+                    self.settle(branch)
+            else:
+                self.settle_all()
+            stacks = self.stacks()
+            selected = self.selected_stacks(branches, groups, stacks, "push")
+            self.ensure_owned(selected, stacks, allow_shared, "push")
+            stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
+            remotes = self.upstream_remotes(stack)
+            if not stack or len(remotes) > 1 or (remotes and push_remote not in remotes):
+                raise StackError("the selected upstreams changed while settling; retry the push")
+            lookup_branches = dict.fromkeys(stack)
+            if prs:
+                # PR descriptions show the full group, even if push selected one stack.
+                branches_for_sections: dict[str, None] = {}
+                for branch in stack:
+                    if branch not in branches_for_sections:
+                        branches_for_sections.update(dict.fromkeys(stacks.stack_of(branch)))
+                lookup_branches.update(branches_for_sections)
+            roots = {stacks.root(branch) for branch in stack}
+            integrations = Integrations(self)
+            selection = RefreshSelection(
+                stack, {root: config for root in sorted(roots) if (config := integrations.read(root)) is not None}
+            )
+            adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force)
+            self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
+            protection = self.configure_pr_protection(adapter, protection, force)
+            github = adapter if prs and isinstance(adapter, GitHubAdapter) else None
+            branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force, plan)
+            pushed = self.push_branches(
+                branches,
+                stacks,
+                adapter,
+                push_remote,
+                force,
+                opening=github is not None,
+                rebuild_stack=rebuild_stack,
+                use_upstreams=True,
+                no_verify=no_verify,
+                protection=protection,
+                integration_pushes=integration_pushes,
+            )
+            steps = (
+                self.open_pull_requests(
+                    pushed, stacks, github, push_remote, rebuild_stack=rebuild_stack, preflight=False
+                )
+                if github and pushed
+                else None
+            )
+            error = None
+            if prs and github is None and pushed:
+                error = f"pushed, but didn't open or update any pull requests: {not_github(push_remote)}"
+            shown = (
+                self.branch_infos(stacks.restricted(stack), adapter, show_prs=prs, plan=plan)
+                if only_remote
+                else self.stack_infos(stack, adapter, show_prs=prs, plan=plan)
+            )
+            return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
 
     def checked_push_adapter(
         self,
@@ -3586,31 +3633,25 @@ class StackClient(StackCore):
         if isinstance(adapter, GitHubAdapter):
             adapter.command_plan = plan
             adapter.fetch_dry_run = preview
-        check_worktree = bool(selection.integrations)
-        # Status reads the checkout. Discovery may fetch objects, but leaves
-        # the checkout and index alone. Report destination errors first.
-        executor = ThreadPoolExecutor(max_workers=1) if check_worktree and isinstance(adapter, GitHubAdapter) else None
-        with executor if executor is not None else nullcontext():
-            worktree = executor.submit(self.ensure_clean_worktree) if executor is not None else None
-            self.ensure_adapter_available(adapter)
-            known_default = (
-                adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
-            )
-            self.ensure_sync_destination(
-                selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
-            )
-            if worktree is not None:
-                worktree.result()
-            elif check_worktree:
-                self.ensure_clean_worktree()
+        self.ensure_adapter_available(adapter)
+        known_default = adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
+        self.ensure_sync_destination(
+            selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
+        )
+        # After the destination checks, whose errors come first. It reads the
+        # checkout, which GitHub discovery leaves alone; it could overlap with
+        # it as nodes of the command's plan (docs/plan-port.md, "One plan,
+        # passed in"), not in a thread of git-stack's own.
+        if selection.integrations:
+            self.ensure_clean_worktree()
         return adapter
 
     def prepare_push(
-        self, selection: RefreshSelection, stacks: Stacks, adapter: GitAdapter, remote: str, force: bool
+        self, selection: RefreshSelection, stacks: Stacks, adapter: GitAdapter, remote: str, force: bool, plan: Plan
     ) -> tuple[list[str], list[IntegrationPush]]:
         """Prepare selected work and any generated bases for a single push."""
         if not selection.integrations:
-            return self.take_branches_for_push(selection.branches, stacks, adapter, remote, force), []
+            return self.take_branches_for_push(selection.branches, stacks, adapter, remote, force, plan), []
         expected = self.preflight_integrations(selection, stacks)
         self.preflight_integration_worktrees(selection, expected)
         roots = {stacks.root(branch) for branch in selection.branches}
@@ -3619,9 +3660,9 @@ class StackClient(StackCore):
         self.fetch_missing_integration_upstreams(selection.integrations, remote)
         leases = self.integration_leases(selection, remote, force, protected)
         sources, remaining = selection.ordered(stacks)
-        source_branches = self.take_branches_for_push(sources, stacks, adapter, remote, force)
+        source_branches = self.take_branches_for_push(sources, stacks, adapter, remote, force, plan)
         verified = self.refresh_integrations(selection, remote, expected, fetch=False)
-        work_branches = self.take_branches_for_push(remaining, stacks, adapter, remote, force)
+        work_branches = self.take_branches_for_push(remaining, stacks, adapter, remote, force, plan)
         integrated_work = [b for b in work_branches if stacks.root(b) in selection.integrations]
         self.restack_work_for_push(integrated_work, stacks)
         return [*source_branches, *work_branches], [
@@ -3629,9 +3670,12 @@ class StackClient(StackCore):
         ]
 
     def take_branches_for_push(
-        self, branches: list[str], stacks: Stacks, adapter: GitAdapter, remote: str, force: bool
+        self, branches: list[str], stacks: Stacks, adapter: GitAdapter, remote: str, force: bool, plan: Plan
     ) -> list[str]:
-        remaining = self.skip_merged(branches, stacks, adapter)
+        known = self.merge_states(
+            [(branch, stacks.parent(branch)) for branch in branches], lambda _: adapter, plan=plan
+        )
+        remaining = self.skip_merged(branches, stacks, adapter, known)
         if not force:
             checks = self.upstream_rebase_checks(remaining, stacks, remote)
             for branch in remaining:
@@ -3673,15 +3717,26 @@ class StackClient(StackCore):
         leases: list[str] = []
         refspecs: list[str] = []
         destinations: set[str] = set()
+        targets = {b: git.remote_branch_name(b, remote) if use_upstreams else b for b in branches}
+        tips = git.revs(f"refs/remotes/{remote}/{target}" for target in targets.values())
+        remote_tips = {b: tips[f"refs/remotes/{remote}/{target}"] for b, target in targets.items()}
+        sources = {b: work_tips[b] if work_tips is not None else f"refs/heads/{b}" for b in branches}
+        if not force:
+            # unpulled_commits resolves the pulled tip of each branch it's asked about: ask them together.
+            git.revs(
+                pulled
+                for b, tip in remote_tips.items()
+                if tip and tip != sources[b] and (pulled := self.pulled_tip(b)) is not None
+            )
         for b in branches:
-            target = git.remote_branch_name(b, remote) if use_upstreams else b
+            target = targets[b]
             if target in destinations:
                 raise StackError(f"multiple local branches track {remote}/{target}; refusing to push")
             destinations.add(target)
-            remote_tip = git.rev(f"refs/remotes/{remote}/{target}")
+            remote_tip = remote_tips[b]
             if use_upstreams and git.config_get(b, "remote") == remote and remote_tip is None:
                 raise StackError(f"{b}'s upstream {remote}/{target} is unavailable; refusing to push")
-            source = work_tips[b] if work_tips is not None else f"refs/heads/{b}"
+            source = sources[b]
             if (
                 remote_tip
                 and source != remote_tip
@@ -4103,8 +4158,7 @@ class StackClient(StackCore):
             identity = self.upstream_identity(branch)
             if identity is not None and git.config_get(branch, PULLED_UPSTREAM_KEY) != identity:
                 updates.append((branch, PULLED_UPSTREAM_KEY, identity))
-        for branch, key, value in updates:
-            git.config_set(branch, key, value)
+        git.config_set_all(updates)
 
     def record_pushed(
         self,
@@ -4151,6 +4205,8 @@ class StackClient(StackCore):
         """Refuse to push a branch whose remote branch was deleted, or is someone
         else's branch of the same name."""
         git = self.git
+        targets = {b: git.remote_branch_name(b, remote) for b in branches}
+        remote_tips = git.revs(f"refs/remotes/{remote}/{target}" for target in targets.values())
         for b in branches:
             # A remote branch deleted since we pushed it was most likely deleted
             # when its pull request was merged, so pushing it again would recreate it.
@@ -4173,8 +4229,7 @@ class StackClient(StackCore):
                     f"{git.config_get(b, 'merge')!r}); fix it with `git branch --set-upstream-to "
                     f"{remote}/<branch> {b}`, or `git branch --unset-upstream {b}`"
                 )
-            target = git.remote_branch_name(b, remote)
-            if git.rev(f"refs/remotes/{remote}/{target}") is not None and configured != remote:
+            if remote_tips[f"refs/remotes/{remote}/{targets[b]}"] is not None and configured != remote:
                 raise StackError(
                     f"{remote}/{b} exists but isn't {b}'s upstream, so it's probably someone "
                     f"else's branch; rename yours with `git stack rename {b} <new>`. If "
@@ -4217,7 +4272,7 @@ class StackClient(StackCore):
         adapter.ensure_available()
         self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
         adapter.protection = protection
-        branches = self.skip_merged(stack, stacks, adapter)
+        branches = self.skip_merged(stack, stacks, adapter, self.moved_merge_states(stack, stacks, adapter))
         self.ensure_published_pr_roots({stacks.root(b) for b in branches}, remote)
         steps = self.open_pull_requests(branches, stacks, adapter, remote, dry_run, rebuild_stack)
         return PrsResult(steps, self.stack_infos(stack, adapter))

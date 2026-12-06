@@ -45,7 +45,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   Git push. Use py-git-client's structured push report for multiple push URLs.
   `GitClient.push`, `push_report` and `delete_remote_branch` (so push, sync and clean) run it as
   `git_client.plan.Push` nodes in a Plan (`GitClient._push_updates`): one `git push`, and a rejection is
-  `PushRejectedError`'s whole `PushResult`. A plan captures git's output, so it's shown when the push ends,
+  `PushRejectedError`'s whole `PushResult`. The nodes run inside an `ErrorBoundary`, so a command's
+  plan executed again later doesn't run a failed push again. A plan captures git's output, so it's shown when the push ends,
   not as it runs.
   Configured-remote fetches use one Plan Fetch per remote to preserve live output and FETCH_HEAD.
   Report the outcome of each push destination when publication fails. Leave
@@ -66,8 +67,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   Batch the orphan checks and do read-only rebuild preflight before the live
   push protection checks. Keep live protection ahead of writes.
   Push scopes PR discovery to the selection, including group members needed
-  for full PR descriptions. For an integration push, run the status check
-  alongside initial GitHub discovery and join before preparing the push.
+  for full PR descriptions. An integration push checks the worktree is
+  clean after the destination checks, before preparing the push.
   Push and sync can reuse the API's default for a single github.com repository
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
@@ -81,16 +82,18 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   Branch containment uses trees and ancestry when they prove a
   fast-forward result and a merge tree for the remaining checks.
 - `GitClient` uses py-git-client for Git subprocesses and bulk ref and config
-  operations. Each branch config write runs in its own Plan through `WriteConfig`,
-  so callers control when each save or recovery record takes effect. Info batches
+  operations. Each branch config write runs in a Plan execution of its own through `WriteConfig`,
+  so callers control when each save or recovery record takes effect; `config_set_all` writes several
+  in one, in order, stopping at the first that fails, for records that take effect together (push's
+  pulled tips). Info batches
   fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
   `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
   for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
   write goes through py-git-client, which answers in process where it can. Sync and
   pull run Git operations through Plan nodes, including reads outside the batched
   merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
-  reference caches live in `GitClient`. Text `info` overlaps the color query with
-  collecting branches.
+  reference caches live in `GitClient`. git-stack starts no threads of its own for
+  overlapping work: that's for nodes of the command's plan (docs/plan-port.md).
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with
@@ -153,7 +156,13 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   hook is not supported. Run git through `GitClient` so the snapshot is forgotten when a git command
   may change refs, and only add a command to `READ_ONLY_COMMANDS` if it never
   does. The stale-trunk-base check reuses results from the check cache when
-  its commit IDs describe an unmodified history graph.
+  its commit IDs describe an unmodified history graph. The check cache
+  (`git_stack/check_cache.py`) is read once and written once, when a command
+  ends (`StackCore.writing_checks`, which the `exclusive` and `snapshot`
+  decorators hold, and so does a command that takes the lock itself, like
+  `clean`): a check takes its remembered answer as an input and gives the
+  new one back, so checks can become nodes of a command's plan
+  (docs/plan-port.md).
 - `info` uses the evidence Plan for branch details so merge and patch checks can batch
   across branches. Evidence belongs to the executing thread, leaving concurrent integration
   root reporting and GitHub lookup independent. Line counts are computed only when requested
@@ -165,7 +174,8 @@ same query checkpoint. The adapter checks the results before syncing writes or p
   changed, a walk) looks for its answer in the `Evidence`, and if it isn't there, notes the read as a
   node and raises `NeedsEvidence`, which ends that run of the check. `add_checks` adds each check as an
   expanding `Map`: it runs the check, and where the check stopped returns the nodes it wanted (which
-  join the plan, shared by the checks that want the same one) and a `Map` of them that records their
+  join the plan, fresh nodes that the plan answers with one git where checks want the same read,
+  as py-git-client groups equal nodes) and a `Map` of them that records their
   answers and runs the check again, till it finishes; one that raises has `Failed`, and its caller asks
   it itself when it's its turn. `ask` adds checks to a plan of its own and executes it; a read that
   fails fails only the checks waiting for it (a plan runs the rest), which run once more without the

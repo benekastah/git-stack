@@ -286,6 +286,18 @@ def test_config_write_reports_timeout_from_plan(repo: Repo, monkeypatch: pytest.
     assert failed.value.__cause__ is timeout
 
 
+def test_config_set_all_stops_at_the_first_write_that_fails(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match=r"git config branch\.second\.bad key value failed"):
+        git.config_set_all(
+            [("first", "stackParent", "main"), ("second", "bad key", "value"), ("third", "stackParent", "main")]
+        )
+
+    assert git.config_get("first", "stackParent") == "main"
+    assert git.config_get("third", "stackParent") is None
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_push_destinations_see_changes_in_an_included_config(repo: Repo, explicit: bool) -> None:
     included = repo.tmp / "remote-config"
@@ -350,6 +362,35 @@ def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[
         assert git.rev("main~5") is None
 
     assert git_calls == []
+
+
+def test_revs_resolves_what_the_snapshot_cant_answer_in_one_execution(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    main = repo.git("rev-parse", "main")
+    execute = Plan.execute
+    executed: list[Plan] = []
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        executed.append(plan)
+        execute(plan, dry_run=dry_run)
+
+    with git.use_command_plan() as plan, git.snapshot():
+        git.local_branches()
+        monkeypatch.setattr(Plan, "execute", record)
+
+        assert git.revs(["refs/heads/main", "refs/remotes/origin/nope", "HEAD", main, "main~5"]) == {
+            "refs/heads/main": main,
+            "refs/remotes/origin/nope": None,
+            "HEAD": main,
+            main: main,
+            "main~5": None,
+        }
+        assert executed.count(plan) == 1
+        # An object id, once found, is known.
+        assert git.rev(main) == main
+        assert executed.count(plan) == 1
 
 
 def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: list[GitCall]) -> None:

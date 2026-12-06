@@ -270,6 +270,117 @@ reads and the fetch, with `--dry-run` printing it (the first two commits of `syn
 blocked, unmerged), returning the untrack, rebase and pull writes; (4) the writes and the push in the
 same plan, with the checkout restored last; (5) the full dry run, carrying predicted ref updates through the subsequent reads and decisions.
 
+## One plan, passed in
+
+(The maintainer's rule, for every command, not only the ported ones.) A command has one Plan,
+which the CLI makes and passes down, and executes once. Every internal function that runs git takes
+that plan and adds its nodes to it; none makes a Plan of its own or executes one, and none branches on
+whether it was given one. Decisions that need a result are `Map`s inside that one execution, not a
+second `execute()`: so nothing is ever retried (a plan executed again resumes, re-running what
+failed, and a node a dry run left pending would be made). git-stack starts no threads of its own
+either: work that should overlap (a branch's status checks, remote probes, the colour query, GitHub
+reads beside git's) is nodes in the plan, whose rounds run them in parallel. Today 86 of `GitClient`'s
+methods make or join a plan and execute it, reached from 218 call sites; `GitClient.plan()`, `_read`,
+`_write_configs`, `use_command_plan`, `use_sync_plan` and `Evidence` bridge the two ways, each with an
+`if a command plan … else Plan(...)` fork.
+
+**How: one command at a time, straight to one execution.** (Not one shared plan executed in
+checkpoints first: that would execute it dozens of times, so it would retry failures and make
+previewed writes, and it would all be replaced anyway.)
+
+1. A command being converted gets its plan from the CLI. Its git work becomes nodes added to it, from
+   `GitClient` methods that take the plan and return nodes; its decisions become `Map`s (with
+   `adds_writes` where a decision adds writes); its errors are raised from those `Map`s; and the CLI
+   executes the plan once. A preview executes it once with `dry_run=True`. Its tests pass unchanged,
+   but for process-count pins, which go down.
+2. A command not converted yet keeps today's value-returning methods, each running a one-off plan.
+   They're separate methods from the node-returning ones, not one method branching on whether it was
+   given a plan, and each goes when its last caller is converted. The forks named above go as the
+   commands that need them are converted.
+3. What still forces a second execution is a library gap or a stop, recorded per command: GitHub
+   writes until they're nodes (below), and a rebase that stops on a conflict, which ends the command.
+4. Order: `push` first (a 10-branch push executed 91 plans, nearly all one node, which phases A and
+   B below brought to 17), then `sync`, `clean` and
+   `restack`, then the rest. Done when no command calls a value-returning method: they, `Evidence`,
+   and the snapshot's invalidation (`_ran`) go, and only the CLI executes.
+
+**Push, in phases.** A push does GitHub writes on both sides of the git push (`retarget_before_push`
+before it; `open_pull_requests` and `adapter.after_push` after), which have no nodes yet, so until
+py-git-client has them a push with pull requests executes at least three times. Each phase lowers
+the count and is a commit of its own:
+
+- A (done). Its classification, shared with `clean` and `sync`: one method, `merge_states`, asks the
+  merge states of a set of (branch, parent) pairs together, through `Evidence` (below), and
+  `clean_merge_states`, `classify_together` and push's caller of `skip_merged` all use it. Then the
+  rest of its per-branch reads together: the remote tips `ensure_remote_branches_ours` and
+  `push_refspecs` check, and the commits `unpulled_commits` checks exist (`GitClient.revs`).
+- B (done). `record_pulled_tips`'s config writes in one execution (`GitClient.config_set_all`), after
+  the push.
+- C. In py-git-client: GitHub write nodes (the `createPullRequest` and description mutations,
+  retargets, the stacks `POST`) through the transport `GitHubQueries` uses.
+- D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
+  their own step after it.
+
+**Where push stands.** Push runs under a command plan of its own, and what it executes no longer grows
+with the stack: a first push of 10 branches executes 17 plans, from 91, and one after a local rewrite
+18, from 33 (counting each error boundary's body, a plan of its own; none of the rest start a process
+the performance tests didn't count before). What's left is a plan per step that needs a value before
+the next: the snapshot and config reads, the classification, the two `revs`, the push, the config
+writes, and `ensure_sync_destination`'s default-branch probe and cache write. Phase D turns those
+steps into `Map`s. What it took:
+
+- `Evidence` makes a fresh node for each read a check wants: py-git-client groups equal nodes
+  whatever their identity, so two checks wanting one read still start one git. A node belongs to one
+  plan (py-git-client refuses one another plan has taken), so none is carried into another.
+- Writes and batched reads run inside an `ErrorBoundary` (`_push_updates`, `_write_configs`,
+  `_read_all`): a plan executed again resumes, running again what failed, so a rejected push left in
+  the command's plan was pushed a second time by the next execution. A boundary is done whether its
+  body failed or not. This stays until push executes once (phase D), when there's no next execution.
+- `branch_infos` is given the command's plan, so its branch-status workers don't run beside it:
+  threads sharing one plan executed each other's nodes.
+
+Asked of py-git-client and done: equal nodes grouped whatever their identity; a node belonging to one
+plan; no retries but an explicit `Retry(body, on=...)` for the errors its caller names (git-stack
+retries nothing of its own yet). Still to come: GitHub writes as nodes; `Push`'s own dry run with
+per-destination results.
+
+**Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
+landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a
+command's plan through `Evidence` (`git_stack/evidence.py`), not rewritten as `Map`s by hand.
+`evidence.add_checks(plan, ...)` adds each check to the plan as a `Map`; run, it calls the ordinary
+check function with its reads answered from the plan's results, and where a read isn't answered yet,
+the read joins the plan as a node and the check runs again once it is, so a round's reads are asked
+for every check at once. That's what stays; what goes is `ask()` making and executing plans of its
+own. The check cache, which a check reads and writes, is read once and written when the command
+ends (`StackCore.writing_checks`), so a check inside a `Map` writes nothing but memory. Simple checks
+and reads (a conflict check, a ref resolve) are written as nodes directly, where a converted command
+needs them.
+
+Done already: `info`'s colour query and an integration push's clean-worktree check no longer run in
+threads beside other work (overlapping them again is for their commands' conversions, as
+`ConfigColorbool` and a status node beside the `GitHubQueries` nodes). The two threads left,
+`info`'s branch-status workers (`StackClient.info`) and the push destination probes (`GitClient`'s
+default-branch checks), go with their commands' conversions (`LsRemote` nodes for the probes).
+
+**What py-git-client needs, as we find it.** We work on py-git-client too: each gap becomes a change
+there (its own PR, then a pin update here), not a workaround in git-stack. Known so far, to confirm
+as each conversion reaches it:
+
+1. *GitHub writes as nodes.* `GitHubQueries` covers GraphQL reads through an injected transport;
+   git-stack's writes (the batched `createPullRequest` and description mutations, retargets, and the
+   REST `POST` that links a GitHub stack, all through `gh` in `adapters/github.py`) have no nodes, so
+   today they run between plan executions. Nodes for them, ordered after the live protection reads they
+   depend on, let push's and sync's GitHub work join the plan.
+2. *Reading a stopped rebase's state.* `rebasing_in` reads `rebase-merge/head-name` and
+   `update-refs` from the git directory in Python. `RebaseInProgress` may cover it; if it doesn't
+   give the branches `--update-refs` will move, that's a node to add (a `Map` must stay pure, so it
+   can't read the files itself).
+3. Anything else a conversion finds git-stack doing outside a node, listed here as it's found.
+
+Already in the library, so git-stack's own work: `Switch` and `BranchCreate` (for `switch_create`'s
+direct `switch(create=...)`), `Revert`, `CheckRefFormat`, `ConfigColorbool`, `LsRemote`, `WithGit`,
+`InProgress`, and the plan's own threads for parallel groups.
+
 ## Push preview
 
 `push --dry-run` puts Git's atomic dry-run porcelain report on the Plan, using the

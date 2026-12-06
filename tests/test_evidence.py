@@ -69,7 +69,7 @@ def test_a_batch_starts_fewer_git_processes_than_one_check_at_a_time(
     # The answers are remembered between runs, which would leave nothing to ask.
     for name in names:
         for key in ("stackLandedCheck2", "stackRevertedCheck"):
-            client.checks.set(name, key, "", set(names))
+            client.checks.set(name, key, "")
     client.git.forget_snapshot()
     git_calls.clear()
 
@@ -191,14 +191,17 @@ def test_skipping_merged_branches_leaves_what_it_does_one_branch_at_a_time(
             monkeypatch.setattr(client, "classify_together", lambda pairs: {})
         stacks = client.stacks()
         with client.git.snapshot():
-            remaining = client.skip_merged(["pr1", "pr2", "pr3"], stacks, adapter)
+            branches = ["pr1", "pr2", "pr3"]
+            remaining = client.skip_merged(
+                branches, stacks, adapter, client.moved_merge_states(branches, stacks, adapter)
+            )
         return remaining, {b: stacks.parent(b) for b in remaining}
 
     alone = skipped(together=False)
     monkeypatch.undo()
     for name in ("pr1", "pr2", "pr3"):
         for key in ("stackLandedCheck2", "stackRevertedCheck"):
-            client.checks.set(name, key, "", {"pr1", "pr2", "pr3"})
+            client.checks.set(name, key, "")
     client.git.forget_snapshot()
 
     assert skipped(together=True) == alone == (["pr2", "pr3"], {"pr2": "main", "pr3": "pr2"})

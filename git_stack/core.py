@@ -4,7 +4,7 @@ import functools
 import shlex
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -627,8 +627,20 @@ class StackCore:
 
     def remember_check_result(self, branch: str, key: str, inputs: list[str], result: str) -> None:
         if self._write_checks:
-            tracked = {b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()}
-            self.checks.set(branch, key, " ".join([*inputs, result]), tracked)
+            self.checks.set(branch, key, " ".join([*inputs, result]))
+
+    @contextmanager
+    def writing_checks(self) -> Generator[None]:
+        """Write what the command's checks learned to the check cache, for the
+        branches still tracked, once, when the block (the command) ends, failed
+        or not, since a failed command's answers hold too (see CheckCache).
+        Writing never raises: not writing only means checking again."""
+        try:
+            yield
+        finally:
+            if self._checks is not None:
+                with suppress(StackError):
+                    self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
 
     @contextmanager
     def read_only_checks(self) -> Generator[None]:

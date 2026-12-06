@@ -4,13 +4,12 @@ import json
 import pathlib
 import shlex
 import sys
-import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from git_client import PushDestination, PushRef, PushStatus, Revisions
+from git_client import ConfigSet, ConfigUnset, PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
 
 from git_stack import events
@@ -245,6 +244,28 @@ def test_deep_stack_publishes_every_branch_with_one_atomic_push(
     assert len(pushes) == 1
     assert "--dry-run" not in pushes[0]
     assert "--atomic" in pushes[0] and any(arg.startswith("--force-with-lease=") for arg in pushes[0])
+
+
+def test_push_records_every_pulled_tip_in_one_write(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    batches: list[list[str]] = []
+    write = GitClient._write_configs  # pyright: ignore[reportPrivateUsage]
+
+    def recording(self: GitClient, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+        batches.append([change.key for change in changes])
+        write(self, changes)
+
+    monkeypatch.setattr(GitClient, "_write_configs", recording)
+
+    client.push()
+
+    pulled = [batch for batch in batches if any(key.endswith(".stackPulled") for key in batch)]
+    assert pulled == [
+        [f"branch.{b}.{key}" for b in ("pr1", "pr2", "pr3") for key in ("stackPulled", "stackPulledUpstream")]
+    ]
+    assert all(repo.config(b, "stackPulled") == repo.git("rev-parse", b) for b in ("pr1", "pr2", "pr3"))
 
 
 @pytest.mark.parametrize("prefix", [("config", "branch."), ("log", "--walk-reflogs"), ("rev-list", "--parents")])
@@ -679,36 +700,6 @@ def test_push_refuses_an_ambiguous_default_branch_probe(repo: Repo, client: Stac
         client.push()
 
     assert repo.git("rev-parse", "refs/heads/release", cwd=destination) == before
-
-
-def test_push_overlaps_independent_remote_default_probes(
-    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client.branch("feature")
-    repo.commit("a", "feature\n", "feature")
-    client.push()
-    destination = repo.tmp / "other.git"
-    repo.git("clone", "--bare", "--quiet", str(repo.origin), str(destination))
-    repo.git("config", "remote.origin.pushurl", str(destination))
-    repo.commit("a", "advanced\n", "advance")
-    both_probing = threading.Barrier(2)
-    fetch_default = GitClient._ask_remote_default_branch  # pyright: ignore[reportPrivateUsage]
-    push_default = GitClient._default_at_resolved_url  # pyright: ignore[reportPrivateUsage]
-
-    def fetch(git: GitClient, remote: str) -> str | None:
-        both_probing.wait(timeout=3)
-        return fetch_default(git, remote)
-
-    def push(git: GitClient, url: str) -> str | None:
-        both_probing.wait(timeout=3)
-        return push_default(git, url)
-
-    monkeypatch.setattr(GitClient, "_ask_remote_default_branch", fetch)
-    monkeypatch.setattr(GitClient, "_default_at_resolved_url", push)
-
-    client.push()
-
-    assert repo.git("log", "-1", "--format=%s", "refs/heads/feature", cwd=destination) == "advance"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Win32 disallows newlines in paths")
