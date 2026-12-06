@@ -1,11 +1,14 @@
 import argparse
+import os
 import pathlib
 import sys
+from contextlib import nullcontext
 from typing import Any
 
 from git_client import NoAnswerError
 
 import git_stack
+from git_stack import profiler
 from git_stack._version import build_version
 from git_stack.adapters import GitHubAccess, use_github_access
 from git_stack.commands import (
@@ -120,7 +123,13 @@ def main(argv: list[str] | None = None, stack: StackClient | None = None) -> int
     access = GitHubAccess.REQUIRED_OPT_IN
     if pr_access_enabled:
         access = GitHubAccess.ENABLED
-    with use_github_access(access):
+    directory = profiler.profile_directory(os.environ)
+    if directory is not None and profiler.sampling(os.environ):
+        return profiler.run_sampled(argv, directory, args.command, os.environ)
+    with (
+        use_github_access(access),
+        profiler.profiled(directory, args.command, os.environ) if directory else nullcontext(),
+    ):
         return _run(args, stack, argv)
 
 

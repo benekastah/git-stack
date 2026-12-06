@@ -117,9 +117,9 @@ jobs:
   tests:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # git-stack's: over three runs, a shard took up to 205s on Windows, 212s on macOS and 63s on
-    # Linux.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 2 || 5 }}
+    # git-stack's: over five runs on main, a shard took up to 246s on Windows and 230s on macOS,
+    # and the Linux job up to 118s.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 3 || 5 }}
     strategy:
       fail-fast: false
       matrix:
@@ -159,7 +159,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 2  # git-stack's: it took up to 89s
+    timeout-minutes: 3  # git-stack's: cut off at 2 minutes twice in five runs, its tests passed in 116s
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

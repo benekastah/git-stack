@@ -1,10 +1,12 @@
 """The GitHub adapter, with tests/fake_gh.py standing in for gh."""
 
 import pathlib
+import re
 import subprocess
 from typing import Any
 
 import pytest
+from git_client.plan import ErrorBoundary, Fetch, Plan
 
 from git_stack import events
 from git_stack.adapters import github
@@ -23,7 +25,7 @@ def test_github_repo_needs_no_git_process_for_a_configured_url(
     repo: Repo, gh: FakeGitHub, git_calls: list[GitCall]
 ) -> None:
     assert github_repo(GitClient(repo.path, process_env=ProcessEnv()), "origin") == ("github.com", "acme", "widgets")
-    assert [call[0] for call in git_calls] == ["config"]
+    assert git_calls == []
 
 
 @pytest.mark.parametrize("endpoint", ["direct", "rewritten", "pushurl", "push-rewritten", "multiple"])
@@ -50,12 +52,12 @@ def test_push_reuses_github_default_only_for_a_direct_remote(
         asked.append(remote)
         return "main"
 
-    def unexpected_push(git: GitClient, *args: str) -> bool:
-        pytest.fail(f"default branch should have blocked git {' '.join(args)}")
+    def unexpected_push(git: GitClient, *args: object, **kwargs: object) -> bool:
+        pytest.fail(f"default branch should have blocked a push to {args[0]}")
 
     monkeypatch.setattr(GitClient, "_ask_remote_default_branch", transport_default)
     monkeypatch.setattr(GitClient, "_default_at_resolved_url", lambda git, url: "main")
-    monkeypatch.setattr(GitClient, "passthrough", unexpected_push)
+    monkeypatch.setattr(GitClient, "push", unexpected_push)
     before = repo.remote_subject("main")
 
     result = repo.stack("push", "--prs", expect_success=False)
@@ -352,15 +354,14 @@ def record_retargets_and_pushes(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> 
             order.append(f"retarget {event.branch}")
         repo.emitted.append(event)
 
-    passthrough = client.git.passthrough
+    push = client.git.push
 
-    def recording_passthrough(*args: str) -> bool:
-        if args[0] == "push":
-            order.append("push")
-        return passthrough(*args)
+    def recording_push(*args: Any, **kwargs: Any) -> bool:
+        order.append("push")
+        return push(*args, **kwargs)
 
     monkeypatch.setattr(client, "on_event", on_event)
-    monkeypatch.setattr(client.git, "passthrough", recording_passthrough)
+    monkeypatch.setattr(client.git, "push", recording_push)
     return order
 
 
@@ -612,14 +613,40 @@ def merge_pr1_after_update_branch(repo: Repo, gh: FakeGitHub) -> str:
     return updated_head
 
 
+def test_push_preview_fetches_missing_pr_objects_without_updating_refs(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    head = merge_pr1_after_update_branch(repo, gh)
+    repo.git("config", "--add", "remote.origin.fetch", "+refs/pull/*:refs/remotes/origin/pull/*")
+    repo.git("tag", "preview-only", head, cwd=repo.origin)
+    refs = repo.git("show-ref")
+    repo.stack("push", "--dry-run", expect_success=False)
+    assert repo.git("show-ref") == refs
+    assert repo.git("cat-file", "-t", head) == "commit"
+
+
 def test_sync_fetches_head_of_merged_pr_whose_branch_was_deleted(
-    repo: Repo, gh: FakeGitHub, client: StackClient
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.make_stack()
     merge_pr1_after_update_branch(repo, gh)
+    execute = Plan.execute
+    plans: set[Plan] = set()
 
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        execute(plan, dry_run=dry_run)
+        if any(isinstance(node, Fetch) and not node.refspecs for node in plan.state().ran):
+            plans.add(plan)
+
+    monkeypatch.setattr(Plan, "execute", record)
     client.sync()
 
+    [plan] = plans
+    assert any(
+        isinstance(query, Fetch) and query.refspecs
+        for node in plan.state().ran
+        if isinstance(node, ErrorBoundary)
+        for query in node.get().ran
+    )
     repo.assert_untracked("pr1")
     repo.assert_stacked("pr2", "main", ["pr2 c1"])
 
@@ -703,9 +730,10 @@ def test_refresh_queries_only_selected_pull_requests(
         assert gh.calls() == []
     else:
         lookup = gh.calls("api", "graphql")[0]
-        assert sorted(
-            arg.split("=", 1)[1] for arg in lookup if arg.startswith("b") and arg.partition("=")[0][1:].isdigit()
-        ) == ["pr1", "pr2", "pr3"]
+        expected = ["pr2", "pr3"] if command[0] == "restack" and selector == ("pr2",) else ["pr1", "pr2", "pr3"]
+        query = fake_gh.opt_value(lookup, "query")
+        heads = re.findall(r"pullRequests\(headRefName: \$(\w+)", query)
+        assert sorted(fake_gh.opt_value(lookup, variable) for variable in heads) == expected
 
 
 def test_restack_group_queries_each_selected_github_remote(repo: Repo, gh: FakeGitHub) -> None:
@@ -1078,7 +1106,7 @@ def test_refuses_to_sync_when_pr_lookup_answer_is_malformed(repo: Repo, gh: Fake
     client.push()
     gh.add_pr(number=5, state="MERGED", headRefName="pr1", headRefOid=None, baseRefName="main", mergeCommit=None)
 
-    with pytest.raises(StackError, match="expected headRefOid to be a str"):
+    with pytest.raises(StackError, match="Invalid GitHub field headRefOid"):
         client.sync()
 
 

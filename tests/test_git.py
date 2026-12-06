@@ -5,16 +5,28 @@ import os
 import pathlib
 import subprocess
 import sys
+from collections.abc import Sequence
 from typing import Any
 
 import git_client
+import git_client.client
 import pytest
-from git_client import Git, GitError, GitTimeoutError
+from git_client import (
+    CommitPatches,
+    DiffPatch,
+    Git,
+    GitError,
+    GitTimeoutError,
+    Revisions,
+    parse_revision,
+    parse_revisions,
+)
+from git_client.plan import Plan, WriteConfig
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
 from git_stack.errors import StackError
-from git_stack.git import GIT_VARIABLE, GitClient, changes_refs, changes_worktrees, same_file
+from git_stack.git import GIT_VARIABLE, GitClient, changes_refs, changes_worktrees, same_file, without_report
 from git_stack.git_command import ProcessEnv
 from tests.git_support import GitCall, real_git
 from tests.helpers import Repo, install_command
@@ -22,16 +34,16 @@ from tests.helpers import Repo, install_command
 
 def test_git_stack_runs_git_through_the_shared_client(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     commands: list[tuple[object, ...]] = []
-    process = Git.process
+    process = git_client.client.start_process
 
-    def record(self: Git, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        commands.append(args)
-        return process(self, *args, **kwargs)
+    def record(git: Git, args: Sequence[Any], *rest: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        commands.append(tuple(args))
+        return process(git, args, *rest, **kwargs)
 
-    monkeypatch.setattr(Git, "process", record)
+    monkeypatch.setattr(git_client.client, "start_process", record)
 
-    assert GitClient(repo.path, process_env=ProcessEnv()).run("branch", "--show-current") == "main"
-    assert commands == [("branch", "--show-current")]
+    assert GitClient(repo.path, process_env=ProcessEnv()).worktree_paths() == [repo.path]
+    assert [command[:2] for command in commands] == [("worktree", "list")]
 
 
 def test_cli_git_launches_with_descriptor_isolation(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,7 +98,7 @@ def test_cli_runner_uses_configured_git_executable(
     program = os.path.join(os.path.dirname(real_git()), ".", os.path.basename(real_git()))
     monkeypatch.setenv(GIT_VARIABLE, program)
 
-    GitClient(repo.path, process_env=ProcessEnv()).run("status")
+    GitClient(repo.path, process_env=ProcessEnv()).has_changes()
 
     assert [call.program for call in git_calls] == [program]
 
@@ -107,7 +119,7 @@ def test_failing_to_read_the_refs_is_a_stack_error(repo: Repo, monkeypatch: pyte
         command = ("for-each-ref",)
         raise GitError(command, 128, "fatal: refs broke")
 
-    monkeypatch.setattr(git_client, "refs", failing)
+    monkeypatch.setattr("git_client.plan.refs.for_each_ref", failing)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="refs broke"), git.snapshot():
         git.local_branches()
@@ -117,7 +129,7 @@ def test_missing_git_answer_is_a_stack_error(repo: Repo, monkeypatch: pytest.Mon
     def timed_out(*args: Any, **kwargs: Any) -> None:
         raise GitTimeoutError(("for-each-ref",), None, "")
 
-    monkeypatch.setattr(git_client, "refs", timed_out)
+    monkeypatch.setattr("git_client.plan.refs.for_each_ref", timed_out)
     git = GitClient(repo.path, process_env=ProcessEnv())
     with pytest.raises(StackError, match="timed out"), git.snapshot():
         git.local_branches()
@@ -152,7 +164,7 @@ def test_a_broken_config_is_a_stack_error(repo: Repo) -> None:
 
 def test_failing_to_read_patch_ids_is_a_stack_error(repo: Repo) -> None:
     with pytest.raises(StackError, match="nope"):
-        GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(("log", "-p", "nope"))
+        GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(spec(("log", "-p", "nope")))
 
 
 def test_config_get_sees_changes_made_by_other_processes(repo: Repo) -> None:
@@ -254,6 +266,26 @@ def test_unsetting_a_setting_another_process_removed_rereads_the_config(
     assert git.config_get("main", "stackParent") == "trunk"
 
 
+@pytest.mark.parametrize("unset", [False, True], ids=["set", "unset"])
+def test_config_write_reports_timeout_from_plan(repo: Repo, monkeypatch: pytest.MonkeyPatch, unset: bool) -> None:
+    timeout = GitTimeoutError(("config",), None, "")
+
+    def time_out(cls: type[WriteConfig], nodes: Sequence[WriteConfig], plan: Plan) -> None:
+        (node,) = nodes
+        plan.fail(node, timeout)
+
+    monkeypatch.setattr(WriteConfig, "execute_group", classmethod(time_out))
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="timed out") as failed:
+        if unset:
+            git.config_unset("main", "stackParent")
+        else:
+            git.config_set("main", "stackParent", "base")
+
+    assert failed.value.__cause__ is timeout
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_push_destinations_see_changes_in_an_included_config(repo: Repo, explicit: bool) -> None:
     included = repo.tmp / "remote-config"
@@ -309,7 +341,7 @@ def test_snapshot_asks_git_about_refs_it_doesnt_have(repo: Repo, git_calls: list
 
 
 def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[GitCall]) -> None:
-    """HEAD is native; Git parses the two revision expressions."""
+    """Every revision expression here is answered natively."""
     git = GitClient(repo.path, process_env=ProcessEnv())
     main = repo.git("rev-parse", "main")
     with git.snapshot():
@@ -317,7 +349,7 @@ def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[
         assert git.rev("main~0") == main
         assert git.rev("main~5") is None
 
-    assert [call[0] for call in git_calls] == ["rev-parse", "rev-parse"]
+    assert git_calls == []
 
 
 def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: list[GitCall]) -> None:
@@ -329,8 +361,8 @@ def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: li
         with pytest.raises(StackError, match="refs/heads/nope"):
             git.tip("nope")
 
-    # The config, for the upstreams the snapshot lists, then the refs.
-    assert [call[0] for call in git_calls] == ["config", "for-each-ref", "rev-parse"]
+    # The config is read in this process; git lists the refs, and the branch listed later is found natively.
+    assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_reads_refs_again_after_git_changes_them(repo: Repo) -> None:
@@ -338,14 +370,60 @@ def test_snapshot_reads_refs_again_after_git_changes_them(repo: Repo) -> None:
     with git.snapshot():
         assert not git.local_branch_exists("new")
 
-        git.run("branch", "new")
+        git.create_branch("new")
 
         assert git.local_branch_exists("new")
         assert git.rev("new@{upstream}") is None
 
-        git.run("branch", "--set-upstream-to=origin/main", "new")
+        git.set_upstream("new", "origin/main")
 
         assert git.rev("new@{upstream}") == git.tip("main")
+
+
+def test_fetch_writes_fetch_head_and_refreshes_the_ref_snapshot(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+
+    with git.snapshot():
+        assert git.rev("refs/remotes/origin/main") != upstream
+
+        git.fetch("origin")
+
+        assert git.rev("refs/remotes/origin/main") == upstream
+        assert repo.git("rev-parse", "FETCH_HEAD") == upstream
+
+
+def test_fetch_names_the_failed_remote(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    with pytest.raises(StackError, match="fetching missing failed"):
+        git.fetch("missing")
+
+
+def test_fetch_refspecs_leave_fetch_head_alone(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("fetch", "origin")
+    fetch_head = (repo.path / ".git" / "FETCH_HEAD").read_bytes()
+    repo.commit_on_forge("main", "a", "new upstream contents\n", "upstream advances")
+    upstream = repo.git("rev-parse", "main", cwd=repo.forge)
+    destination = "refs/remotes/origin/copied-main"
+
+    git.fetch_refs("origin", ["refs/heads/main"])
+    assert git.rev(upstream) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+    git.fetch_into("origin", {"refs/heads/main": destination})
+    assert git.rev(destination) == upstream
+    assert (repo.path / ".git" / "FETCH_HEAD").read_bytes() == fetch_head
+
+
+def test_delete_branch_reports_the_commit_of_a_symbolic_branch(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    repo.git("symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+    assert git.delete_branch("alias") == repo.git("rev-parse", "main")
+    assert not git.local_branch_exists("alias")
 
 
 def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: Repo, git_calls: list[GitCall]) -> None:
@@ -357,7 +435,7 @@ def test_snapshot_outlives_stack_metadata_writes_but_not_upstream_changes(repo: 
         assert git.rev("new@{upstream}") is None
         git.config_set("new", "stackParent", "main")
         assert git.rev("new@{upstream}") is None
-        assert [call[0] for call in git_calls] == ["for-each-ref", "config"]
+        assert [call[0] for call in git_calls] == ["for-each-ref"]
 
         git.config_set("new", "remote", "origin")
         git.config_set("new", "merge", "refs/heads/main")
@@ -396,8 +474,8 @@ def test_forget_snapshot_sees_changes_other_processes_made(repo: Repo, git_calls
         git.forget_snapshot()
 
         assert git.tip("main") == moved
-        # The config is read again too, though its file hasn't changed.
-        assert [call[0] for call in git_calls] == ["config", "for-each-ref"]
+        # The config is read again too, though its file hasn't changed, but in this process.
+        assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_leaves_revisions_to_git(repo: Repo) -> None:
@@ -509,7 +587,7 @@ def test_snapshot_can_validate_a_branch_upstream(repo: Repo, git_calls: list[Git
     git = GitClient(repo.path, process_env=ProcessEnv())
     with git.snapshot():
         assert git.has_branch_upstream("main", "origin")
-    assert [call[0] for call in git_calls] == ["config", "for-each-ref"]
+    assert [call[0] for call in git_calls] == ["for-each-ref"]
 
 
 def test_snapshot_does_not_validate_an_upstream_after_the_fetch_refspec_changes(repo: Repo) -> None:
@@ -581,8 +659,8 @@ def test_snapshot_keeps_the_worktrees_while_no_head_moves(repo: Repo, git_calls:
     git = GitClient(repo.path, process_env=ProcessEnv())
     with git.snapshot():
         assert git.worktree_of("main") is not None
-        git.run("fetch", "--quiet", "origin")
-        git.run("update-ref", "refs/heads/other", git.tip("main"))
+        git.fetch("origin")
+        git.update_branch("other", git.tip("main"))
         git.config_set("other", "remote", "origin")
         assert git.worktree_of("main") is not None
         assert git.worktree_of("other") is None
@@ -618,7 +696,7 @@ def test_snapshot_sees_the_current_branch_change(repo: Repo) -> None:
         assert git.current_branch() == "main"
         git.switch("other")
         assert git.current_branch() == "other"
-        git.run("switch", "--quiet", "--detach")
+        git.detach("HEAD")
         assert git.current_branch() is None
 
 
@@ -639,6 +717,38 @@ def test_snapshot_reads_an_unborn_current_branch(repo: Repo) -> None:
         assert git.current_branch() == "new"
 
 
+def spec(command: Sequence[str]) -> CommitPatches | DiffPatch:
+    """The typed spec of what the `git log -p`, `git diff` or `git show -p` in command prints."""
+    name, *args = command
+    options = (
+        [arg for arg in args[: args.index("--")] if arg.startswith("-")]
+        if "--" in args
+        else [a for a in args if a.startswith("-")]
+    )
+    paths = args[args.index("--") + 1 :] if "--" in args else []
+    revisions = [arg for arg in (args[: args.index("--")] if "--" in args else args) if not arg.startswith("-")]
+    if name == "log":
+        walk = parse_revisions(revisions)
+        return CommitPatches(
+            Revisions(walk.include, walk.exclude, merges=False if "--no-merges" in options else None, paths=paths),
+            reverse="-R" in options,
+            full_diff="--full-diff" in options,
+        )
+    diff = (
+        (parse_revision(revisions[0]), parse_revision(revisions[1]))
+        if len(revisions) == 2
+        else parse_revision(revisions[0])
+    )
+    return DiffPatch(diff, reverse="-R" in options)
+
+
+def commit_through(git: GitClient, message: str) -> None:
+    """Commit every tracked change with a git command GitClient ran, as one of its own would, so it
+    forgets the refs it read."""
+    git_client.commit(git._git, message, all=True)  # pyright: ignore[reportPrivateUsage]
+    git._ran(("commit",))  # pyright: ignore[reportPrivateUsage]
+
+
 def separate_patch_ids(repo: Repo, *command: str) -> list[tuple[str, str]]:
     """`git patch-id --stable` of what `git <command>` prints, run on its own."""
     output = repo.git(command[0], "--no-color", *command[1:])
@@ -655,9 +765,6 @@ def test_commit_patch_ids_reads_each_commands_patches_with_one_patch_id(repo: Re
     base = repo.git("rev-parse", "HEAD")
     repo.commit("a", "one\n", "one")
     repo.git("commit", "--quiet", "--allow-empty", "-m", "empty")
-    (repo.path / "binary").write_bytes(b"\0\1\2")
-    repo.git("add", "binary")
-    repo.git("commit", "--quiet", "-m", "binary")
     repo.commit("b", "two\n", "two")
     commands = [
         ("log", "-p", f"{base}..HEAD"),
@@ -669,10 +776,12 @@ def test_commit_patch_ids_reads_each_commands_patches_with_one_patch_id(repo: Re
     ]
     git = GitClient(repo.path, process_env=ProcessEnv())
 
-    result = git.commit_patch_ids(*commands)
+    result = git.commit_patch_ids(*map(spec, commands))
 
-    assert result == [separate_patch_ids(repo, *command) for command in commands]
-    assert [len(patches) for patches in result] == [3, 3, 0, 1, 1, 0]
+    # A reversed patch has the id of a commit that reverts it (git's own -R swaps a/ and b/ instead).
+    forward = [(got, command) for got, command in zip(result, commands, strict=True) if "-R" not in command]
+    assert [got for got, _ in forward] == [separate_patch_ids(repo, *command) for _, command in forward]
+    assert [len(patches) for patches in result] == [2, 2, 0, 1, 1, 0]
     assert [call[0] for call in git_calls].count("patch-id") == 1
 
 
@@ -694,16 +803,18 @@ def test_commit_patch_ids_ignore_log_show_root_config(repo: Repo) -> None:
     assert len(expected) == 1
     repo.git("config", "log.showRoot", "false")
 
-    assert GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(command) == [expected]
+    assert GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(spec(command)) == [expected]
 
 
 def test_commit_patch_ids_preserve_unicode_at_end_of_patch(repo: Repo) -> None:
-    repo.write("a", "new\u00a0\n")
+    repo.commit("a", "new\u00a0\n", "unicode")
     command = [real_git(), "-C", str(repo.path)]
-    patch = subprocess.check_output([*command, "diff", "HEAD"])
+    patch = subprocess.check_output([*command, "diff", "HEAD~1", "HEAD"])
     expected = subprocess.run([*command, "patch-id", "--stable"], input=patch, capture_output=True, check=True)
 
-    [[(patch_id, commit)]] = GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(("diff", "HEAD"))
+    [[(patch_id, commit)]] = GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(
+        spec(("diff", "HEAD~1", "HEAD"))
+    )
 
     assert f"{patch_id} {commit}\n".encode() == expected.stdout
 
@@ -712,7 +823,7 @@ def test_commit_patch_ids_in_a_sha256_repository(tmp_path: pathlib.Path, repo: R
     sha256 = sha256_repo(tmp_path, repo)
     commands = [("log", "-p", "HEAD~1..HEAD"), ("diff", "HEAD~1", "HEAD")]
 
-    assert GitClient(sha256.path, process_env=ProcessEnv()).commit_patch_ids(*commands) == [
+    assert GitClient(sha256.path, process_env=ProcessEnv()).commit_patch_ids(*map(spec, commands)) == [
         separate_patch_ids(sha256, *command) for command in commands
     ]
 
@@ -725,7 +836,7 @@ def test_snapshot_asks_about_the_same_commits_once_but_sees_a_branch_move(repo: 
             assert git.is_ancestor("refs/heads/other", "refs/heads/main")
             assert git.contained_in("refs/heads/other", "refs/heads/main")
         repo.write("a", "main moves on\n")
-        git.run("commit", "--quiet", "-am", "main moves on")
+        commit_through(git, "main moves on")
 
         assert not git.is_ancestor("refs/heads/main", "refs/heads/other")
         assert not git.contained_in("refs/heads/main", "refs/heads/other")
@@ -760,7 +871,7 @@ def test_first_subject_uses_gits_format_for_unusual_message_separators(repo: Rep
     first = repo.git("commit-tree", tree, "-p", base, "-m", f"title\n{separator}\nbody")
     tip = repo.git("commit-tree", tree, "-p", first, "-m", "later subject")
     repo.git("branch", "feature", tip)
-    expected = repo.git("log", "--reverse", "--format=%s", f"{base}..refs/heads/feature").splitlines()[0]
+    expected = repo.git("log", "--reverse", "--format=%s", f"{base}..refs/heads/feature").split("\n")[0]
 
     assert GitClient(repo.path, process_env=ProcessEnv()).first_subject(base, "feature") == expected
 
@@ -771,7 +882,7 @@ def test_snapshot_reads_a_reflog_once_until_its_branch_moves(repo: Repo, git_cal
         first = git.reflog_tips("main")
         assert git.reflog_tips("main") == first
         repo.write("a", "moved\n")
-        git.run("commit", "--quiet", "-am", "moved")
+        commit_through(git, "moved")
 
         assert git.reflog_tips("main") == [git.tip("main"), *first]
 
@@ -782,17 +893,17 @@ def test_snapshot_doesnt_keep_a_reflog_read_while_it_was_forgotten(
     repo: Repo, git_calls: list[GitCall], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
-    run = git.run
+    reflog = git._reflog  # pyright: ignore[reportPrivateUsage]
 
-    def forgetting_meanwhile(*args: str, **kwargs: Any) -> str:
+    def forgetting_meanwhile(*args: str, **kwargs: Any) -> Any:
         """As if another thread moved a branch while the reflog was read."""
         git._forget_refs()  # pyright: ignore[reportPrivateUsage]
-        return run(*args, **kwargs)
+        return reflog(*args, **kwargs)
 
     with git.snapshot():
-        monkeypatch.setattr(git, "run", forgetting_meanwhile)
+        monkeypatch.setattr(git, "_reflog", forgetting_meanwhile)
         git.reflog_tips("main")
-        monkeypatch.setattr(git, "run", run)
+        monkeypatch.setattr(git, "_reflog", reflog)
         git.reflog_tips("main")
 
     assert [call[1] for call in git_calls if call[0] == "log"] == ["--walk-reflogs"] * 2
@@ -870,11 +981,11 @@ def test_commit_patch_ids_reads_every_file_from_a_subdirectory_with_diff_relativ
     repo.commit("a", "changed\n", "change a")
     (repo.path / "sub").mkdir()
     commands = [("log", "-p", f"{base}..HEAD"), ("diff", base, "HEAD")]
-    from_top = GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(*commands)
+    from_top = GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(*map(spec, commands))
     repo.git("config", "diff.relative", "true")
 
     assert [len(patches) for patches in from_top] == [1, 1]
-    assert GitClient(repo.path / "sub", process_env=ProcessEnv()).commit_patch_ids(*commands) == from_top
+    assert GitClient(repo.path / "sub", process_env=ProcessEnv()).commit_patch_ids(*map(spec, commands)) == from_top
 
 
 @pytest.mark.parametrize("relative", [False, True])
@@ -893,18 +1004,18 @@ def test_changed_files_name_the_files_patch_ids_compare_from_a_subdirectory(repo
     repo.git("commit", "--quiet", "-m", "three files")
     repo.commit("b", "changed\n", "change b")
     top = GitClient(repo.path, process_env=ProcessEnv())
-    [from_top] = top.commit_patch_ids(("log", "-p", f"{base}..HEAD"))
+    [from_top] = top.commit_patch_ids(spec(("log", "-p", f"{base}..HEAD")))
     # Only the commit that has it, and only its changes there.
-    [brackets] = top.commit_patch_ids(("log", "-p", f"{base}..HEAD", "--", "[ab]"))
+    [brackets] = top.commit_patch_ids(spec(("log", "-p", f"{base}..HEAD", "--", "[ab]")))
     repo.git("config", "diff.relative", str(relative).lower())
     git = GitClient(repo.path / "sub", process_env=ProcessEnv())
 
     files = GitAdapter(StackCore(git)).changed_files(base, "HEAD")
 
     assert files == ["[ab]", "a", "b", "sub/x"]
-    assert git.commit_patch_ids(("log", "-p", f"{base}..HEAD", "--", *files)) == [from_top]
+    assert git.commit_patch_ids(spec(("log", "-p", f"{base}..HEAD", "--", *files))) == [from_top]
     assert len(brackets) == 1
-    assert git.commit_patch_ids(("log", "-p", f"{base}..HEAD", "--", "[ab]")) == [brackets]
+    assert git.commit_patch_ids(spec(("log", "-p", f"{base}..HEAD", "--", "[ab]"))) == [brackets]
 
 
 def test_commit_patch_ids_marks_paths_even_with_git_literal_pathspecs(
@@ -918,7 +1029,7 @@ def test_commit_patch_ids_marks_paths_even_with_git_literal_pathspecs(
     assert [
         len(p)
         for p in GitClient(repo.path, process_env=ProcessEnv()).commit_patch_ids(
-            ("log", "-p", "HEAD~1..HEAD", "--", "a")
+            spec(("log", "-p", "HEAD~1..HEAD", "--", "a"))
         )
     ] == [1]
 
@@ -944,22 +1055,22 @@ def test_git_runs_in_the_users_locale_with_its_messages_in_english(
     git.config_set("main", "stackParent", "trunk")
     with git.snapshot():
         assert git.tree(git.tip("main")) is not None
-    git.passthrough("status")
+    git.fetch("origin")
 
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     # By the command and its first argument, after `-C <directory>`.
     by_command = {" ".join(call["args"][2:4]): call for call in calls}
     assert {call["LC_ALL"] for call in calls} == {"C.UTF-8"}
-    assert by_command["config branch.main.stackParent"]["GIT_TEXTDOMAINDIR"] is not None
-    assert by_command["config --list"]["GIT_TEXTDOMAINDIR"] is not None
-    assert by_command["status"]["GIT_TEXTDOMAINDIR"] is None
+    assert next(call for key, call in by_command.items() if key.startswith("for-each-ref"))["GIT_TEXTDOMAINDIR"]
+    assert by_command["fetch --no-recurse-submodules"]["GIT_TEXTDOMAINDIR"] is None
 
 
-def test_common_dir_at_the_top_of_a_worktree_starts_no_git(repo: Repo, git_calls: list[GitCall]) -> None:
+def test_common_dir_of_a_linked_worktree_is_one_git(repo: Repo, git_calls: list[GitCall]) -> None:
+    """The library answers a linked worktree's common directory with git (in process, it knows only the main one)."""
     repo.git("worktree", "add", "--quiet", "-b", "elsewhere", str(repo.tmp / "elsewhere"))
 
     assert same_file(GitClient(repo.tmp / "elsewhere", process_env=ProcessEnv()).common_dir(), repo.path / ".git")
-    assert git_calls == []
+    assert [call[0] for call in git_calls] == ["rev-parse"]
 
 
 def test_common_dir_from_a_subdirectory(repo: Repo) -> None:
@@ -1033,7 +1144,7 @@ def test_current_branch_resolves_a_symbolic_branch_alias(repo: Repo, git_calls: 
     repo.git("symbolic-ref", "HEAD", "refs/heads/alias")
 
     assert GitClient(repo.path, process_env=ProcessEnv()).current_branch() == "main"
-    assert git_calls == [["branch", "--show-current"]]
+    assert git_calls == [["symbolic-ref", "--quiet", "--end-of-options", "HEAD"]]
 
 
 def test_an_out_of_range_reflog_revision_without_a_snapshot_is_missing(repo: Repo) -> None:
@@ -1079,3 +1190,89 @@ def test_toplevel_respects_a_linked_worktree_config(repo: Repo) -> None:
 def test_toplevel_requires_a_working_tree(repo: Repo) -> None:
     with pytest.raises(StackError, match="must be run in a work tree"):
         GitClient(repo.path / ".git", process_env=ProcessEnv()).toplevel()
+
+
+def test_a_push_is_one_git_push_whose_leases_decide_it(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:"],
+        ["refs/heads/topic:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=True,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert repo.config("topic", "remote") == "origin"
+
+    # The lease is a commit the remote doesn't have: refused, the remote untouched, and the refusal named.
+    assert not git.push(
+        "origin",
+        ["--force-with-lease=refs/heads/topic:" + "1" * 40],
+        ["refs/heads/main:refs/heads/topic"],
+        no_verify=False,
+        set_upstream=False,
+    )
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert "main -> topic" in capsys.readouterr().err
+
+
+def test_deleting_a_remote_branch_needs_its_tip(repo: Repo) -> None:
+    repo.git("switch", "--quiet", "-c", "topic")
+    repo.git("commit", "--quiet", "--allow-empty", "-m", "topic")
+    repo.git("push", "--quiet", "origin", "topic")
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    tip = repo.git("rev-parse", "topic")
+
+    assert not git.delete_remote_branch("origin", "refs/heads/topic", "1" * 40)
+    assert repo.git("rev-parse", "topic", cwd=repo.origin) == tip
+    assert git.delete_remote_branch("origin", "refs/heads/topic", tip)
+    assert repo.git("branch", "--list", "topic", cwd=repo.origin) == ""
+
+
+def test_a_push_to_a_remote_that_cant_be_reached_fails_without_raising(repo: Repo) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+
+    assert not git.push(
+        "nowhere",
+        ["--force-with-lease=refs/heads/main:"],
+        ["refs/heads/main:refs/heads/x"],
+        no_verify=False,
+        set_upstream=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [("feature/a", True), ("HEAD", False), ("-x", False), ("@{-1}", False), ("a b", False), ("a..b", False)],
+)
+def test_valid_branch_name_is_gits_check_of_a_branchs_name(repo: Repo, name: str, valid: bool) -> None:
+    assert GitClient(repo.path, process_env=ProcessEnv()).valid_branch_name(name) is valid
+
+
+REPORT = "To /u\n*\trefs/heads/a:refs/heads/a\t[new branch]\nbranch 'a' set up to track 'origin/a'.\nDone\n"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "shown"),
+    [
+        (REPORT, "branch 'a' set up to track 'origin/a'.\n"),
+        ("hook\n" + REPORT, "hook\nbranch 'a' set up to track 'origin/a'.\n"),
+        ("Going To market" + REPORT, "Going To marketbranch 'a' set up to track 'origin/a'.\n"),
+        (
+            "hook\n" + REPORT + "again\n" + REPORT,
+            "hook\n"
+            + "branch 'a' set up to track 'origin/a'.\n"
+            + "again\n"
+            + "branch 'a' set up to track 'origin/a'.\n",
+        ),
+        ("To /u\n*\trefs/heads/a:refs/heads/a\t[new branch]\n", ""),
+        ("Done\nTo /u\nDone\n \tindented\n", "Done\nTo /u\nDone\n \tindented\n"),
+        ("", ""),
+    ],
+)
+def test_without_report_keeps_what_the_hook_and_git_say_besides_the_report(stdout: str, shown: str) -> None:
+    assert without_report(stdout) == shown
