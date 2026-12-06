@@ -3724,15 +3724,22 @@ class StackClient(StackCore):
         leases: list[str] = []
         refspecs: list[str] = []
         destinations: set[str] = set()
+        targets = {b: git.remote_branch_name(b, remote) if use_upstreams else b for b in branches}
+        tips = git.revs(f"refs/remotes/{remote}/{target}" for target in targets.values())
+        remote_tips = {b: tips[f"refs/remotes/{remote}/{target}"] for b, target in targets.items()}
+        sources = {b: work_tips[b] if work_tips is not None else f"refs/heads/{b}" for b in branches}
+        if not force:
+            # unpulled_commits checks that each remote tip it's given is a commit: ask them together.
+            git.revs(tip for b, tip in remote_tips.items() if tip and tip != sources[b])
         for b in branches:
-            target = git.remote_branch_name(b, remote) if use_upstreams else b
+            target = targets[b]
             if target in destinations:
                 raise StackError(f"multiple local branches track {remote}/{target}; refusing to push")
             destinations.add(target)
-            remote_tip = git.rev(f"refs/remotes/{remote}/{target}")
+            remote_tip = remote_tips[b]
             if use_upstreams and git.config_get(b, "remote") == remote and remote_tip is None:
                 raise StackError(f"{b}'s upstream {remote}/{target} is unavailable; refusing to push")
-            source = work_tips[b] if work_tips is not None else f"refs/heads/{b}"
+            source = sources[b]
             if (
                 remote_tip
                 and source != remote_tip
@@ -4202,6 +4209,8 @@ class StackClient(StackCore):
         """Refuse to push a branch whose remote branch was deleted, or is someone
         else's branch of the same name."""
         git = self.git
+        targets = {b: git.remote_branch_name(b, remote) for b in branches}
+        remote_tips = git.revs(f"refs/remotes/{remote}/{target}" for target in targets.values())
         for b in branches:
             # A remote branch deleted since we pushed it was most likely deleted
             # when its pull request was merged, so pushing it again would recreate it.
@@ -4224,8 +4233,7 @@ class StackClient(StackCore):
                     f"{git.config_get(b, 'merge')!r}); fix it with `git branch --set-upstream-to "
                     f"{remote}/<branch> {b}`, or `git branch --unset-upstream {b}`"
                 )
-            target = git.remote_branch_name(b, remote)
-            if git.rev(f"refs/remotes/{remote}/{target}") is not None and configured != remote:
+            if remote_tips[f"refs/remotes/{remote}/{targets[b]}"] is not None and configured != remote:
                 raise StackError(
                     f"{remote}/{b} exists but isn't {b}'s upstream, so it's probably someone "
                     f"else's branch; rename yours with `git stack rename {b} <new>`. If "

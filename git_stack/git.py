@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -375,6 +376,19 @@ class GitClient:
                 raise node.error
         return node.get()
 
+    def _read_all[T](self, nodes: Sequence[Node[T]]) -> list[T]:
+        """Several reads in one execution, as _read makes one, grouped as their classes allow. They run
+        inside an ErrorBoundary, so a failed one isn't run again when the command's plan executes later
+        (a boundary is done whether or not its body failed)."""
+        plan = self.plan()
+        plan.add(ErrorBoundary(nodes))
+        self.execute_plan(plan)
+        for node in nodes:
+            if node.error is not None:
+                with git_errors():
+                    raise node.error
+        return [node.get() for node in nodes]
+
     @contextmanager
     def record_performance(self, recorder: PerformanceRecorder) -> Generator[None]:
         """Send Git events to the command's recorder while it runs."""
@@ -737,10 +751,31 @@ class GitClient:
         remote-tracking branch's full refname, or a local branch's
         <name>@{upstream}, is looked up in the snapshot, if there is one and
         has it (see snapshot)."""
+        return self.revs([ref])[ref]
+
+    def revs(self, refs: Iterable[str]) -> dict[str, str | None]:
+        """What rev gives for each of refs, with those the snapshot and the object cache can't answer
+        resolved together, in one execution."""
+        found: dict[str, str | None] = {}
+        asked: dict[str, Peel] = {}
+        for ref in dict.fromkeys(refs):
+            known = self._known_rev(ref)
+            if known is _UNKNOWN:
+                asked[ref] = Peel(parse_revision(ref), "commit")
+            else:
+                found[ref] = cast("str | None", known)
+        for ref, commit in zip(asked, self._resolve_all(list(asked.values())), strict=True):
+            if commit is not None and is_object_id(ref):
+                self._objects[ref, "commit"] = commit
+            found[ref] = commit
+        return found
+
+    def _known_rev(self, ref: str) -> str | None | object:
+        """What rev gives for ref without reading anything, or _UNKNOWN."""
         if not ref:
             return None
         if is_object_id(ref):
-            return self._object(ref, "commit")
+            return self._objects.get((ref, "commit"), _UNKNOWN)
         branch = ref.removesuffix("@{upstream}")
         # Only read the snapshot if it could answer, e.g. not for HEAD.
         cacheable = is_branch_name(branch) and (branch != ref or ref.startswith(("refs/heads/", "refs/remotes/")))
@@ -753,7 +788,7 @@ class GitClient:
                 return None
             if upstream in refs:
                 return refs[upstream].object
-        return self._resolve(Peel(parse_revision(ref), "commit"))
+        return _UNKNOWN
 
     def tip(self, branch: str) -> str:
         """The commit a local branch points at. Fail if the branch does not exist."""
@@ -871,6 +906,14 @@ class GitClient:
     def _resolve(self, rev: Peel) -> str | None:
         """Resolve a revision."""
         return self._read(RevParse(rev), evidence_key=("resolve", rev))
+
+    def _resolve_all(self, revs: Sequence[Peel]) -> list[str | None]:
+        """Resolve revisions together, as _resolve resolves one."""
+        if len(revs) <= 1:
+            return [self._resolve(rev) for rev in revs]
+        if self._command_plan is not None and (evidence := self.evidence) is not None:
+            return evidence.read_all([(("resolve", rev), functools.partial(RevParse, rev), _same) for rev in revs])
+        return self._read_all([RevParse(rev) for rev in revs])
 
     def author_email(self) -> str | None:
         """The email address git authors commits with, or None if it has none."""
@@ -2125,6 +2168,14 @@ class GitClient:
 # Git's --porcelain report of one destination: `To <url>`, a line for each ref, and `Done`.
 # The messages git prints about upstreams come between the refs and `Done`; they stay. The URL
 # has no `To ` in it, so hook text glued before the report (no final newline) is kept even if it has one.
+_UNKNOWN = object()
+"""What GitClient._known_rev gives for a ref it would have to read."""
+
+
+def _same[T](value: T) -> T:
+    return value
+
+
 _PUSH_REPORT = re.compile(r"To (?:(?!To )[^\n])*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
 
 

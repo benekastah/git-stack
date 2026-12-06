@@ -325,8 +325,12 @@ the count and is a commit of its own:
   their own step after it.
 
 **Where push stands.** The classification is one method (`merge_states`), and push runs under a
-command plan of its own, every branch classified in it (phase A's first half). It still executes
-that plan many times, once per value-returning read. What it took:
+command plan of its own, every branch classified in it, and the remote tips that
+`ensure_remote_branches_ours` and `push_refspecs` check (and the commits `unpulled_commits` checks
+exist) are read together with `GitClient.revs`, an execution each (phase A). A first push of 10
+branches executes 35 plans, from 91 (20 of them phase B's config writes, two a branch), and one after
+a local rewrite 25 (10 of them config writes); each error boundary's body is a plan of its own. What
+it took:
 
 - `Evidence` makes a fresh node for each read a check wants: py-git-client groups equal nodes
   whatever their identity, so two checks wanting one read still start one git, and no node is

@@ -352,6 +352,35 @@ def test_snapshot_isnt_read_for_refs_it_cant_answer(repo: Repo, git_calls: list[
     assert git_calls == []
 
 
+def test_revs_resolves_what_the_snapshot_cant_answer_in_one_execution(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    main = repo.git("rev-parse", "main")
+    execute = Plan.execute
+    executed: list[Plan] = []
+
+    def record(plan: Plan, *, dry_run: bool = False) -> None:
+        executed.append(plan)
+        execute(plan, dry_run=dry_run)
+
+    with git.use_command_plan() as plan, git.snapshot():
+        git.local_branches()
+        monkeypatch.setattr(Plan, "execute", record)
+
+        assert git.revs(["refs/heads/main", "refs/remotes/origin/nope", "HEAD", main, "main~5"]) == {
+            "refs/heads/main": main,
+            "refs/remotes/origin/nope": None,
+            "HEAD": main,
+            main: main,
+            "main~5": None,
+        }
+        assert executed.count(plan) == 1
+        # An object id, once found, is known.
+        assert git.rev(main) == main
+        assert executed.count(plan) == 1
+
+
 def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: list[GitCall]) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
     with git.snapshot():
