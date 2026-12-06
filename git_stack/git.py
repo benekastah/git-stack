@@ -1684,14 +1684,15 @@ class GitClient:
 
         The pushes run inside an ErrorBoundary, which is done whether or not they fail, so a command's
         plan executed again later doesn't push a second time."""
+        # git's argument limit can split a non-atomic push into several gits, each reporting its own part.
+        assert atomic or len(updates) == 1, "a non-atomic push of several updates would report only part"
         plan = self._sync_plan if self._sync_plan is not None else self.plan()
         pushes = [
             Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream) for update in updates
         ]
         plan.add(ErrorBoundary(pushes))
         self.execute_plan(plan, ("push",))
-        # Any push's failure, in case git's argument limit split them into several gits.
-        error = next((push.error for push in pushes if push.error is not None), None)
+        error = pushes[0].error
         if isinstance(error, PushRejectedError):
             return error.result
         if isinstance(error, GitError):

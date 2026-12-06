@@ -3118,7 +3118,7 @@ class StackClient(StackCore):
         says, without restacking anything. ignore_reverts is as for sync; no_verify
         skips the pre-push hook when deleting remote branches.
         Returns every stack, as info() lists them."""
-        with self.git.snapshot(), self.git.use_command_plan() as plan, self.exclusive(), self.writing_checks():
+        with self.git.snapshot(), self.exclusive(), self.writing_checks(), self.git.use_command_plan() as plan:
             return self.clean_on_plan(plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs)
 
     def clean_on_plan(

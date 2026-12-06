@@ -93,6 +93,8 @@ def test_a_command_writes_the_cache_once_when_it_ends(
     write = CheckCache._write  # pyright: ignore[reportPrivateUsage]
 
     def count(self: CheckCache, entries: dict[str, dict[str, str]]) -> None:
+        # Outside the command's plan, which a read made while writing would resume.
+        assert client.git._command_plan is None  # pyright: ignore[reportPrivateUsage]
         writes.append(entries)
         write(self, entries)
 

@@ -634,7 +634,9 @@ class StackCore:
         """Write what the command's checks learned to the check cache, for the
         branches still tracked, once, when the block (the command) ends, failed
         or not, since a failed command's answers hold too (see CheckCache).
-        Writing never raises: not writing only means checking again."""
+        Writing never raises: not writing only means checking again. Hold it
+        around a command plan, not inside one: the config read it may make would
+        join that plan and resume it, running again what failed."""
         try:
             yield
         finally:
