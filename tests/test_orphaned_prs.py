@@ -45,7 +45,19 @@ def test_close_orphaned_prs_dry_run_previews_without_writes(repo: Repo, gh: Fake
 
     assert "would close draft PR #2" in result.stdout
     assert "https://github.com/acme/widgets/pull/2" in result.stdout
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
+    assert gh.stacks() == [[1, 2, 3]]
+
+
+@pytest.mark.usefixtures("orphan")
+def test_rebuild_stops_when_github_refuses_to_close_the_draft(repo: Repo, gh: FakeGitHub) -> None:
+    gh.fail_editing(2)
+
+    result = repo.stack("prs", "--force", expect_success=False)
+
+    assert "fake gh: failing as asked" in result.stderr
+    assert "closed draft PR" not in result.stdout
+    assert gh.load()["prs"][1]["state"] == "OPEN"
     assert gh.stacks() == [[1, 2, 3]]
 
 
@@ -61,7 +73,6 @@ def test_rebuild_closes_eligible_draft_without_a_terminal(repo: Repo, gh: FakeGi
     assert gh.stacks() == [[1, 3]]
     assert repo.git("rev-parse", "refs/heads/pr2") == before
     assert repo.git("rev-parse", "refs/heads/pr2", cwd=repo.origin) == before
-    assert "--delete-branch" not in gh.calls("pr", "close")[0]
 
 
 @pytest.mark.usefixtures("orphan")
@@ -79,7 +90,7 @@ def test_close_orphaned_prs_refuses_ineligible_blockers(
     result = repo.stack("prs", "--force", expect_success=False)
 
     assert "can't close blocking PR #2" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3]]
 
 
@@ -97,7 +108,7 @@ def test_close_orphaned_prs_refuses_if_any_open_pr_depends_on_it(repo: Repo, gh:
     result = repo.stack("prs", "--force", expect_success=False)
 
     assert "open pull requests target its head pr2" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -114,7 +125,7 @@ def test_rebuild_rechecks_a_planned_blocker_before_closing(
     result = repo.stack("prs", "--force", expect_success=False)
 
     assert "changed before closure" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3]]
 
 
@@ -141,7 +152,7 @@ def test_close_orphaned_prs_keeps_a_draft_tracked_in_another_stack(repo: Repo, g
     result = repo.stack("prs", "--force", expect_success=False)
 
     assert "can't close blocking PR #2" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -164,7 +175,7 @@ def test_push_reports_draft_closure_when_real_push_fails(
     assert "push failed, so nothing was pushed" in result.stderr
     assert "closed draft PR #2" in result.stderr
     assert "reopen with `gh pr reopen 2" in result.stderr
-    assert gh.calls("pr", "close")
+    assert gh.closed()
     assert gh.load()["prs"][1]["state"] == "CLOSED"
     assert repo.remote_subject("pr3") == "upstream update"
 
@@ -180,7 +191,7 @@ def test_close_orphaned_prs_keeps_a_draft_tracked_under_remote_and_branch_aliase
     result = repo.stack("prs", "--remote", "origin", "pr3", "--force", expect_success=False)
 
     assert "can't close blocking PR #2" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -200,7 +211,7 @@ def test_force_allows_selected_pull_requests_queued_after_planning(
 
     after_closure_plan(monkeypatch, change)
     repo.stack(command, *(["--prs"] if command == "push" else []), "--force")
-    assert gh.calls("pr", "close")
+    assert gh.closed()
     assert gh.stacks() == [[1, 3]]
 
 
@@ -226,7 +237,7 @@ def test_force_allows_queued_refs_outside_the_rebuilt_github_stack(
 
     monkeypatch.setattr(StackClient, "protect_push", queue_after_protection)
     repo.stack("push", "--prs", "--force")
-    assert gh.calls("pr", "close")
+    assert gh.closed()
     assert repo.remote_subject("pr1") != before
 
 
@@ -247,21 +258,20 @@ def test_multiple_closures_recheck_later_drafts(
     state = gh.load()
     state["stacks"][0]["prs"].append(4)
     gh.save(state)
-    respond = fake_gh.respond
+    close = fake_gh.close
 
-    def close_then_change(args: list[str], state: dict[str, Any]) -> str | None:
-        result = respond(args, state)
-        if args[:3] == ["pr", "close", "2"]:
+    def close_then_change(pr: dict[str, Any], state: dict[str, Any]) -> None:
+        close(pr, state)
+        if pr["number"] == 2:
             state["stacks"][0]["prs"].remove(2)
             if add_dependent:
                 state["prs"].append(dict(state["prs"][3], number=20, headRefName="external", baseRefName="orphan4"))
-        return result
 
-    monkeypatch.setattr(fake_gh, "respond", close_then_change)
+    monkeypatch.setattr(fake_gh, "close", close_then_change)
 
     result = repo.stack("prs", "--force", expect_success=not add_dependent)
 
-    assert [call[2] for call in gh.calls("pr", "close")] == (["2"] if add_dependent else ["2", "4"])
+    assert gh.closed() == ([2] if add_dependent else [2, 4])
     assert "closed draft PR #2" in result.stdout
     if add_dependent:
         assert "open pull requests target its head orphan4" in result.stderr
@@ -285,7 +295,7 @@ def test_retarget_without_rebuild_reports_stack_base_and_draft(repo: Repo, gh: F
     assert "- https://github.com/acme/widgets/pull/2" in result.stderr
     assert "- Unstack GitHub stack 1000 (keep merged PRs linked)" in result.stderr
     assert "- Retarget #3 to pr1" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3]]
 
 
@@ -315,7 +325,7 @@ def test_unlinked_stack_warning_lists_each_draft_on_its_own_line(repo: Repo, gh:
     ]
     (dependents,) = [call for call in gh.calls("api", "graphql") if any("base2=" in arg for arg in call)]
     assert "base4=orphan4" in dependents
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3, 4]]
 
 
@@ -330,7 +340,7 @@ def test_unlinked_stack_warning_explains_ineligible_blocker(repo: Repo, gh: Fake
     assert "can't close blocking PR #2" in result.stderr
     assert "must still be your own untracked draft" in result.stderr
     assert "Retry with --force" not in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -355,7 +365,7 @@ def test_checks_draft_after_checking_other_prs(repo: Repo, gh: FakeGitHub, monke
 
     assert "can't close blocking PR #2" in result.stderr
     assert gh.load()["prs"][1]["isDraft"] is False
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -379,7 +389,7 @@ def test_unlinked_stack_warning_distinguishes_eligible_and_ineligible_drafts(rep
     assert "No drafts will close." in result.stderr
     assert "- https://github.com/acme/widgets/pull/2" in result.stderr
     assert "Retry with --force" not in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
 
 
 @pytest.mark.usefixtures("orphan")
@@ -403,7 +413,7 @@ def test_push_refuses_new_closure_candidates_after_protection(
     result = repo.stack("push", "--prs", "--force", expect_success=False)
 
     assert "gained other open pull requests" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3]]
 
 
@@ -432,7 +442,7 @@ def test_push_refuses_new_blocker_after_publishing_parent(
 
     assert "pushed, but updating pull requests failed" in result.stderr
     assert "gained other open pull requests" in result.stderr
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert gh.load()["prs"][2]["baseRefName"] == "pr1"
     assert repo.remote_subject("new-parent") == "new parent"
 
@@ -453,5 +463,5 @@ def test_blocked_push_diagnoses_rebuild_before_checking_write_protection(repo: R
     calls = gh.calls("api", "graphql")
     assert any("ref0:" in arg for call in calls for arg in call)
     assert any("viewer { login }" in arg for call in calls for arg in call)
-    assert gh.calls("pr", "close") == []
+    assert gh.closed() == []
     assert not repo.git("branch", "--list", "new-parent", cwd=repo.origin)

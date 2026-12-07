@@ -424,10 +424,15 @@ class FakeGitHub:
         """The pull requests changed so far (their base or description), in order."""
         return list(self.load().get("edited", []))
 
+    def closed(self) -> list[int]:
+        """The pull requests closed so far, in order."""
+        return list(self.load().get("closed", []))
+
     def clear_calls(self) -> None:
         state = self.load()
         state["calls"] = []
         state["edited"] = []
+        state["closed"] = []
         self.save(state)
 
     def fail(self, *commands: str) -> None:
@@ -449,7 +454,7 @@ class FakeGitHub:
         return [stack["prs"] for stack in self.load().get("stacks", [])]
 
     def fail_editing(self, *numbers: int) -> None:
-        """Make gh fail to edit the pull requests numbers."""
+        """Make gh fail to change or close the pull requests numbers."""
         state = self.load()
         state["fail_edits"] = list(numbers)
         self.save(state)

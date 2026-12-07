@@ -39,7 +39,7 @@ confirmed are recorded even where another failed. GitHub's stacks of pull reques
 stack nodes (`CreateStack`, `AddToStack`, `Unstack`, `pull_request_stack`) through the adapter's REST
 transport (`request_rest`, `gh api`); a repository without them answers creation with no stack, and
 any other refusal fails the command. Drafts are `CreatePullRequest`s (`create_draft_pull_requests`),
-which maintainers can modify. Closing orphans still runs `gh` directly (docs/plan-port.md).
+which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` (`close_orphans`).
 
 ## Shape of the code
 

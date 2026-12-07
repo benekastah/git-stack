@@ -14,6 +14,7 @@ from typing import Literal, Self
 from git_client.plan import ErrorBoundary, Map, Node, Plan, Value
 from git_client.plan.github import (
     AddToStack,
+    ClosePullRequest,
     CreatePullRequest,
     CreateStack,
     GitHubQueries,
@@ -265,6 +266,8 @@ class OrphanedPullRequest:
     head: str
     base: str
     head_oid: str
+    # As read with LIVE_PR_FIELDS, which ClosePullRequest takes.
+    live: LivePullRequest
 
 
 @dataclass(frozen=True)
@@ -1453,9 +1456,7 @@ class GitHubAdapter(GitAdapter):
             for branch in stacks
             if (ref := self.git.config_get(branch, "merge")) and ref.startswith("refs/heads/")
         }
-        fields = (
-            f"{QUEUE_FIELDS} {REVIEW_FIELDS} isCrossRepository headRefName headRefOid author {{ login }} {STACK_FIELDS}"
-        )
+        fields = f"{LIVE_PR_FIELDS} {QUEUE_FIELDS} {REVIEW_FIELDS} headRefOid {STACK_FIELDS}"
         prs = self.pr_selections(sorted(blockers), fields)
         heads = {expected.number: expected.head} if expected is not None else {}
         # A final closure check already knows the head. Check its live
@@ -1497,6 +1498,7 @@ class GitHubAdapter(GitAdapter):
                         head,
                         field(data, "baseRefName", str),
                         field(data, "headRefOid", str),
+                        live_pull_request(data),
                     )
                 )
             except StackError as e:
@@ -1553,11 +1555,12 @@ class GitHubAdapter(GitAdapter):
             n for pr in candidates for n, state in pr.stack.entries if state is GitHubState.OPEN and n not in closing
         )
         closed = set[int]()
+        github = self.query_nodes()
         for pr in candidates:
             self.protect_edits({**affected, **(edits or {})}, "rebuild the stack of")
             if self.orphan_details({pr.number: pr.stack}, already_closed=closed, expected=pr) != [pr]:
                 raise StackError(f"blocking pull request #{pr.number} changed during the rebuild; retry the command")
-            self.gh("pr", "close", str(pr.number), "--repo", self.repo)
+            self.execute_queries(self.git.plan(), [ClosePullRequest(github, Value(pr.live))])
             closed.add(pr.number)
             self.changes.append(
                 f"closed draft PR #{pr.number} ({pr.url}), keeping its branch "

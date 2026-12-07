@@ -58,7 +58,6 @@ class GhError(Exception):
 
 def respond(args: list[str], state: dict[str, Any]) -> str | None:
     """Handle the gh command args, updating state. Return what gh would print, or None."""
-    prs: list[dict[str, Any]] = state["prs"]
     if args[:2] == ["api", "graphql"]:
         return respond_graphql(args, state)
     path = next((a for a in args if "/stacks" in a), None)
@@ -66,10 +65,6 @@ def respond(args: list[str], state: dict[str, Any]) -> str | None:
         return stacks_api(path, state)
     if args[0] == "api" and "user" in args:
         return "me"
-    if args[:2] == ["pr", "close"]:
-        pr = next(pr for pr in prs if pr["number"] == int(args[2]))
-        pr["state"] = "CLOSED"
-        return None
     sys.exit(f"fake gh: unexpected {args}")
 
 
@@ -376,6 +371,38 @@ def update_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
     return json.dumps({"data": data, **({"errors": errors} if errors else {})})
 
 
+def close_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
+    data = {}
+    errors = []
+    for alias, value in request["variables"].items():
+        pr = next(p for p in state["prs"] if f"PR_{p['number']}" == value["pullRequestId"])
+        if pr["number"] in state.get("fail_edits", []):
+            errors.append({"path": [alias], "message": "fake gh: failing as asked"})
+            data[alias] = None
+            continue
+        close(pr, state)
+        data[alias] = {"pullRequest": selected(pr, request["query"], "closePullRequest", state)}
+    return json.dumps({"data": data, **({"errors": errors} if errors else {})})
+
+
+def close(pr: dict[str, Any], state: dict[str, Any]) -> None:
+    pr["state"] = "CLOSED"
+    state.setdefault("closed", []).append(pr["number"])
+
+
+def mutate(request: dict[str, Any], state: dict[str, Any]) -> str:
+    """Answer a batch of one kind of pull request mutation (handlers looked up as it runs, so a test
+    can patch them)."""
+    handlers = {
+        "createPullRequest": create_pull_requests,
+        "updatePullRequest": update_pull_requests,
+        "closePullRequest": close_pull_requests,
+    }
+    mutation = re.search(r": (\w+)\(", request["query"])
+    assert mutation is not None, request["query"]
+    return handlers[mutation[1]](request, state)
+
+
 def retarget(pr: dict[str, Any], base: str, state: dict[str, Any]) -> None:
     if any(pr["number"] in stack["prs"] for stack in state.get("stacks", [])):
         raise GhError("Cannot change the base branch because the pull request is part of a stack.")
@@ -431,8 +458,7 @@ def run(args: list[str], stdin: Callable[[], bytes] = bytes) -> tuple[int, bytes
                     state["calls"][-1] = [*args, *read_args]
                     out = respond_graphql(read_args, state)
                 else:
-                    handler = create_pull_requests if ": createPullRequest(" in query else update_pull_requests
-                    out = handler(request, state)
+                    out = mutate(request, state)
             else:
                 out = respond(args, state)
         except GhError as e:
