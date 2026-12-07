@@ -161,6 +161,8 @@ def field_of(pr: dict[str, Any], name: str, state: dict[str, Any]) -> object:
         return None if author is None else {"login": author}
     if name == "id":
         return f"PR_{pr['number']}"
+    if name == "url":
+        return f"https://github.com/acme/widgets/pull/{pr['number']}"
     if name == "stack":
         return stack_of(pr["number"], state)
     if name == "timelineItems":
@@ -339,11 +341,18 @@ def create_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
                 "title": value["title"],
                 "body": value["body"],
                 "isDraft": value["draft"],
+                "maintainerCanModify": value.get("maintainerCanModify", False),
             }
         )
-        url = f"https://github.com/acme/widgets/pull/{number}"
-        data[alias] = {"pullRequest": {"number": number, "url": url}}
+        data[alias] = {"pullRequest": selected(state["prs"][-1], request["query"], "createPullRequest", state)}
     return json.dumps({"data": data, **({"errors": errors} if errors else {})})
+
+
+def selected(pr: dict[str, Any], query: str, mutation: str, state: dict[str, Any]) -> dict[str, object]:
+    """The fields of pr that query's mutations of that name select, as GitHub answers them."""
+    selection = re.search(rf"\{{ pullRequest \{{ (.*?) \}} \}}(?= \w+: {mutation}| \}}$)", query)
+    assert selection is not None, query
+    return {f: field_of(pr, f, state) for f in top_level(selection[1])}
 
 
 def update_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
@@ -360,9 +369,7 @@ def update_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
             if "body" in value:
                 pr["body"] = value["body"]
             state.setdefault("edited", []).append(number)
-            selection = re.search(r"\{ pullRequest \{ (.*?) \} \}(?= \w+: updatePullRequest| \}$)", request["query"])
-            assert selection is not None, request["query"]
-            data[alias] = {"pullRequest": {f: field_of(pr, f, state) for f in top_level(selection[1])}}
+            data[alias] = {"pullRequest": selected(pr, request["query"], "updatePullRequest", state)}
         except GhError as e:
             errors.append({"path": [alias], "message": str(e)})
             data[alias] = None

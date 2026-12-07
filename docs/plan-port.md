@@ -319,9 +319,9 @@ the count and is a commit of its own:
 - C. In py-git-client: GitHub write nodes through the transport `GitHubQueries` uses. Landed:
   `UpdatePullRequest`, which retargets and descriptions use (`GitHubAdapter.update_pull_requests`),
   and the stack nodes, which linking and unstacking use (`stacks_api`, `unstack`), each still a plan
-  execution per step, in an `ErrorBoundary`. Also landed, for draft creation, closing orphans and
-  git-stack's own reads: `CreatePullRequest(maintainer_can_modify=...)` giving the `url`
-  (`PullRequestStep.url` is in `--json`), `ClosePullRequest`, and `GitHubQueries.select`.
+  execution per step, in an `ErrorBoundary`, and so does draft creation, through `CreatePullRequest`
+  (`create_draft_pull_requests`). Also landed, for closing orphans and git-stack's own reads:
+  `ClosePullRequest` and `GitHubQueries.select`.
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 

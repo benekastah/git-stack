@@ -38,8 +38,8 @@ beside the live protection check, in an error boundary as the push is; a batch's
 confirmed are recorded even where another failed. GitHub's stacks of pull requests are py-git-client's
 stack nodes (`CreateStack`, `AddToStack`, `Unstack`, `pull_request_stack`) through the adapter's REST
 transport (`request_rest`, `gh api`); a repository without them answers creation with no stack, and
-any other refusal fails the command. Draft creation and closing orphans still run `gh` directly
-(docs/plan-port.md).
+any other refusal fails the command. Drafts are `CreatePullRequest`s (`create_draft_pull_requests`),
+which maintainers can modify. Closing orphans still runs `gh` directly (docs/plan-port.md).
 
 ## Shape of the code
 

@@ -194,10 +194,11 @@ def test_push_rebuild_opens_missing_prs(repo: Repo, gh: FakeGitHub) -> None:
 
     repo.stack("push", "--prs", "--force")
 
-    assert [(pr["headRefName"], pr["baseRefName"], pr["isDraft"]) for pr in gh.load()["prs"]] == [
-        ("pr1", "main", True),
-        ("pr2", "pr1", True),
-        ("pr3", "pr2", True),
+    prs = gh.load()["prs"]
+    assert [(pr["headRefName"], pr["baseRefName"], pr["isDraft"], pr["maintainerCanModify"]) for pr in prs] == [
+        ("pr1", "main", True, True),
+        ("pr2", "pr1", True, True),
+        ("pr3", "pr2", True, True),
     ]
 
 

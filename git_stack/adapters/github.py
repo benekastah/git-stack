@@ -6,7 +6,6 @@ import subprocess
 import threading
 import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import batched
@@ -15,6 +14,7 @@ from typing import Literal, Self
 from git_client.plan import ErrorBoundary, Map, Node, Plan, Value
 from git_client.plan.github import (
     AddToStack,
+    CreatePullRequest,
     CreateStack,
     GitHubQueries,
     GitHubQueryError,
@@ -1640,24 +1640,34 @@ class GitHubAdapter(GitAdapter):
             self._default_branch = field(default, "name", str) if default else None
         body = self.pull_request_template() or ""
         prs = self.pull_requests()
+        github = self.query_nodes()
         opened: list[str] = []
         for batch in batched(requests, PR_UPDATE_BATCH_SIZE, strict=False):
+            creations = [
+                CreatePullRequest(
+                    github,
+                    Value(repository_id),
+                    base=self.git.remote_branch_name(base, self.remote),
+                    head=self.git.remote_branch_name(branch, self.remote),
+                    title=title,
+                    body=body,
+                    draft=True,
+                    maintainer_can_modify=True,
+                )
+                for branch, base, title in batch
+            ]
+            self.execute_github(self.git.plan(), creations)
             failed: list[str] = []
             errors: list[str] = []
-            try:
-                data = self.create_draft_batch(batch, repository_id, body, errors)
-            except StackError as error:
-                errors.append(str(error))
-                data = {}
-            for i, (branch, base, _) in enumerate(batch):
-                try:
-                    result = field(data.get(f"p{i}"), "pullRequest", dict)
-                    number, url = field(result, "number", int), field(result, "url", str)
-                except StackError:
+            for (branch, base, _), creation in zip(batch, creations, strict=True):
+                created = creation.get() if creation.done and creation.error is None else None
+                if created is None:
                     failed.append(branch)
+                    if creation.error is not None and str(creation.error) not in errors:
+                        errors.append(str(creation.error))
                     continue
                 prs[branch] = PullRequest(
-                    number,
+                    created.number,
                     GitHubState.OPEN,
                     True,
                     False,
@@ -1665,42 +1675,12 @@ class GitHubAdapter(GitAdapter):
                     self.git.remote_branch_name(base, self.remote),
                     None,
                 )
-                opened.append(f"#{number} for {branch}")
-                yield branch, number, url
+                opened.append(f"#{created.number} for {branch}")
+                yield branch, created.number, created.url
             if failed:
                 succeeded = f" (opened {', '.join(opened)})" if opened else ""
                 detail = "\n".join(errors) or "GitHub did not confirm creation"
                 raise StackError(f"opening a pull request for {', '.join(failed)} failed{succeeded}: {detail}")
-
-    def create_draft_batch(
-        self, batch: tuple[tuple[str, str, str], ...], repository_id: str, body: str, errors: list[str]
-    ) -> dict[str, object]:
-        variables = {
-            f"p{i}": {
-                "repositoryId": repository_id,
-                "baseRefName": self.git.remote_branch_name(base, self.remote),
-                "headRefName": self.git.remote_branch_name(branch, self.remote),
-                "title": title,
-                "body": body,
-                "draft": True,
-                "maintainerCanModify": True,
-            }
-            for i, (branch, base, title) in enumerate(batch)
-        }
-        declarations = ", ".join(f"${alias}: CreatePullRequestInput!" for alias in variables)
-        mutations = " ".join(
-            f"{alias}: createPullRequest(input: ${alias}) {{ pullRequest {{ number url }} }}" for alias in variables
-        )
-        request = json.dumps({"query": f"mutation({declarations}) {{ {mutations} }}", "variables": variables})
-        raw = self.gh("api", "graphql", "--hostname", self.host, "--input", "-", input=request, partial_errors=errors)
-        response = parse_json(raw)
-        with suppress(StackError):
-            for error in optional_field(response, "errors", list) or []:
-                with suppress(StackError):
-                    message = optional_field(error, "message", str)
-                    if message and not any(message in existing for existing in errors):
-                        errors.append(message)
-        return optional_field(response, "data", dict) or {}
 
     def pull_request_fields(self, numbers: Iterable[int], fields: str) -> dict[int, object]:
         """{number: its pull request's fields, a JSON object or None if there's
