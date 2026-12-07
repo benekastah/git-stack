@@ -513,6 +513,33 @@ def test_prs_reports_the_failed_description_from_a_partial_batch(
     assert stack_section.START in body(gh, 3)
 
 
+def test_prs_requires_the_response_to_confirm_the_requested_pr(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    client.push(prs=True)
+    state = gh.load()
+    for pr in state["prs"]:
+        pr["body"] = "new description"
+    state["fail_edits"] = [2]
+    gh.save(state)
+    update = fake_gh.update_pull_requests
+
+    def return_wrong_pr(request: dict[str, Any], state: dict[str, Any]) -> str:
+        response = json.loads(update(request, state))
+        response["data"]["m1"] = response["data"]["m0"]
+        return json.dumps(response)
+
+    monkeypatch.setattr(fake_gh, "update_pull_requests", return_wrong_pr)
+
+    with pytest.raises(StackError, match="couldn't update descriptions for #2;"):
+        client.prs()
+
+    assert stack_section.START in body(gh, 1)
+    assert body(gh, 2) == "new description"
+    assert stack_section.START in body(gh, 3)
+
+
 @pytest.mark.parametrize(
     "payload",
     [

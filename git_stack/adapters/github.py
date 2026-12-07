@@ -1856,7 +1856,8 @@ class GitHubAdapter(GitAdapter):
         failed: list[int] = []
         errors: list[str] = []
         for number, write in writes.items():
-            if write.done and write.error is None and updates[number].base in (None, write.get().base):
+            result = write.get() if write.done and write.error is None else None
+            if result is not None and result.number == number and updates[number].base in (None, result.base):
                 yield number
                 continue
             failed.append(number)
