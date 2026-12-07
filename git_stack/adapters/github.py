@@ -14,11 +14,14 @@ from typing import Literal, Self
 
 from git_client.plan import ErrorBoundary, Map, Node, Plan, Value
 from git_client.plan.github import (
+    AddToStack,
+    CreateStack,
     GitHubQueries,
     GitHubQueryError,
     LandingPullRequest,
     ProtectedPullRequest,
     PullRequestPage,
+    Unstack,
     UpdatePullRequest,
 )
 from git_client.plan.github import PullRequest as LivePullRequest
@@ -400,8 +403,24 @@ class GitHubAdapter(GitAdapter):
         return result.stdout.decode("utf-8", "replace" if result.returncode else "strict").strip()
 
     def query_nodes(self) -> GitHubQueries:
-        """Build read nodes authenticated through this adapter's gh transport."""
-        return GitHubQueries(self.request_graphql, self.owner, self.name, host=self.host)
+        """The repository as py-git-client's GitHub nodes reach it, through this adapter's gh."""
+        return GitHubQueries(self.request_graphql, self.owner, self.name, host=self.host, rest=self.request_rest)
+
+    def request_rest(self, method: str, path: str, body: Mapping[str, object] | None) -> tuple[int, object]:
+        """Make a REST call through gh, answering GitHub's HTTP status (200 for any success, which
+        gh doesn't tell apart) and its decoded answer, with gh's error as its message on a failure."""
+        args = ("api", "--hostname", self.host, *(("-X", method) if method != "GET" else ()), path)
+        if body is not None:
+            args += ("--input", "-")
+        result = self.run_gh(args, None if body is None else json.dumps(body))
+        out = result.stdout.decode("utf-8", "replace").strip()
+        if not result.returncode:
+            return 200, parse_json(out) if out else None
+        error = result.stderr.decode("utf-8", "replace").strip()
+        status = re.search(r"\(HTTP (\d{3})\)", error)
+        if status is None:  # GitHub wasn't reached
+            raise StackError(f"gh {' '.join(args)} failed:\n{error}")
+        return int(status[1]), {"message": error}
 
     def request_graphql(self, query: str, variables: Mapping[str, object]) -> Mapping[str, object]:
         """Return the complete GraphQL envelope, including partial errors for the Plan."""
@@ -426,11 +445,15 @@ class GitHubAdapter(GitAdapter):
             return {**result, "errors": [{"message": "\n".join(errors)}]}
         return result
 
-    def execute_queries(self, plan: Plan, nodes: Iterable[Node[object]]) -> None:
-        # A failed repository check must not poison later checks on the shared Plan.
+    def execute_github(self, plan: Plan, nodes: Iterable[Node[object]]) -> ErrorBoundary:
+        """Execute GitHub nodes in plan, in an error boundary, so a failed check doesn't poison later
+        checks on a shared plan, and a plan executed again later doesn't make a failed write again."""
         boundary = plan.add(ErrorBoundary(nodes))
         self.git.execute_plan(plan)
-        for error in boundary.get().failed.values():
+        return boundary
+
+    def execute_queries(self, plan: Plan, nodes: Iterable[Node[object]]) -> None:
+        for error in self.execute_github(plan, nodes).get().failed.values():
             if isinstance(error, GitHubQueryError):
                 raise StackError(str(error)) from error
             raise error
@@ -1574,25 +1597,24 @@ class GitHubAdapter(GitAdapter):
             self.close_orphans(closures, edits={number: new_base})
             self.unstack(number, allowed, after_closures=True)
             return
-        found = parse_json(self.gh("api", "--hostname", self.host, f"{self.stacks_path()}?pull_request={number}"))
-        if not isinstance(found, list) or not found:
-            raise StackError(f"GitHub says #{number} is in a stack, but doesn't say which: {found!r}")
-        stack = field(found[0], "number", int)
+        github = self.query_nodes()
+        read = github.pull_request_stack(number)
+        self.execute_queries(self.git.plan(), [read])
+        found = read.get()
+        if found is None:
+            raise StackError(f"GitHub says #{number} is in a stack, but doesn't say which")
+        stack = found.number
         if stack != github_stack.number:
             raise StackError(f"#{number}'s GitHub stack changed while checking it; retry the command")
-        current = {field(pr, "number", int) for pr in field(found[0], "pull_requests", list)}
-        if current != {n for n, _ in github_stack.entries}:
+        if set(found.pull_requests) != {n for n, _ in github_stack.entries}:
             raise StackError(f"GitHub stack {stack} changed while checking it; retry the command")
         self.protect_edits({n: None for n, state in github_stack.entries if state is GitHubState.OPEN}, "unstack")
-        self.gh("api", "--hostname", self.host, "-X", "POST", f"{self.stacks_path()}/{stack}/unstack")
+        self.execute_queries(self.git.plan(), [Unstack(github, stack)])
         self.changes.append(
             f"GitHub stack {stack} was unstacked (once they're pushed, `git stack prs` links a linear stack's "
             "pull requests into one again; one that branches out is left unlinked, with description sections)"
         )
         self.core.emit(events.GitHubStackUnstacked(stack, number))
-
-    def stacks_path(self) -> str:
-        return f"repos/{self.owner}/{self.name}/stacks"
 
     def pull_request_template(self) -> str | None:
         """The repository's pull request template, as GitHub fills it in: from
@@ -1846,10 +1868,7 @@ class GitHubAdapter(GitAdapter):
         confirmed before raising for the rest: the changes before one that failed were made."""
         github = self.query_nodes()
         writes = {n: UpdatePullRequest(github, Value(u.live), base=u.base, body=u.body) for n, u in updates.items()}
-        plan = self.git.plan()
-        # In a boundary, so a command's plan executed again later doesn't make a failed write again.
-        plan.add(ErrorBoundary(writes.values()))
-        self.git.execute_plan(plan)
+        self.execute_github(self.git.plan(), writes.values())
         failed: list[int] = []
         errors: list[str] = []
         for number, write in writes.items():
@@ -2030,7 +2049,7 @@ class GitHubAdapter(GitAdapter):
             if dry_run:
                 self.core.emit(events.GitHubStackAddPlanned(stack.number, tuple(chain[len(bottom) :])))
                 return kept
-            return chain if self.stacks_api(f"/{stack.number}/add", chain[len(bottom) :], bottom) else kept
+            return chain if self.stacks_api(chain[len(bottom) :], bottom, stack=stack.number) else kept
         if dry_run and not found:
             self.core.emit(events.GitHubStackRebuildPlanned((), tuple(chain)))
             return []
@@ -2041,7 +2060,7 @@ class GitHubAdapter(GitAdapter):
                 list(found.values()), set(chain), [f"Link {', '.join(f'#{n}' for n in chain)} in a new stack"]
             )
             raise StackError(f"PR stack links need rebuilding.\n{hint}")
-        return chain if self._stack_creation_available and self.stacks_api("", chain) else []
+        return chain if self._stack_creation_available and self.stacks_api(chain) else []
 
     def rebuild_github_stack(self, chain: list[int], found: dict[int, GitHubStack], dry_run: bool) -> bool:
         """Unstack the stacks on GitHub found, {number: stack}, which don't fit
@@ -2058,7 +2077,7 @@ class GitHubAdapter(GitAdapter):
         for existing in found.values():
             representative = next(n for n, state in existing.entries if state is GitHubState.OPEN and n in allowed)
             self.unstack(representative, allowed, after_closures=bool(closures))
-        return self.stacks_api("", chain)
+        return self.stacks_api(chain)
 
     def github_stacks_enabled(self) -> bool:
         value = self.git.config_value(GITHUB_STACKS_SETTING)
@@ -2068,23 +2087,22 @@ class GitHubAdapter(GitAdapter):
             return value.lower() == "true"
         return self.git.config_bool(GITHUB_STACKS_SETTING) is not False
 
-    def stacks_api(self, path: str, numbers: list[int], existing: Iterable[int] = ()) -> bool:
-        """POST numbers to path in the repository's stacks API. Returns
-        False if the repository doesn't have stacked pull requests."""
+    def stacks_api(self, numbers: list[int], existing: Iterable[int] = (), *, stack: int | None = None) -> bool:
+        """Link numbers into a new stack on GitHub, or add them to the top of stack, which holds
+        existing. Returns False if the repository doesn't have stacked pull requests."""
         self.protect_edits(dict.fromkeys([*existing, *numbers]), "change the stack of")
-        args = ("api", "--hostname", self.host, "-X", "POST", f"{self.stacks_path()}{path}", "--input", "-")
-        result = self.run_gh(args, json.dumps({"pull_requests": numbers}))
-        if result.returncode == 0:
-            self.core.emit(events.GitHubStackLinked(tuple(numbers)))
-            return True
-        error = result.stderr.decode("utf-8", "replace")
-        if "(HTTP 404)" in error:
-            if not path:
-                self._stack_creation_available = False
+        github = self.query_nodes()
+        link = CreateStack(github, numbers) if stack is None else AddToStack(github, stack, numbers)
+        self.execute_github(self.git.plan(), [link])
+        if link.error is not None:
+            raise StackError(
+                f"linking {', '.join(f'#{n}' for n in numbers)} into a stack on GitHub failed:\n{link.error}"
+            )
+        if isinstance(link, CreateStack) and not link.get().linked:
+            self._stack_creation_available = False
             return False
-        raise StackError(
-            f"linking {', '.join(f'#{n}' for n in numbers)} into a stack on GitHub failed:\n{error.strip()}"
-        )
+        self.core.emit(events.GitHubStackLinked(tuple(numbers)))
+        return True
 
 
 def group_stack_section(branch: str, stacks: Stacks, prs: dict[str, PullRequest], merged: dict[int, int]) -> str:

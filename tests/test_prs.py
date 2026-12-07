@@ -642,6 +642,28 @@ def test_prs_adds_new_pull_requests_to_the_top_of_the_stack_on_github(
     assert gh.stacks() == [[1, 2, 3, 4]]
 
 
+def test_prs_fails_to_add_to_a_github_stack_that_has_gone(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh.enable_stacks()
+    repo.make_stack()
+    client.push()
+    client.prs()
+    client.branch("pr4")
+    repo.commit("c", "pr4\n", "pr4 c1")
+    client.push()
+    link_stack = fake_gh.link_stack
+
+    def unstack_first(path: str, numbers: list[int], state: dict[str, Any]) -> str:
+        state["stacks"] = []  # someone unstacked it since git-stack read it
+        return link_stack(path, numbers, state)
+
+    monkeypatch.setattr(fake_gh, "link_stack", unstack_first)
+
+    with pytest.raises(StackError, match=r"linking #4 into a stack on GitHub failed:\n.*HTTP 404"):
+        client.prs()
+
+
 @pytest.mark.parametrize("beside", [False, True], ids=["chain", "tree"])
 def test_rebuild_stack_adds_to_the_top_of_a_github_stack_that_fits(
     repo: Repo, gh: FakeGitHub, client: StackClient, emitted: list[events.Event], beside: bool

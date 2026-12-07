@@ -230,10 +230,14 @@ def link_stack(path: str, numbers: list[int], state: dict[str, Any]) -> str:
         # Like GitHub's, a stack's number is never reused.
         number = state.get("next_stack", 1000)
         state["next_stack"] = number + 1
-        state["stacks"].append({"number": number, "prs": numbers})
+        stack = {"number": number, "prs": numbers}
+        state["stacks"].append(stack)
     else:
-        next(stack for stack in state["stacks"] if stack["number"] == int(match.group(1)))["prs"].extend(numbers)
-    return json.dumps({"pull_requests": [{"number": n} for n in numbers]})
+        stack = next((stack for stack in state["stacks"] if stack["number"] == int(match.group(1))), None)
+        if stack is None:
+            raise GhError("gh: Not Found (HTTP 404)")
+        stack["prs"].extend(numbers)
+    return json.dumps({"number": stack["number"], "pull_requests": [{"number": n} for n in stack["prs"]]})
 
 
 def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]]) -> str:

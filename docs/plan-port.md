@@ -317,10 +317,11 @@ the count and is a commit of its own:
 - B (done). `record_pulled_tips`'s config writes in one execution (`GitClient.config_set_all`), after
   the push.
 - C. In py-git-client: GitHub write nodes through the transport `GitHubQueries` uses. Landed:
-  `UpdatePullRequest`, which retargets and descriptions use (`GitHubAdapter.update_pull_requests`,
-  still a plan execution per batch, in an `ErrorBoundary`). Asked: `CreatePullRequest` taking
-  `maintainerCanModify` and giving the `url` (`PullRequestStep.url` is in `--json`), a
-  `ClosePullRequest`, the stacks REST calls, and a read node for a selection of git-stack's own (below).
+  `UpdatePullRequest`, which retargets and descriptions use (`GitHubAdapter.update_pull_requests`),
+  and the stack nodes, which linking and unstacking use (`stacks_api`, `unstack`), each still a plan
+  execution per step, in an `ErrorBoundary`. Asked: `CreatePullRequest` taking `maintainerCanModify`
+  and giving the `url` (`PullRequestStep.url` is in `--json`), a `ClosePullRequest`, and a read node
+  for a selection of git-stack's own (below).
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
   their own step after it.
 
@@ -344,7 +345,7 @@ steps into `Map`s. What it took:
 
 Asked of py-git-client and done: equal nodes grouped whatever their identity; a node belonging to one
 plan; no retries but an explicit `Retry(body, on=...)` for the errors its caller names (git-stack
-retries nothing of its own yet); `UpdatePullRequest`. Still to come: the rest of the GitHub writes as
+retries nothing of its own yet); `UpdatePullRequest`; the stack nodes. Still to come: the rest of the GitHub writes as
 nodes (phase C); `Push`'s own dry run with per-destination results.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
@@ -371,9 +372,7 @@ as each conversion reaches it:
 
 1. *GitHub writes and reads as nodes.* Retargets and descriptions are `UpdatePullRequest` nodes.
    Draft creation waits on `CreatePullRequest` taking `maintainerCanModify` and giving the `url`;
-   closing orphans on a `ClosePullRequest`; the stacks REST calls (the `GET` of a pull request's
-   stack, and the `POST`s that create, add to and unstack one, 404 on creation being "no stacked pull
-   requests here") on a REST transport. And about ten of git-stack's GraphQL reads select what
+   closing orphans on a `ClosePullRequest`. The stacks REST calls are nodes. And about ten of git-stack's GraphQL reads select what
    `GitHubQueries` doesn't decode (live protection fields, `stack`, `baseChanges`, `body`, the
    viewer's open pull requests, `merged_heads`, `source_landings`), so they need a node for a
    selection the caller gives, with its decoder, batched as the other reads are. With those, push's

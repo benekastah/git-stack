@@ -35,8 +35,11 @@ same query checkpoint. The adapter checks the results before syncing writes or p
 A pull request's retarget or description change is py-git-client's `UpdatePullRequest`
 (`GitHubAdapter.update_pull_requests`), given the pull request as read with `LIVE_PR_FIELDS`
 beside the live protection check, in an error boundary as the push is; a batch's changes GitHub
-confirmed are recorded even where another failed. Draft creation, closing orphans and the stacks
-REST calls still run `gh` directly (docs/plan-port.md).
+confirmed are recorded even where another failed. GitHub's stacks of pull requests are py-git-client's
+stack nodes (`CreateStack`, `AddToStack`, `Unstack`, `pull_request_stack`) through the adapter's REST
+transport (`request_rest`, `gh api`); a repository without them answers creation with no stack, and
+any other refusal fails the command. Draft creation and closing orphans still run `gh` directly
+(docs/plan-port.md).
 
 ## Shape of the code
 
