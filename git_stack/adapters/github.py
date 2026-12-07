@@ -79,7 +79,7 @@ BASE_CHANGES = (
 STACKED_BASE_ERROR = "Cannot change the base branch because the pull request is part of a stack"
 # What py-git-client's UpdatePullRequest takes of the pull request it changes, read with the
 # live fields the change is checked against (see live_pull_request).
-LIVE_PR_FIELDS = "number state headRefName baseRefName isCrossRepository author { login } id"
+LIVE_PR_FIELDS = "number state headRefName baseRefName isCrossRepository author { login } id url"
 
 
 def parse_json(out: str) -> object:
@@ -134,6 +134,7 @@ def live_pull_request(data: object) -> LivePullRequest:
         fork=field(data, "isCrossRepository", bool),
         author=None if author is None else field(author, "login", str),
         id=field(data, "id", str),
+        url=field(data, "url", str),
     )
 
 

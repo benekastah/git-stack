@@ -50,7 +50,12 @@ def live_pull_request(number: int) -> bytes:
     """Pull request number of make_stack's stack, as GitHub answers a change to it."""
     base = "main" if number == 1 else f"pr{number - 1}"
     fields = {"number": number, "state": "OPEN", "headRefName": f"pr{number}", "baseRefName": base}
-    author = {"isCrossRepository": False, "author": {"login": "me"}, "id": f"PR_{number}"}
+    author = {
+        "isCrossRepository": False,
+        "author": {"login": "me"},
+        "id": f"PR_{number}",
+        "url": f"https://github.com/acme/widgets/pull/{number}",
+    }
     return json.dumps(fields | author).encode()
 
 
@@ -515,6 +520,9 @@ def test_prs_reports_the_failed_description_from_a_partial_batch(
         b"[]",
         # GitHub's answers to the first and last stand; the second it didn't answer.
         b'{"data":{"m0":{"pullRequest":%s},"m2":{"pullRequest":%s}},"errors":[null]}'
+        % (live_pull_request(1), live_pull_request(3)),
+        # And one it answered null, as GraphQL nulls a field whose resolver failed.
+        b'{"data":{"m0":{"pullRequest":%s},"m1":null,"m2":{"pullRequest":%s}},"errors":[null]}'
         % (live_pull_request(1), live_pull_request(3)),
     ],
 )
