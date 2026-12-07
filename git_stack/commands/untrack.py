@@ -31,7 +31,9 @@ def register(subparsers: Subparsers) -> None:
         help="branches to untrack, or globs of them (quote them, so the shell doesn't expand them); "
         "default: the current branch",
     )
-    add_delete_argument(p, help_text="delete the selected local branches, their remote branches, or both")
+    add_delete_argument(
+        p, help_text="delete the selected local branches, their remote branches, or both", default_to_local=True
+    )
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
     add_allow_shared_argument(p)
     add_pr_protection_arguments(p)

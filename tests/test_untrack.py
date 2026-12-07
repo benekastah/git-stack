@@ -55,13 +55,22 @@ def test_untrack_changes_nothing_if_a_branch_isnt_tracked(repo: Repo, client: St
     assert repo.config("pr1", "stackParent") == "main"
 
 
-@pytest.mark.parametrize("mode", ["local", "remote", "both"])
-def test_untrack_deletes_selected_unmerged_branch(repo: Repo, mode: str) -> None:
+@pytest.mark.parametrize(
+    ("options", "mode"),
+    [
+        (("--delete", "local"), "local"),
+        (("--delete", "remote"), "remote"),
+        (("--delete", "both"), "both"),
+        (("-d",), "local"),
+        (("--delete", "--", "pr3"), "local"),
+    ],
+)
+def test_untrack_deletes_selected_unmerged_branch(repo: Repo, options: tuple[str, ...], mode: str) -> None:
     repo.make_stack()
     repo.client.push()
     tip = repo.git("rev-parse", "pr3")
 
-    result = repo.stack("untrack", "--delete", mode)
+    result = repo.stack("untrack", *options)
 
     assert bool(repo.git("branch", "--list", "pr3")) == (mode == "remote")
     assert bool(repo.git("branch", "--list", "pr3", cwd=repo.origin)) == (mode == "local")

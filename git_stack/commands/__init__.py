@@ -104,5 +104,14 @@ def add_ignore_revert_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_delete_argument(parser: argparse.ArgumentParser, *, help_text: str = DELETE_HELP) -> None:
-    parser.add_argument("-d", "--delete", choices=[d.value for d in Delete], help=help_text)
+def add_delete_argument(
+    parser: argparse.ArgumentParser, *, help_text: str = DELETE_HELP, default_to_local: bool = False
+) -> None:
+    parser.add_argument(
+        "-d",
+        "--delete",
+        choices=[d.value for d in Delete],
+        nargs="?" if default_to_local else None,
+        const=Delete.LOCAL.value if default_to_local else None,
+        help=f"{help_text} (local if given without a value)" if default_to_local else help_text,
+    )

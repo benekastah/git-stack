@@ -472,7 +472,7 @@ git stack import -f --pr https://github.com/acme/widgets/pull/31
   can come out too old, and its next restack replays the parent's old commits;
   set it with `git stack track <parent> <branch> --base <sha>`.
 
-### `git stack untrack [<branch|glob>...] [-d local|remote|both] [--allow-shared] [--no-verify] [--force] [--prs]`
+### `git stack untrack [<branch|glob>...] [-d [local|remote|both]] [--allow-shared] [--no-verify] [--force] [--prs]`
 
 Stop tracking branches (default: the current one). By default, their local and
 remote refs are kept.
@@ -486,6 +486,7 @@ branches, since `sync` and `clean` untrack those for you.
 git stack untrack experiment
 git stack untrack old-poc old-poc-2
 git stack untrack 'spike-*'             # every tracked spike-* branch
+git stack untrack experiment -d
 git stack untrack --delete both experiment
 ```
 
@@ -496,7 +497,9 @@ git stack untrack --delete both experiment
   move its children down.
 - Nothing is untracked unless every selected branch is tracked.
 - `-d` / `--delete` deletes the selected local branches, their remote branches,
-  or both, even when they haven't merged. Local deletion requires selecting any
+  or both, even when they haven't merged. A bare `-d` or `--delete` means
+  `local`. Put branch names before the bare option, or after `--` as in
+  `git stack untrack -d -- experiment`. Local deletion requires selecting any
   tracked children too. Deleting the current branch requires a clean working
   tree and switches to the nearest surviving parent available in this worktree,
   or detaches at the deleted branch's tip.
@@ -881,7 +884,7 @@ commits are new work or old copies. Inspect the histories, then pass
 `--rewritten-upstream` to replay the unseen commits, or use
 `git stack push --prs --force` to explicitly replace the remote with local history.
 
-### `git stack clean [--remote <name>] [-n] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
+### `git stack clean [--remote <name>] [-n] [-d [local|remote|both]] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
 
 Fetch with `--prune`, fast-forward every stack's root, and stop tracking merged
 branches in every stack, moving their children onto their parent.
@@ -893,13 +896,15 @@ working on, use `sync`.
 
 ```sh
 git stack clean
-git stack clean -d local
+git stack clean -d
 git stack clean --dry-run -d both
 ```
 
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
-- `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
+- `-d` / `--delete` selects `local`, `remote`, or `both` as in `sync`. A bare
+  `-d` or `--delete` means `local`. `--no-verify` and `--ignore-revert` work as
+  for `sync`.
 - `-n` / `--dry-run` lists planned untracks and deletions, and any local
   trunks that can fast-forward to their recorded upstreams. The preview uses
   current local and remote-tracking refs, including those predicted trunk

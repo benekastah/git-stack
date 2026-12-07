@@ -54,16 +54,19 @@ def test_clean_rechecks_a_child_against_its_new_parent(repo: Repo, client: Stack
     assert repo.config("pr3", "stackParent") == "main"
 
 
-def test_clean_delete_both_deletes_merged_branch(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize(("options", "delete_remote"), [(("-d",), False), (("-d", "both"), True)])
+def test_clean_deletes_merged_branch(
+    repo: Repo, client: StackClient, options: tuple[str, ...], delete_remote: bool
+) -> None:
     repo.make_stack()
     client.push()
     repo.merge_on_forge("pr1", delete_branch=False)
     repo.git("switch", "--quiet", "pr1")
 
-    client.clean(delete=Delete.BOTH)
+    repo.stack("clean", *options)
 
     assert repo.git("branch", "--list", "pr1") == ""
-    assert repo.git("branch", "--list", "pr1", cwd=repo.origin) == ""
+    assert bool(repo.git("branch", "--list", "pr1", cwd=repo.origin)) is not delete_remote
     assert repo.git("branch", "--show-current") == "pr2"
 
 

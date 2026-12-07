@@ -689,7 +689,7 @@ the parent was rebased and force\-pushed from another machine), the
 child\(aqs base can come out too old, and its next restack replays the
 parent\(aqs old commits; set it with
 \f[CR]git stack track <parent> <branch> \-\-base <sha>\f[R].
-.SS \f[CR]git stack untrack [<branch|glob>...] [\-d local|remote|both] [\-\-allow\-shared] [\-\-no\-verify] [\-\-force] [\-\-prs]\f[R]
+.SS \f[CR]git stack untrack [<branch|glob>...] [\-d [local|remote|both]] [\-\-allow\-shared] [\-\-no\-verify] [\-\-force] [\-\-prs]\f[R]
 Stop tracking branches (default: the current one).
 By default, their local and remote refs are kept.
 .PP
@@ -704,6 +704,7 @@ You don\(aqt need it for merged branches, since \f[CR]sync\f[R] and
 git stack untrack experiment
 git stack untrack old\-poc old\-poc\-2
 git stack untrack \(aqspike\-*\(aq             \f[I]# every tracked spike\-* branch\f[R]
+git stack untrack experiment \-d
 git stack untrack \-\-delete both experiment
 .EE
 .IP \(bu 2
@@ -721,6 +722,9 @@ Nothing is untracked unless every selected branch is tracked.
 \f[CR]\-d\f[R] / \f[CR]\-\-delete\f[R] deletes the selected local
 branches, their remote branches, or both, even when they haven\(aqt
 merged.
+A bare \f[CR]\-d\f[R] or \f[CR]\-\-delete\f[R] means \f[CR]local\f[R].
+Put branch names before the bare option, or after \f[CR]\-\-\f[R] as in
+\f[CR]git stack untrack \-d \-\- experiment\f[R].
 Local deletion requires selecting any tracked children too.
 Deleting the current branch requires a clean working tree and switches
 to the nearest surviving parent available in this worktree, or detaches
@@ -1236,7 +1240,7 @@ Inspect the histories, then pass \f[CR]\-\-rewritten\-upstream\f[R] to
 replay the unseen commits, or use
 \f[CR]git stack push \-\-prs \-\-force\f[R] to explicitly replace the
 remote with local history.
-.SS \f[CR]git stack clean [\-\-remote <name>] [\-n] [\-d local|remote|both] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-force]\f[R]
+.SS \f[CR]git stack clean [\-\-remote <name>] [\-n] [\-d [local|remote|both]] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-force]\f[R]
 Fetch with \f[CR]\-\-prune\f[R], fast\-forward every stack\(aqs root,
 and stop tracking merged branches in every stack, moving their children
 onto their parent.
@@ -1249,7 +1253,7 @@ For the stack you\(aqre working on, use \f[CR]sync\f[R].
 .IP
 .EX
 git stack clean
-git stack clean \-d local
+git stack clean \-d
 git stack clean \-\-dry\-run \-d both
 .EE
 .IP \(bu 2
@@ -1257,8 +1261,11 @@ Nothing is restacked, so there are no conflicts.
 The children are rebased the next time you \f[CR]sync\f[R] or
 \f[CR]restack\f[R] their stack.
 .IP \(bu 2
-\f[CR]\-d\f[R], \f[CR]\-\-no\-verify\f[R] and
-\f[CR]\-\-ignore\-revert\f[R] work as for \f[CR]sync\f[R].
+\f[CR]\-d\f[R] / \f[CR]\-\-delete\f[R] selects \f[CR]local\f[R],
+\f[CR]remote\f[R], or \f[CR]both\f[R] as in \f[CR]sync\f[R].
+A bare \f[CR]\-d\f[R] or \f[CR]\-\-delete\f[R] means \f[CR]local\f[R].
+\f[CR]\-\-no\-verify\f[R] and \f[CR]\-\-ignore\-revert\f[R] work as for
+\f[CR]sync\f[R].
 .IP \(bu 2
 \f[CR]\-n\f[R] / \f[CR]\-\-dry\-run\f[R] lists planned untracks and
 deletions, and any local trunks that can fast\-forward to their recorded
