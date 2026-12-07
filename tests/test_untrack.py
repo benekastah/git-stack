@@ -216,3 +216,15 @@ def test_untrack_keeps_local_tip_moved_by_pre_push_hook(repo: Repo) -> None:
 
     repo.stack("untrack", "-d", "both", "pr3")
     assert repo.git("branch", "--list", "pr3") == ""
+
+
+def test_untrack_keeps_local_tip_moved_by_post_checkout_hook(repo: Repo) -> None:
+    repo.make_stack()
+    moved = repo.git("rev-parse", "main")
+    repo.add_hook(repo.path, "post-checkout", f"#!/bin/sh\ngit update-ref refs/heads/pr3 {moved}\n")
+
+    result = repo.stack("untrack", "-d", "local", expect_success=False)
+
+    assert "pr3 changed during untrack" in result.stderr
+    assert repo.git("rev-parse", "pr3") == moved
+    assert repo.config("pr3", "stackParent") == "pr2"

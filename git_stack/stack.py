@@ -1054,8 +1054,8 @@ class StackClient(StackCore):
 
     def delete_untracked_local_branch(self, branch: str, stacks: Stacks, tips: Mapping[str, str]) -> None:
         git = self.git
-        if git.rev(f"refs/heads/{branch}") != tips[branch]:
-            raise StackError(f"{branch} changed during untrack; rerun untrack to check it again")
+        tip = tips[branch]
+        self.ensure_untrack_tip(branch, tip)
         if branch == git.current_branch():
             target = next(
                 (
@@ -1065,10 +1065,17 @@ class StackClient(StackCore):
                 ),
                 None,
             )
-            tip = git.delete_branch(branch, switch_to=target, detach_at=tips[branch] if target is None else None)
-        else:
-            tip = git.delete_branch(branch)
-        self.emit(events.LocalBranchDeleted(branch, tip))
+            if target is None:
+                git.detach(tip)
+            else:
+                git.switch(target)
+            # A post-checkout hook can update the branch we just left.
+            self.ensure_untrack_tip(branch, tip)
+        self.emit(events.LocalBranchDeleted(branch, git.delete_branch(branch)))
+
+    def ensure_untrack_tip(self, branch: str, tip: str) -> None:
+        if self.git.rev(f"refs/heads/{branch}") != tip:
+            raise StackError(f"{branch} changed during untrack; rerun untrack to check it again")
 
     @exclusive
     def rename(self, new: str, old: str | None = None) -> Renamed:
