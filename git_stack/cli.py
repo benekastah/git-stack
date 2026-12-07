@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None, stack: StackClient | None = None) -> int
         parser.error("argument -q/--quiet: not allowed with argument --json")
     pr_access_enabled = (
         args.command in {"import", "autocreate", "pr", "prs", "push", "sync"}
-        or (args.command == "clean" and getattr(args, "delete", None) in ("remote", "both"))
+        or (args.command in {"clean", "untrack"} and getattr(args, "delete", None) in ("remote", "both"))
         or getattr(args, "prs", False)
     )
     access = GitHubAccess.REQUIRED_OPT_IN

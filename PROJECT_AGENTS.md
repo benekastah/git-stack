@@ -25,8 +25,8 @@ command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 ## GitHub access
 
-GitHub-backed `push`, `sync`, and remote `clean` consult live PR state before
-changing refs. Other commands access GitHub only with `--prs` or when they are
+GitHub-backed `push`, `sync`, and remote deletions by `clean` or `untrack`
+consult live PR state before changing refs. Other commands access GitHub only with `--prs` or when they are
 GitHub-specific. The Git adapter never starts `gh`. Protected writes require
 `--force`, and tests must cover approved and queued PRs and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
@@ -109,6 +109,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   `StackCore.stacks()` reads it, a command changes it in memory, and
   `StackCore.save()` writes only what changed. Walk and change the tree through
   it rather than with a `{branch: parent}` map of your own.
+  Explicit local deletion by `untrack` requires selecting the children and
+  applies the selection child-first. A merged removal can reparent children.
 - `git_stack/integrations.py` keeps integration roots out of `Stacks`. Its branch config
   records exact tips, merge evidence, build inputs and pending publication. Group
   integrations also record the group selector and resolve its current leaves at refresh.

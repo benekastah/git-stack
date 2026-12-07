@@ -119,7 +119,7 @@ class Settlement:
 
 @dataclass(frozen=True)
 class RemoteDeletion:
-    """A merged branch's upstream and the tip a delete is allowed to remove."""
+    """An upstream branch and the tip a delete is allowed to remove."""
 
     remote: str
     ref: str
@@ -153,8 +153,7 @@ class MergedRemoval:
 
 
 class Delete(enum.Enum):
-    """What sync and clean delete of a merged branch besides untracking it,
-    as -d says. Values are what -d takes."""
+    """What to delete besides untracking a branch. Values are what -d takes."""
 
     LOCAL = "local"
     REMOTE = "remote"
@@ -1430,7 +1429,7 @@ class StackCore:
         if (deletion := removal.remote_deletion) is not None:
             if check_delete is not None and defer is None:
                 check_delete(deletion)
-            if not self.delete_merged_upstream(branch, deletion, no_verify, defer):
+            if not self.delete_upstream(branch, deletion, no_verify, defer):
                 return False
         self.finish_merged_removal(branch, stacks, removal)
         return True
@@ -1454,23 +1453,30 @@ class StackCore:
         remote = git.remote_branch(branch)
         if remote is None or (not allow_different_upstream and not git.tracks_same_name(branch, remote[0])):
             return MergedRemoval(delete_local)
-        remote_name, ref, tip = remote
+        remote_name, ref, _ = remote
         root = stacks.root(branch)
         root_ref = f"refs/heads/{git.remote_branch_name(root, remote_name)}"
         if ref == root_ref or (remote_name, ref) in protected_refs:
             return MergedRemoval(delete_local)
         if delete is not None and delete.deletes_remote:
-            defaults = git.push_default_branches(remote_name)
-            if defaults is None:
-                upstream = git.upstream_name(branch)
-                raise StackError(f"can't determine {remote_name}'s default branch; refusing to delete {upstream}")
-            if ref.removeprefix("refs/heads/") in defaults:
-                return MergedRemoval(delete_local)
-            children = tuple((child, git.remote_branch_name(child, remote_name)) for child in stacks.children(branch))
-            return MergedRemoval(delete_local, RemoteDeletion(remote_name, ref, tip, children))
+            return MergedRemoval(delete_local, self.prepare_remote_deletion(branch, stacks, remote))
         return MergedRemoval(
             delete_local, kept_upstream=(git.upstream_name(branch), remote_name, ref.removeprefix("refs/heads/"))
         )
+
+    def prepare_remote_deletion(
+        self, branch: str, stacks: Stacks, upstream: tuple[str, str, str]
+    ) -> RemoteDeletion | None:
+        """Pin the deletion to its observed tip, keeping any destination's default branch."""
+        remote, ref, tip = upstream
+        defaults = self.git.push_default_branches(remote)
+        if defaults is None:
+            upstream_name = self.git.upstream_name(branch)
+            raise StackError(f"can't determine {remote}'s default branch; refusing to delete {upstream_name}")
+        if ref.removeprefix("refs/heads/") in defaults:
+            return None
+        children = tuple((child, self.git.remote_branch_name(child, remote)) for child in stacks.children(branch))
+        return RemoteDeletion(remote, ref, tip, children)
 
     def finish_merged_removal(
         self, branch: str, stacks: Stacks, removal: MergedRemoval, *, deleted_tip: str | None = None
@@ -1482,8 +1488,12 @@ class StackCore:
         if removal.kept_upstream is not None:
             self.emit(events.RemoteBranchKept(*removal.kept_upstream))
 
-    def delete_merged_upstream(
-        self, branch: str, deletion: RemoteDeletion, no_verify: bool, defer: Callable[[RemoteDeletion], None] | None
+    def delete_upstream(
+        self,
+        branch: str,
+        deletion: RemoteDeletion,
+        no_verify: bool,
+        defer: Callable[[RemoteDeletion], None] | None = None,
     ) -> bool:
         """Queue a deletion for an atomic sync push, or delete it now."""
         if defer is not None:

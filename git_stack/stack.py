@@ -944,14 +944,19 @@ class StackClient(StackCore):
             raise StackError(f"{name!r} can't be a group name: it can't be empty, or have spaces in it")
 
     @exclusive
-    def untrack(self, branches: Iterable[str] = ()) -> list[Untracked]:
-        """Stop tracking branches (default: the current branch), each a branch
-        or a glob (see matching), leaving the branches themselves alone.
-        Branches stacked on them stay on them. Returns an Untracked for each
-        branch.
+    def untrack(
+        self,
+        branches: Iterable[str] = (),
+        *,
+        delete: Delete | None = None,
+        allow_shared: bool = False,
+        no_verify: bool = False,
+        protection: PRProtection = DEFAULT_PR_PROTECTION,
+    ) -> list[Untracked]:
+        """Stop tracking selected branches, optionally deleting them even if unmerged.
 
-        Nothing is untracked unless every branch is tracked, so a bad argument
-        doesn't leave some of them untracked.
+        Resolve every selector before changing anything. Children stay on their
+        parent unless selected too, so local deletion requires selecting them.
         """
         self.ensure_no_operation_in_progress()
         self.settle_all()
@@ -959,15 +964,111 @@ class StackClient(StackCore):
         selectors = list(branches) or [
             self.current_stacked_branch(stacks, "untrack", hint="name the branches to untrack")
         ]
-        branches = [branch for selector in selectors for branch in self.matching(selector, stacks)]
-        # Children untracked along with their parent aren't still stacked on it.
+        selected = dict.fromkeys(branch for selector in selectors for branch in self.matching(selector, stacks))
         untracked = [
-            Untracked(branch, tuple(child for child in stacks.children(branch) if child not in branches))
-            for branch in dict.fromkeys(branches)
+            Untracked(branch, tuple(child for child in stacks.children(branch) if child not in selected))
+            for branch in selected
         ]
-        stacks.untrack(branches)
-        self.save(stacks)
+        if delete is None:
+            stacks.untrack(selected)
+            self.save(stacks)
+        else:
+            self.ensure_owned(selected, stacks, allow_shared, "untrack")
+            self.delete_selected_branches(untracked, stacks, delete, no_verify, protection)
         return untracked
+
+    def delete_selected_branches(
+        self,
+        selected: list[Untracked],
+        stacks: Stacks,
+        delete: Delete,
+        no_verify: bool,
+        protection: PRProtection,
+    ) -> None:
+        git = self.git
+        tips = {item.branch: git.tip(item.branch) for item in selected}
+        if delete.deletes_local:
+            self.check_untrack_local_deletions(selected)
+        deletions: dict[str, RemoteDeletion] = {}
+        if delete.deletes_remote:
+            protected = self.integration_deletion_refs(delete, stacks.roots(), DEFAULT_REMOTE)
+            for branch in tips:
+                if (deletion := self.prepare_untrack_upstream(branch, stacks, protected)) is not None:
+                    adapter = make_adapter(self, deletion.remote, fetch=False, allow_local_remote=True)
+                    self.protect_deletion(deletion, adapter, protection, deletion.remote)
+                    deletions[branch] = deletion
+
+        # A partial failure must leave surviving children with their parents.
+        order = reversed(stacks.in_order()) if delete.deletes_local else iter(tips)
+        integrations = Integrations(self)
+        git.forget_snapshot()
+        for branch in order:
+            if branch not in tips:
+                continue
+            deletion = deletions.get(branch)
+            if delete.deletes_local:
+                integrations.check_unselected_source_deletion(branch, DEFAULT_REMOTE, True)
+            if deletion is not None and not self.delete_upstream(branch, deletion, no_verify):
+                raise StackError(f"{branch} is still tracked because its remote deletion failed")
+            if delete.deletes_local:
+                self.delete_untracked_local_branch(branch, stacks, tips)
+            stacks.untrack([branch])
+            self.save(stacks)
+
+    def check_untrack_local_deletions(self, selected: list[Untracked]) -> None:
+        git = self.git
+        current = git.current_branch()
+        for item in selected:
+            branch = item.branch
+            if item.children:
+                child = item.children[0]
+                raise StackError(
+                    f"can't delete {branch}: {child} is still stacked on {branch}; select its children too "
+                    "or restack them first"
+                )
+            if (path := git.other_worktree_of(branch)) is not None:
+                raise StackError(f"can't delete {branch}: it's checked out in {path}")
+            if branch == current:
+                self.ensure_clean_worktree()
+
+    def prepare_untrack_upstream(
+        self, branch: str, stacks: Stacks, protected: frozenset[tuple[str, str]]
+    ) -> RemoteDeletion | None:
+        git = self.git
+        remote = git.config_get(branch, "remote")
+        if not remote or remote == "." or not git.config_get(branch, "merge"):
+            return None
+        if not git.tracks_same_name(branch, remote):
+            raise StackError(f"can't delete {branch}'s upstream: it tracks a branch with a different name")
+        ref = f"refs/heads/{branch}"
+        if (upstream := git.remote_branch(branch)) is None:
+            urls = git.push_urls(remote)
+            if not urls or any(git.remote_heads(url, [ref]) for url in urls):
+                raise StackError(f"can't delete {remote}/{branch} without a local tracking tip; fetch {remote} first")
+            return None
+        if (remote, ref) in protected or any(git.remote_branch_name(root, remote) == branch for root in stacks.roots()):
+            raise StackError(f"can't delete {remote}/{branch}: it is used by a stack or integration")
+        if (deletion := self.prepare_remote_deletion(branch, stacks, upstream)) is None:
+            raise StackError(f"can't delete {remote}/{branch}: it is a default branch")
+        return deletion
+
+    def delete_untracked_local_branch(self, branch: str, stacks: Stacks, tips: Mapping[str, str]) -> None:
+        git = self.git
+        if git.rev(f"refs/heads/{branch}") != tips[branch]:
+            raise StackError(f"{branch} changed during untrack; rerun untrack to check it again")
+        if branch == git.current_branch():
+            target = next(
+                (
+                    parent
+                    for parent in stacks.ancestry(branch)[1:]
+                    if parent not in tips and git.local_branch_exists(parent) and git.other_worktree_of(parent) is None
+                ),
+                None,
+            )
+            tip = git.delete_branch(branch, switch_to=target, detach_at=tips[branch] if target is None else None)
+        else:
+            tip = git.delete_branch(branch)
+        self.emit(events.LocalBranchDeleted(branch, tip))
 
     @exclusive
     def rename(self, new: str, old: str | None = None) -> Renamed:
@@ -3207,7 +3308,7 @@ class StackClient(StackCore):
                     pending[checked] = removal
                     continue
                 flush()
-                if deletion is None or self.delete_merged_upstream(branch, deletion, no_verify, None):
+                if deletion is None or self.delete_upstream(branch, deletion, no_verify):
                     self.ensure_clean_branch_unchanged(checked)
                     self.finish_merged_removal(branch, stacks, removal)
                     if branch == original:

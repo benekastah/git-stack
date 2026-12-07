@@ -689,9 +689,9 @@ the parent was rebased and force\-pushed from another machine), the
 child\(aqs base can come out too old, and its next restack replays the
 parent\(aqs old commits; set it with
 \f[CR]git stack track <parent> <branch> \-\-base <sha>\f[R].
-.SS \f[CR]git stack untrack [<branch|glob>...]\f[R]
-Stop tracking branches (default: the current one), without deleting them
-or changing their commits.
+.SS \f[CR]git stack untrack [<branch|glob>...] [\-d local|remote|both] [\-\-allow\-shared] [\-\-no\-verify] [\-\-force] [\-\-prs]\f[R]
+Stop tracking branches (default: the current one).
+By default, their local and remote refs are kept.
 .PP
 \f[B]When would I use it?\f[R] When you want git\-stack to stop managing
 a branch but keep it around: a long\-lived branch you don\(aqt want
@@ -704,6 +704,7 @@ You don\(aqt need it for merged branches, since \f[CR]sync\f[R] and
 git stack untrack experiment
 git stack untrack old\-poc old\-poc\-2
 git stack untrack \(aqspike\-*\(aq             \f[I]# every tracked spike\-* branch\f[R]
+git stack untrack \-\-delete both experiment
 .EE
 .IP \(bu 2
 Branches stacked on it stay on it, so it becomes the root of their
@@ -715,7 +716,26 @@ To move them elsewhere, switch to each and run
 To stop tracking a branch that was merged, use \f[CR]sync\f[R] or
 \f[CR]clean\f[R], which also move its children down.
 .IP \(bu 2
-Nothing is untracked unless every branch is tracked.
+Nothing is untracked unless every selected branch is tracked.
+.IP \(bu 2
+\f[CR]\-d\f[R] / \f[CR]\-\-delete\f[R] deletes the selected local
+branches, their remote branches, or both, even when they haven\(aqt
+merged.
+Local deletion requires selecting any tracked children too.
+Deleting the current branch requires a clean working tree and switches
+to the nearest surviving parent available in this worktree, or detaches
+at the deleted branch\(aqs tip.
+.IP \(bu 2
+Remote deletion uses the branch\(aqs same\-named configured upstream and
+a lease based on the local remote\-tracking tip.
+Default branches and stack or integration roots are protected.
+If the push fails, the branch stays tracked.
+.IP \(bu 2
+Use \f[CR]\-\-allow\-shared\f[R] to delete a branch in a shared stack,
+\f[CR]\-\-no\-verify\f[R] to skip the pre\-push hook, or
+\f[CR]\-\-force\f[R] to override PR protection.
+\f[CR]\-\-prs\f[R] also enables GitHub landing evidence for local
+deletion of a fixed integration source.
 .SS \f[CR]git stack rename [<old>] <new>\f[R]
 Rename a branch (default: the current one) and keep the branches stacked
 on it on it.
@@ -1263,11 +1283,12 @@ which \f[CR]clean\f[R] fast\-forwards, or, with \f[CR]\-d local\f[R] or
 \f[CR]\-d both\f[R], on a tracked branch, which it could delete.
 .SS Protecting open pull requests
 When using the GitHub adapter, \f[CR]push\f[R], \f[CR]sync\f[R], and
-remote \f[CR]clean\f[R] check PRs before updating or deleting their head
-or base branches.
-Changes affecting approved or queued PRs require \f[CR]\-\-force\f[R];
-the error identifies the PRs.
-\f[CR]\-\-prs\f[R] also opens or updates PRs.
+remote deletions by \f[CR]clean\f[R] or \f[CR]untrack\f[R] check PRs
+before updating or deleting their head or base branches.
+Changes affecting approved or queued PRs require \f[CR]\-\-force\f[R],
+and the error identifies the PRs.
+With \f[CR]push\f[R] and \f[CR]sync\f[R], \f[CR]\-\-prs\f[R] also opens
+or updates PRs.
 \f[CR]\-\-force\f[R] with PR management permits a necessary stack
 rebuild, including closing eligible blocking drafts.
 Git leases still protect against concurrent branch updates.
@@ -1840,6 +1861,9 @@ For example, \f[CR]untracked\f[R] (a merged branch was untracked) has
 the merged \f[CR]branch\f[R], the \f[CR]parent\f[R] its
 \f[CR]children\f[R] were moved onto, and \f[CR]deleted_tip\f[R], the
 commit the branch pointed at if it was deleted, or \f[CR]null\f[R].
+An explicit local deletion by \f[CR]untrack\f[R] emits
+\f[CR]local\-branch\-deleted\f[R] with the \f[CR]branch\f[R] and its
+former \f[CR]tip\f[R].
 .IP \(bu 2
 The last line\(aqs \f[CR]type\f[R] is \f[CR]result\f[R], with what the
 command did (see below), and \f[CR]events\f[R]: everything that happened

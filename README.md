@@ -472,10 +472,10 @@ git stack import -f --pr https://github.com/acme/widgets/pull/31
   can come out too old, and its next restack replays the parent's old commits;
   set it with `git stack track <parent> <branch> --base <sha>`.
 
-### `git stack untrack [<branch|glob>...]`
+### `git stack untrack [<branch|glob>...] [-d local|remote|both] [--allow-shared] [--no-verify] [--force] [--prs]`
 
-Stop tracking branches (default: the current one), without deleting them or
-changing their commits.
+Stop tracking branches (default: the current one). By default, their local and
+remote refs are kept.
 
 **When would I use it?** When you want git-stack to stop managing a branch but
 keep it around: a long-lived branch you don't want `sync` to rebase, or a pull
@@ -486,6 +486,7 @@ branches, since `sync` and `clean` untrack those for you.
 git stack untrack experiment
 git stack untrack old-poc old-poc-2
 git stack untrack 'spike-*'             # every tracked spike-* branch
+git stack untrack --delete both experiment
 ```
 
 - Branches stacked on it stay on it, so it becomes the root of their stack,
@@ -493,7 +494,19 @@ git stack untrack 'spike-*'             # every tracked spike-* branch
   them elsewhere, switch to each and run `git stack restack --onto <parent>`.
 - To stop tracking a branch that was merged, use `sync` or `clean`, which also
   move its children down.
-- Nothing is untracked unless every branch is tracked.
+- Nothing is untracked unless every selected branch is tracked.
+- `-d` / `--delete` deletes the selected local branches, their remote branches,
+  or both, even when they haven't merged. Local deletion requires selecting any
+  tracked children too. Deleting the current branch requires a clean working
+  tree and switches to the nearest surviving parent available in this worktree,
+  or detaches at the deleted branch's tip.
+- Remote deletion uses the branch's same-named configured upstream and a lease
+  based on the local remote-tracking tip. Default branches and stack or
+  integration roots are protected. If the push fails, the branch stays tracked.
+- Use `--allow-shared` to delete a branch in a shared stack, `--no-verify` to skip
+  the pre-push hook, or `--force` to override [PR protection](#protecting-open-pull-requests).
+  `--prs` also enables GitHub landing evidence for local deletion of a fixed
+  integration source.
 
 ### `git stack rename [<old>] <new>`
 
@@ -904,10 +917,11 @@ git stack clean --dry-run -d both
 
 #### Protecting open pull requests
 
-When using the GitHub adapter, `push`, `sync`, and remote `clean` check PRs
-before updating or deleting their head or base branches. Changes affecting
-approved or queued PRs require `--force`; the error identifies the PRs.
-`--prs` also opens or updates PRs. `--force` with PR management permits a
+When using the GitHub adapter, `push`, `sync`, and remote deletions by `clean`
+or `untrack` check PRs before updating or deleting their head or base branches.
+Changes affecting approved or queued PRs require `--force`, and the error
+identifies the PRs. With `push` and `sync`, `--prs` also opens or updates PRs.
+`--force` with PR management permits a
 necessary stack rebuild, including closing eligible blocking drafts. Git
 leases still protect against concurrent branch updates.
 
@@ -1356,7 +1370,8 @@ git stack parent --json
   whether it's a `warning`, and fields that depend on its type. For example,
   `untracked` (a merged branch was untracked) has the merged `branch`, the
   `parent` its `children` were moved onto, and `deleted_tip`, the commit the
-  branch pointed at if it was deleted, or `null`.
+  branch pointed at if it was deleted, or `null`. An explicit local deletion by
+  `untrack` emits `local-branch-deleted` with the `branch` and its former `tip`.
 - The last line's `type` is `result`, with what the command did (see below),
   and `events`: everything that happened again, so a script that only reads
   the last line has all of it. If the command fails, the last line is

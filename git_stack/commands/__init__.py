@@ -104,5 +104,5 @@ def add_ignore_revert_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_delete_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("-d", "--delete", choices=[d.value for d in Delete], help=DELETE_HELP)
+def add_delete_argument(parser: argparse.ArgumentParser, *, help_text: str = DELETE_HELP) -> None:
+    parser.add_argument("-d", "--delete", choices=[d.value for d in Delete], help=help_text)
