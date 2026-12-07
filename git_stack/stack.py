@@ -63,6 +63,7 @@ from git_stack.push_repair import (
 from git_stack.stacks import Ownership, Stacks
 
 DEFAULT_PR_PROTECTION = PRProtection()
+MAX_PR_DEPTH_SETTING = "stack.maxPrDepth"
 
 
 def exclusive[Client: StackCore, **Params, Result](
@@ -274,6 +275,7 @@ class PullRequestAction(enum.Enum):
     OPEN = "open"
     EXISTS = "exists"  # it already has a pull request, open or merged
     NO_COMMITS = "no-commits"  # GitHub won't open a pull request without changes
+    DEPTH_LIMIT = "depth-limit"
 
 
 @dataclass(frozen=True)
@@ -3937,9 +3939,52 @@ class StackClient(StackCore):
             *(repair.command(program) for repair in repairs),
         ]
 
-    def protect_pr_opening(self, branches: list[str], stacks: Stacks, adapter: GitHubAdapter) -> None:
+    def branches_for_new_prs(
+        self, branches: Iterable[str], stacks: Stacks, prs: Mapping[str, PullRequest]
+    ) -> Iterable[str]:
+        """Branches without a PR that have their own commits."""
+        return (b for b in branches if b not in prs and self.git.tip(b) != self.recorded_base(b, stacks.parent(b)))
+
+    def deferred_pull_requests(self, branches: list[str], stacks: Stacks, prs: Mapping[str, PullRequest]) -> set[str]:
+        """Drafts that would add a PR to a path already at its open PR limit."""
+        setting = self.git.config_value(MAX_PR_DEPTH_SETTING)
+        if setting is None:
+            return set()
+        try:
+            limit = int(setting)
+        except ValueError:
+            limit = -1
+        if limit < 0:
+            raise StackError(f"{MAX_PR_DEPTH_SETTING} must be a non-negative integer")
+
+        candidates = set(self.branches_for_new_prs(branches, stacks, prs))
+        existing = {branch for branch, pr in prs.items() if pr.state is GitHubState.OPEN}
+        bottoms = dict.fromkeys(stacks.bottom(branch) for branch in branches)
+        order = [branch for bottom in bottoms for branch in stacks.stack_of(bottom, groups=False)]
+        # Reserve room for the open PRs on the deepest path below each branch, including
+        # PRs opened out of order or before the limit was set.
+        below: dict[str, int] = {}
+        for branch in reversed(order):
+            parent = stacks.parent(branch)
+            below[parent] = max(below.get(parent, 0), below.get(branch, 0) + (branch in existing))
+
+        deferred: set[str] = set()
+        depth: dict[str, int] = {}
+        for branch in order:
+            count = depth.get(stacks.parent(branch), 0) + (branch in existing)
+            if branch in candidates:
+                if count + below.get(branch, 0) < limit:
+                    count += 1
+                else:
+                    deferred.add(branch)
+            depth[branch] = count
+        return deferred
+
+    def protect_pr_opening(
+        self, branches: list[str], stacks: Stacks, adapter: GitHubAdapter, *, deferred: set[str]
+    ) -> None:
         prs = adapter.pull_requests()
-        opening = (b for b in branches if b not in prs and self.git.tip(b) != self.recorded_base(b, stacks.parent(b)))
+        opening = self.branches_for_new_prs((b for b in branches if b not in deferred), stacks, prs)
         adapter.protect_pr_opening(branches, opening, stacks)
 
     def protect_push(
@@ -4055,6 +4100,12 @@ class StackClient(StackCore):
                 )
             except StackError as error:
                 problems.append(str(error))
+            deferred: set[str] = set()
+            if opening and isinstance(adapter, GitHubAdapter):
+                try:
+                    deferred = self.deferred_pull_requests(branches, stacks, adapter.pull_requests())
+                except StackError as error:
+                    problems.append(str(error))
             if opening and not rebuild_stack and isinstance(adapter, GitHubAdapter):
                 try:
                     adapter.update_stack_sections(
@@ -4062,6 +4113,7 @@ class StackClient(StackCore):
                         stacks,
                         rebuild_stack=False,
                         dry_run=True,
+                        deferred=deferred,
                     )
                 except StackError as error:
                     problems.append(str(error))
@@ -4071,7 +4123,7 @@ class StackClient(StackCore):
                 problems.append(str(error))
             if opening and isinstance(adapter, GitHubAdapter):
                 try:
-                    self.protect_pr_opening(branches, stacks, adapter)
+                    self.protect_pr_opening(branches, stacks, adapter, deferred=deferred)
                 except StackError as error:
                     problems.append(str(error))
             if problems:
@@ -4293,15 +4345,16 @@ class StackClient(StackCore):
         git = self.git
         self.ensure_on_remote(branches, sorted({stacks.root(b) for b in branches}), remote)
         prs = adapter.pull_requests()
+        deferred = self.deferred_pull_requests(branches, stacks, prs)
         allowed = {prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
         if not dry_run:
             adapter.protect_retargets(branches, stacks)
-            self.protect_pr_opening(branches, stacks, adapter)
+            self.protect_pr_opening(branches, stacks, adapter, deferred=deferred)
             if preflight and not rebuild_stack:
                 changes = {number: base for number, base in adapter.retarget_edits(branches, stacks).items() if base}
                 if changes:
                     adapter.validate_push_retargets(changes, False, allowed)
-                adapter.update_stack_sections(branches, stacks, rebuild_stack=False, dry_run=True)
+                adapter.update_stack_sections(branches, stacks, rebuild_stack=False, dry_run=True, deferred=deferred)
 
         titles = ask(
             Evidence(git.plan),
@@ -4309,12 +4362,12 @@ class StackClient(StackCore):
             {
                 branch: functools.partial(self.pull_request_title, branch, stacks.parent(branch))
                 for branch in branches
-                if branch not in prs
+                if branch not in prs and branch not in deferred
             },
         )
-        steps: dict[str, PullRequestStep] = {}
+        steps = {b: PullRequestStep(b, stacks.parent(b), PullRequestAction.DEPTH_LIMIT) for b in deferred}
         opening: list[tuple[str, str, str]] = []
-        for b in branches:
+        for b in (branch for branch in branches if branch not in deferred):
             parent = stacks.parent(b)
             pr = prs.get(b)
             if pr is not None:
@@ -4330,7 +4383,7 @@ class StackClient(StackCore):
         for b, number, url in adapter.create_draft_pull_requests(opening):
             steps[b] = replace(steps[b], number=number, url=url)
         if branches and (not dry_run or rebuild_stack):
-            self.update_stack_sections(branches, stacks, adapter, rebuild_stack, dry_run)
+            self.update_stack_sections(branches, stacks, adapter, rebuild_stack, dry_run, deferred=deferred)
         return [steps[b] for b in branches]
 
     def pull_request_title(self, branch: str, parent: str) -> str | None:
@@ -4344,11 +4397,13 @@ class StackClient(StackCore):
         adapter: GitHubAdapter,
         rebuild_stack: bool = False,
         dry_run: bool = False,
+        *,
+        deferred: set[str],
     ) -> None:
         """Update the stack sections of branches' pull requests (see
         GitHubAdapter.update_stack_sections)."""
         try:
-            adapter.update_stack_sections(branches, stacks, rebuild_stack, dry_run)
+            adapter.update_stack_sections(branches, stacks, rebuild_stack, dry_run, deferred=deferred)
         except StackError as e:
             raise StackError(f"updating the stack in pull request descriptions failed: {e}") from e
 

@@ -1063,8 +1063,8 @@ git stack ungroup search-ui             # take search-ui's stack back out
 ### `git stack prs [<branch|glob>...] [-g [<group>]] [--remote <name>] [-n] [--force]`
 
 Open a draft pull request on GitHub for each branch in the current stack (or
-the ones named, see [Groups](#groups)) that has none, into its stack parent,
-bottom-up.
+the ones named, see [Groups](#groups)) that has none, into its stack parent.
+Drafts open bottom-up within the configured depth limit.
 
 **When would I use it?** After pushing a new stack, or new branches in one,
 to open their pull requests with the right bases. `git stack push --prs`
@@ -1078,6 +1078,21 @@ git stack prs
 # └─ add-api *      https://github.com/acme/widgets/pull/12
 #    └─ use-api     https://github.com/acme/widgets/pull/13
 ```
+
+Use Git config to limit how many open pull requests a path through a stack can
+have. Drafts count toward the limit.
+
+```sh
+git config --local stack.maxPrDepth 9
+```
+
+`prs`, `push --prs`, and `sync --prs` open drafts from the bottom up,
+deferring any that would exceed the limit. Each parallel stack in a group
+has its own allowance. Existing open PRs count toward the limit, and existing
+PRs are kept. As PRs merge, rerun the command to open more. Set the limit to
+`0` to open no drafts, or unset it for unlimited depth. `push --prs` still
+publishes all selected branches. Use `prs --dry-run` to see which drafts the
+limit would defer.
 
 - It ends by showing the stacks, as `info` does, with the links of the pull
   requests it just opened in green.
@@ -1389,7 +1404,7 @@ What each command's result has, besides `type` and `events`:
 | `clean --dry-run` | `plan` summarizes predicted local trunk moves. `actions` lists each merged `branch`, its `parent`, whether to `delete_local`, and the remote branch to `delete_upstream` (or `null`). `stop_reason` explains when removals could not be planned, or is `null` |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |
 | `push --dry-run` | `remote`, `destinations` (number of push destinations checked), and `updates` (changed destination branches with `branch`, `action`, and 1-based `destination`) |
-| `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request) or `no-commits` (skipped, since it has no commits of its own). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |
+| `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request), `no-commits` (it has no commits of its own), or `depth-limit` (deferred by `stack.maxPrDepth`). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |
 | `unrevert` | the `branch` it created, the `parent` it created it on, the `reverts` it reverted, newest first, and the `children` it moved onto it |
 | `parent`, `base` | the `parent` or `base` |
 | `install-skills` | `installed`: each skill's `agent`, `skill`, link `path`, and `action`: `linked`, `replaced` or `unchanged` |

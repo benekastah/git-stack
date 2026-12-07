@@ -163,6 +163,120 @@ def test_prs_retargets_existing_pull_requests(
     assert gh.load()["prs"][0]["baseRefName"] == "pr1"
 
 
+@pytest.mark.parametrize("push", [False, True], ids=["prs", "push"])
+@pytest.mark.parametrize("limit", [0, 2])
+def test_pr_depth_limit_defers_drafts_but_publishes_all_branches(
+    repo: Repo, gh: FakeGitHub, client: StackClient, push: bool, limit: int
+) -> None:
+    gh.enable_stacks()
+    repo.make_stack()
+    repo.git("config", "stack.maxPrDepth", str(limit))
+    if not push:
+        client.push()
+    command = ("push", "--prs") if push else ("prs",)
+
+    result = repo.stack(*command)
+    repo.stack(*command)
+
+    assert "skipping pr3: stack.maxPrDepth reached" in result.stdout
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["pr1", "pr2"][:limit]
+    assert gh.stacks() == ([[1, 2]] if limit else [])
+    assert repo.git("rev-parse", "pr3", cwd=repo.origin) == repo.git("rev-parse", "pr3")
+
+
+def test_pr_depth_limit_is_per_path_in_a_group(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.group_add("work", ["pr1"])
+    repo.git("switch", "--quiet", "pr1")
+    client.branch("sibling")
+    repo.commit("c", "sibling\n", "sibling work")
+    client.branch("parallel", from_branch="main", group="work")
+    repo.commit("a", "parallel\n", "parallel work")
+    client.branch("parallel-top")
+    repo.commit("b", "parallel top\n", "parallel top work")
+    repo.git("config", "stack.maxPrDepth", "2")
+
+    client.push(groups=["work"], prs=True)
+
+    assert {pr["headRefName"] for pr in gh.load()["prs"]} == {"pr1", "pr2", "sibling", "parallel", "parallel-top"}
+
+
+def test_pr_depth_limit_reserves_space_for_open_descendants(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    gh.add_pr(
+        number=7,
+        state="OPEN",
+        headRefName="pr3",
+        headRefOid=repo.git("rev-parse", "pr3"),
+        baseRefName="pr2",
+        isDraft=True,
+    )
+    repo.git("config", "stack.maxPrDepth", "2")
+
+    preview = client.prs(dry_run=True)
+    assert [(step.branch, step.action.value) for step in preview.steps] == [
+        ("pr1", "open"),
+        ("pr2", "depth-limit"),
+        ("pr3", "exists"),
+    ]
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["pr3"]
+
+    client.prs()
+
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["pr3", "pr1"]
+
+
+def test_pr_depth_limit_ignores_branches_without_commits(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    client.branch("empty")
+    client.branch("work")
+    repo.commit("a", "work\n", "first change")
+    repo.git("config", "stack.maxPrDepth", "1")
+
+    client.push(prs=True)
+
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["work"]
+
+
+def test_pr_depth_limit_opens_more_drafts_after_a_merge(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    repo.git("config", "stack.maxPrDepth", "2")
+    client.push(prs=True)
+
+    merge(repo, gh, client, "pr1", 1)
+    client.prs()
+
+    assert [pr["headRefName"] for pr in gh.load()["prs"] if pr["state"] == "OPEN"] == ["pr2", "pr3"]
+
+
+def test_depth_limited_push_can_publish_above_an_approved_pr(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    client.branch("lower")
+    repo.commit("a", "lower\n", "lower work")
+    repo.git("config", "stack.maxPrDepth", "1")
+    client.push(prs=True)
+    state = gh.load()
+    state["prs"][0]["reviewDecision"] = "APPROVED"
+    gh.save(state)
+    client.branch("upper")
+    repo.commit("b", "upper\n", "upper work")
+
+    client.push(prs=True)
+
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["lower"]
+    assert repo.git("rev-parse", "upper", cwd=repo.origin) == repo.git("rev-parse", "upper")
+
+
+def test_invalid_pr_depth_limit_stops_push_before_publication(repo: Repo, gh: FakeGitHub) -> None:
+    repo.make_stack()
+    repo.git("config", "stack.maxPrDepth", "-1")
+
+    result = repo.stack("push", "--prs", expect_success=False)
+
+    assert "stack.maxPrDepth must be a non-negative integer" in result.stderr
+    assert not repo.git("branch", "--list", "pr1", cwd=repo.origin)
+    assert not gh.load()["prs"]
+
+
 def test_prs_skips_branches_without_commits(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
     client.branch("empty")
     client.push()
