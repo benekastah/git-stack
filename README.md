@@ -746,8 +746,11 @@ git stack restack --latest              # also move the stack onto main's latest
 - Only the branches' own commits are replayed (from their recorded base), so a
   parent that was squash-merged doesn't cause conflicts. See
   [How it works](#how-it-works).
-- A branch with merge commits must be restacked manually while preserving
-  those merges; git-stack refuses to replay it as a linear history.
+- Restack and sync recreate clean two-parent merges with `git rebase --rebase-merges`.
+  Each merge parent must descend from the recorded base or already be in the new
+  base's history. Restack manually if a merge required conflict resolution, contains
+  edits made during the merge, has more than two parents, or includes side history
+  outside those bounds.
 - `--onto` retargets one branch, onto another local branch: the one branch
   you name, or the current branch if you name none. It can't be combined with
   `--group` or several branches. The branches stacked on it come along, and you

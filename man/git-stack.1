@@ -1043,8 +1043,13 @@ Only the branches\(aq own commits are replayed (from their recorded
 base), so a parent that was squash\-merged doesn\(aqt cause conflicts.
 See How it works.
 .IP \(bu 2
-A branch with merge commits must be restacked manually while preserving
-those merges; git\-stack refuses to replay it as a linear history.
+Restack and sync recreate clean two\-parent merges with
+\f[CR]git rebase \-\-rebase\-merges\f[R].
+Each merge parent must descend from the recorded base or already be in
+the new base\(aqs history.
+Restack manually if a merge required conflict resolution, contains edits
+made during the merge, has more than two parents, or includes side
+history outside those bounds.
 .IP \(bu 2
 \f[CR]\-\-onto\f[R] retargets one branch, onto another local branch: the
 one branch you name, or the current branch if you name none.

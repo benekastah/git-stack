@@ -695,24 +695,40 @@ class StackCore:
             self.set_parent(branch, parent)
             return True
         branch_ref = f"refs/heads/{branch}"
-        if git.has_merges(branch_ref, base):
+        rebase_merges = git.has_merges(branch_ref, base)
+        if rebase_merges:
             self.ensure_fresh_trunk_bases((branch,))
-            raise StackError(
-                f"{branch} contains merge commits; restack it manually while preserving merges, "
-                f"then run `git stack track {parent} --base <sha>`"
-            )
         if (worktree := git.other_worktree_of(branch)) is not None:
             self.emit(events.NotRestackedInOtherWorktree(branch, str(worktree)))
             return False
+        if rebase_merges:
+            self.ensure_restackable_merges(branch, parent, base, parent_tip)
         self.emit(events.Restacking(branch, parent))
         git.config_set(branch, PENDING_RESTACK_KEY, f"{git.tip(branch)} {parent_tip} {parent}")
-        if git.rebase(base, branch, onto=parent_tip, update_refs=False):
+        if git.rebase(base, branch, onto=parent_tip, update_refs=False, rebase_merges=True if rebase_merges else None):
             self.settle(branch, restack_completed=True)
             return True
         if git.operation_in_progress():
             raise self.stopped(f"restacking {branch}", "rebase", "rerun this command to finish the stack")
         git.config_unset(branch, PENDING_RESTACK_KEY)
         raise StackError(f"restacking {branch} onto {parent} failed; see git's output above")
+
+    def ensure_restackable_merges(self, branch: str, parent: str, base: str, parent_tip: str) -> None:
+        """Check that rebase can recreate the merges, with no side history outside its new base."""
+        git = self.git
+        merges = git.commits(f"refs/heads/{branch}", [base], merges=True)
+        for merge in merges:
+            if git.merge_has_own_changes(merge):
+                reason = "isn't a clean two-parent merge"
+            elif any(not git.is_ancestor(base, tip) and not git.is_ancestor(tip, parent_tip) for tip in merge.parents):
+                reason = "has a parent outside both the replay range and the new base"
+            else:
+                continue
+            track = shlex.join(("git", "stack", "track", parent, branch, "--base"))
+            raise StackError(
+                f"{branch} contains merge commits and {merge.id} {reason}. "
+                f"Restack it manually while preserving merges, then run `{track} <sha>`"
+            )
 
     def stale_trunk_base(self, branch: str) -> tuple[str, str, str] | None:
         """Find a repair candidate when every merge in the replay range belongs to trunk."""
@@ -798,8 +814,8 @@ class StackCore:
         before, and has a base (so one rebase replays what's after it) that is before's tip,
         which before's rebase moves. The first needs restacking, as restack_branch checks.
 
-        Anything that makes restack_branch stop or skip a branch (a merge commit, another
-        worktree) is left to it, which tells the user: that's no chain."""
+        Branches in other worktrees and chains that would replay a merge are
+        handled one at a time by restack_branch."""
         git = self.git
         parent_tip = git.rev(f"refs/heads/{parent}")
         if parent_tip is None or any(git.config_get(b, INTEGRATION_KEY) is not None for b in (branch, parent)):
@@ -839,8 +855,7 @@ class StackCore:
             )
         if len(chain) < 2:
             return []
-        # One rebase replays everything after the first's base, and restack_branch refuses a
-        # branch with merge commits, which that would flatten.
+        # A merge needs its own merge-preserving rebase with update-refs disabled.
         base = self.git.config_get(chain[0], BASE_KEY)
         if base is None:
             return []

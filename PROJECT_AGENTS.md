@@ -149,7 +149,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   history, as the tip its parent was rebased to, found in the parent's reflog, which is exact
   however far the parent has moved on since (a commit on it, an amend). A branch git-stack can't put in a chain (merge commits, another worktree, no commits of its
   own, another branch pointing into the range, which `--update-refs` would move) goes through
-  `restack_branch` one at a time.
+  `restack_branch` one at a time. That path uses `Rebase(rebase_merges=True)` for
+  clean two-parent merges whose parents descend from the recorded base or are
+  already reachable from the new base. It uses the same pending restack recovery.
   Restack consults GitHub merge evidence only with `--prs`. The initial PR lookup
   for restack, pull and sync, when enabled, is scoped to their selected work. Live push protection
   also checks PRs that target a ref being changed.

@@ -1936,7 +1936,9 @@ class GitClient:
             return ""
         return name or ""
 
-    def rebase(self, base: str, branch: str, *, onto: str, update_refs: bool) -> bool:
+    def rebase(
+        self, base: str, branch: str, *, onto: str, update_refs: bool, rebase_merges: bool | None = None
+    ) -> bool:
         """Rebase the commits of branch after base onto onto, with git's output going to the terminal.
         Whether it finished: False if it stopped, e.g. on a conflict."""
         return self._replay(
@@ -1945,6 +1947,7 @@ class GitClient:
                 branch,
                 onto=parse_revision(onto),
                 update_refs=update_refs,
+                rebase_merges=rebase_merges,
                 inherit_output=True,
                 stdout=self.passthrough_stdout,
             ),
@@ -2065,6 +2068,10 @@ class GitClient:
         plan.add(RefTransaction(expected, update=change))
         self.execute_plan(plan, *(("update-ref",),) if change is not None else ())
 
+    def merge_has_own_changes(self, commit: Commit) -> bool:
+        """Whether a merge's tree can't be reconstructed by cleanly merging its parents."""
+        return len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
+
     def merges_with_own_changes(self, tip: str, not_in: Sequence[str]) -> list[str]:
         """The merge commits reachable from tip, but not from any of not_in, that
         change something merging their parents wouldn't: their tree isn't what a
@@ -2079,11 +2086,7 @@ class GitClient:
             merges = evidence.read(("merges", walk), lambda: RevList(walk), list)
         else:
             merges = self._read(RevList(walk))
-        return [
-            commit.id
-            for commit in merges
-            if len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
-        ]
+        return [commit.id for commit in merges if self.merge_has_own_changes(commit)]
 
     def commit_patch_ids(self, *specs: CommitPatches | DiffPatch) -> list[list[tuple[str, str]]]:
         """For each of specs, (patch-id, commit) for each commit it gives, in the
