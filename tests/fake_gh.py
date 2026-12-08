@@ -79,7 +79,7 @@ def respond_graphql(args: list[str], state: dict[str, Any]) -> str:
         return open_pull_requests(opt_value(args, "q"), prs)
     if "pullRequest(number: $number)" in query:
         return pull_request(int(opt_value(args, "number")), prs)
-    if "pullRequest(number:" in query:
+    if "pullRequest(number:" in query or 'pullRequests(baseRefName: "' in query:
         if " stack {" in query and "stacks" not in state and state.get("no_stack_field"):
             raise GhError("gh: Field 'stack' doesn't exist on type 'PullRequest'")
         return pull_requests_by_number(args, query, state)
@@ -121,18 +121,20 @@ def pull_requests_by_number(args: list[str], query: str, state: dict[str, Any]) 
     a stack, all of them, whichever query asks for."""
     prs: list[dict[str, Any]] = state["prs"]
     by_alias: dict[str, Any] = {}
-    for alias, number, fields in re.findall(
-        r"(\w+): pullRequest\(number: (\d+)\) \{ (.*?) \}(?= \w+: pullRequests?\(| \} \}$)", query
+    for alias, variable, fields in re.findall(
+        r"(\w+): pullRequest\(number: \$(\w+)\) \{ (.*?) \}(?= \w+: pullRequests?\(| \}(?: \w+: viewer \{ login \})?\s*\}$)",
+        query,
     ):
-        pr = next((p for p in prs if p["number"] == int(number)), None)
+        number = int(opt_value(args, variable))
+        pr = next((p for p in prs if p["number"] == number), None)
         by_alias[alias] = None if pr is None else {f: field_of(pr, f, state) for f in top_level(fields)}
-    for alias, variable in re.findall(r"(d\d+): pullRequests\(baseRefName: \$(base\d+)", query):
-        base = opt_value(args, variable)
+    for alias, literal in re.findall(r'(\w+): pullRequests\(baseRefName: ("(?:[^"\\]|\\.)*")', query):
+        base = json.loads(literal)
         nodes = [{"number": pr["number"]} for pr in prs if pr["baseRefName"] == base and pr["state"] == "OPEN"]
         by_alias[alias] = {"nodes": nodes[:1]}
-    data = {"repository": by_alias}
-    if "viewer { login }" in query:
-        data["viewer"] = {"login": "me"}
+    data: dict[str, Any] = {"repository": by_alias}
+    if viewer := re.search(r"(\w+): viewer \{ login \}", query):
+        data[viewer[1]] = {"login": "me"}
     return json.dumps({"data": data})
 
 

@@ -1276,7 +1276,7 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
 
     def publish(*args: Any, **kwargs: Any) -> bool:
         assert not gh.edited()
-        assert not any("--input" in call for call in gh.calls("api", "graphql"))
+        assert not gh.mutations()
         succeeded = push(*args, **kwargs)
         if succeeded and queued:
             state = gh.load()
@@ -1292,7 +1292,7 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
         client.push(work_branches, prs=True)
 
     assert [repo.remote_subject(f"base-{i}") for i in (1, 2)] == ["base 1", "base 2"]
-    batches = [call for call in gh.calls("api", "graphql") if "--input" in call]
+    batches = gh.mutations()
     retargeted = [event for event in emitted if isinstance(event, events.PullRequestRetargeted)]
     bases = [pr["baseRefName"] for pr in gh.load()["prs"]]
     if queued:

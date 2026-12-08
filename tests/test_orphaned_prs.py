@@ -323,8 +323,8 @@ def test_unlinked_stack_warning_lists_each_draft_on_its_own_line(repo: Repo, gh:
         "- https://github.com/acme/widgets/pull/2",
         "- https://github.com/acme/widgets/pull/4",
     ]
-    (dependents,) = [call for call in gh.calls("api", "graphql") if any("base2=" in arg for arg in call)]
-    assert "base4=orphan4" in dependents
+    (dependents,) = [arg for call in gh.calls("api", "graphql") for arg in call if 'baseRefName: "pr2"' in arg]
+    assert 'baseRefName: "orphan4"' in dependents
     assert gh.closed() == []
     assert gh.stacks() == [[1, 2, 3, 4]]
 
@@ -345,7 +345,7 @@ def test_unlinked_stack_warning_explains_ineligible_blocker(repo: Repo, gh: Fake
 
 @pytest.mark.usefixtures("orphan")
 def test_checks_draft_after_checking_other_prs(repo: Repo, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
-    respond = fake_gh.respond
+    respond = fake_gh.respond_graphql
     planned = False
 
     def change() -> None:
@@ -354,11 +354,11 @@ def test_checks_draft_after_checking_other_prs(repo: Repo, gh: FakeGitHub, monke
 
     def mark_ready_during_protection(args: list[str], state: dict[str, Any]) -> str | None:
         query = next((arg for arg in args if arg.startswith("query=")), "")
-        if planned and "p1: pullRequest" in query and "isInMergeQueue" in query:
+        if planned and "pullRequest(number: $q0)" in query and "q0=1" in args and "isInMergeQueue" in query:
             state["prs"][1]["isDraft"] = False
         return respond(args, state)
 
-    monkeypatch.setattr(fake_gh, "respond", mark_ready_during_protection)
+    monkeypatch.setattr(fake_gh, "respond_graphql", mark_ready_during_protection)
     after_closure_plan(monkeypatch, change)
 
     result = repo.stack("prs", "--force", expect_success=False)

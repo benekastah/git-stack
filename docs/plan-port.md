@@ -373,14 +373,13 @@ and about a dozen GitHub reads still run `gh` directly, outside any plan (`repos
 but for process-count pins, which go down; a new test counts push's executions (patching
 `Plan.execute`), its number lowered with each step, ending at one:
 
-1. **GitHub reads as nodes.** `pull_request_fields` and `repository_query` become
-   `GitHubQueries.select` nodes: one per pull request (`number=`), `viewer { login }` with `root=True`,
-   and what are variables today (`$baseN` heads) written into the selection as JSON string literals,
-   since a selection takes no variables. The paginated reads (`open_pull_requests`, `merged_heads`,
-   `source_landings`) follow `protect_ref_pages`, an expanding `Map` per page. A refused selection
-   fails every read in its request, so the fallback without `STACK_FIELDS`
-   (`update_stack_sections`) becomes a `Map` that adds the second read when the first failed.
-   Requests now batch 20 selections (`max_selections`), so check the gh pins at 10 branches.
+1. **GitHub reads as nodes.** The numbered PR field reads, draft-creation repository metadata,
+   and orphan rebuild checks now use typed nodes. The viewer and dependent-PR selections share a
+   batch with the numbered fields where all inputs are known. Requests batch at most 20 selections.
+   Still to convert: the paginated reads in `open_pull_requests`, `merged_heads` and `source_landings`
+   following `protect_ref_pages`. A refused selection fails the request, so the current
+   `update_stack_sections` retry without `STACK_FIELDS` runs in a separate error boundary. It becomes
+   an expanding `Map` when that checkpoint is folded into the single execution.
 2. **The command's first reads in one round.** `operation_in_progress`, the ref snapshot and branch
    config as nodes added up front; the selection, ownership and `settle_all` decisions in a `Map`.
    Settling a finished restack writes config, so that `Map` adds the writes (`adds_writes`).
