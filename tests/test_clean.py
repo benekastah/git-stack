@@ -330,6 +330,7 @@ def test_clean_delete_remote_refuses_without_the_servers_default_branch(repo: Re
 def test_clean_refuses_a_merged_branch_whose_remote_branch_has_unseen_merges(repo: Repo, client: StackClient) -> None:
     client.branch("feature")
     repo.commit("a", "feature\n", "feature c1")
+    local = repo.git("rev-parse", "feature")
     client.push()
     repo.squash_merge_on_forge("feature", delete_branch=False)
     # Then someone merges main into the remote branch, with a change that's in
@@ -343,6 +344,7 @@ def test_clean_refuses_a_merged_branch_whose_remote_branch_has_unseen_merges(rep
 
     assert "feature's upstream contains unseen merge commits" in result.stderr
     assert repo.config("feature", "stackParent") == "main"
+    assert repo.git("rev-parse", "feature") == local
     assert repo.git("show", "feature:d", cwd=repo.origin) == "resolved"
 
 

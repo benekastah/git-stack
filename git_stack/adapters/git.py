@@ -11,7 +11,6 @@ from git_stack.core import (
     REVERTED_CHECK_KEY,
     StackCore,
 )
-from git_stack.errors import UnseenUpstreamMerges
 from git_stack.stacks import Stacks
 
 
@@ -67,13 +66,12 @@ class GitAdapter:
         if not self.changes_something(branch):
             return MergeState.NOT_MERGED
         upstream_tip = git.rev(f"{branch}@{{upstream}}")
-        if upstream_tip and not git.contained_in(upstream_tip, f"refs/heads/{parent}"):
-            try:
-                if self.core.unpulled_commits(branch, parent, upstream_tip):
-                    return MergeState.MERGED_WITH_NEW_COMMITS
-            except UnseenUpstreamMerges:
-                # The exact merge may have changes that only exist upstream.
-                return MergeState.MERGED_WITH_NEW_COMMITS
+        if (
+            upstream_tip
+            and not git.contained_in(upstream_tip, f"refs/heads/{parent}")
+            and self.core.unpulled_commits(branch, parent, upstream_tip)
+        ):
+            return MergeState.MERGED_WITH_NEW_COMMITS
         return MergeState.MERGED
 
     def merge_confirmed(self, branch: str, parent: str) -> bool:
