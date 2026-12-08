@@ -23,6 +23,7 @@ from git_client import (
 )
 from git_client.plan import Plan, WriteConfig
 
+import git_stack.git as git_module
 from git_stack.adapters.git import GitAdapter
 from git_stack.core import StackCore
 from git_stack.errors import StackError
@@ -824,6 +825,38 @@ def test_commit_patch_ids_reads_each_commands_patches_with_one_patch_id(repo: Re
     assert [got for got, _ in forward] == [separate_patch_ids(repo, *command) for _, command in forward]
     assert [len(patches) for patches in result] == [2, 2, 0, 1, 1, 0]
     assert [call[0] for call in git_calls].count("patch-id") == 1
+
+
+def test_large_patch_walk_preserves_patch_ids_and_ancestry_order(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = repo.git("rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2005-01-01T00:00:00Z")
+    (repo.path / "dir").mkdir()
+    repo.write("dir/file", "one\n")
+    repo.write("b", "whole patch\n")
+    repo.git("add", "dir", "b")
+    repo.git("commit", "--quiet", "-m", "first")
+    first = repo.git("rev-parse", "HEAD")
+    repo.commit("c", "unrelated\n", "irrelevant")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2004-01-01T00:00:00Z")
+    repo.write("[ab]", "literal\n")
+    repo.git("add", "--", ":(literal)[ab]")
+    repo.git("commit", "--quiet", "-m", "second")
+    second = repo.git("rev-parse", "HEAD")
+    walk = Revisions(second, exclude=base, merges=False, paths=("dir", "[ab]"))
+    spec = CommitPatches(walk, full_diff=True, context=0)
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    expected = git.commit_patch_ids(spec)
+
+    monkeypatch.setattr(git_module, "PATCH_WALK_MIN_PATHS", 2)
+
+    assert git.commit_patch_ids(spec) == expected
+    assert [commit for _, commit in expected[0]] == [second, first]
+
+    def fail_raw_diffs(*_args: object) -> None:
+        raise StackError("a tree outside the path filter could not be read")
+
+    monkeypatch.setattr(git, "_read_all", fail_raw_diffs)
+    assert git.commit_patch_ids(spec) == expected
 
 
 def sha256_repo(tmp_path: pathlib.Path, repo: Repo) -> Repo:

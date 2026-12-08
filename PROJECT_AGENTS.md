@@ -204,6 +204,10 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
   protection, deletions and checkout. The evidence batch shares whole-commit
   patches across overlapping history walks with the same patch settings.
+  For large literal path sets on bounded linear ranges, merge and revert
+  checks use batched raw diffs to select commits before hashing whole patches.
+  Keep the original walk order for revert detection. Use Git's path history
+  for ranges with merges, where pruning depends on the selected paths.
   Its checkpoints apply removals parent first
   and recheck a changed parent or upstream. Independent leaf deletions share a
   leased, non-atomic push per remote and a local branch deletion. A partial

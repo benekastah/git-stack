@@ -241,6 +241,49 @@ def test_clean_dry_run_shares_patches_for_overlapping_history_walks(
     assert all("--no-patch" in call for call in walks)
 
 
+def test_clean_batches_large_linear_history_path_selection(
+    repo: Repo, client: StackClient, git_calls: list[GitCall], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_module, "PATCH_WALK_MIN_PATHS", 2)
+    original = "".join(f"line {n}\n" for n in range(20))
+    repo.commit("a", original, "common base")
+    client.branch("feature")
+    repo.write("a", original.replace("line 2\n", "first\n"))
+    repo.write("b", "second\n")
+    repo.git("add", "a", "b")
+    repo.git("commit", "--quiet", "-m", "feature")
+    repo.git("switch", "--quiet", "main")
+    repo.git("cherry-pick", "-x", "feature")
+    repo.commit("c", "irrelevant\n", "unrelated change")
+    # A later edit makes tree containment insufficient on its own.
+    repo.commit("a", original.replace("line 2\n", "edited first\n"), "edit the landed hunk")
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run")
+
+    assert "Would untrack feature (merged into main)" in result.stdout
+    assert not any(call[0] == "log" and "--full-diff" in call for call in git_calls)
+
+
+def test_clean_preserves_path_simplification_at_merges(
+    repo: Repo, client: StackClient, git_calls: list[GitCall], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(git_module, "PATCH_WALK_MIN_PATHS", 1)
+    client.branch("feature")
+    repo.commit("a", "feature\n", "feature")
+    repo.git("switch", "--quiet", "-c", "side", "main")
+    repo.git("cherry-pick", "-x", "feature")
+    repo.git("switch", "--quiet", "main")
+    repo.commit("b", "on main\n", "advance main to a distinct merge parent")
+    repo.git("merge", "--quiet", "--no-ff", "-s", "ours", "side")
+    git_calls.clear()
+
+    result = repo.stack("clean", "--dry-run")
+
+    assert "No merged branches to remove" in result.stdout
+    assert any(call[0] == "log" and "--full-diff" in call for call in git_calls)
+
+
 def test_clean_no_verify_skips_hook_when_deleting_merged_remote_branch(repo: Repo, client: StackClient) -> None:
     repo.make_stack()
     client.push()
