@@ -876,7 +876,9 @@ git stack sync --prs -d both  # ...and their remote branches
 Fetch and update the selected stacks locally. It can
 fast-forward local roots, untrack merged branches, and restack or pull into
 local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Add `--prs` to include pull request details in the branch listing. Unseen upstream
-merge commits need manual inspection and integration before pulling.
+merge commits are taken as-is when the upstream can fast-forward the branch
+on its recorded parent history. A diverged upstream with unseen merges needs
+manual integration.
 For stacks whose branches track different remotes, select one with `--remote`.
 When the upstream has unseen commits and its history was rewritten (or its
 previous tip is unknown), `pull` and `sync` refuse to guess whether those
@@ -1696,7 +1698,11 @@ merged.
 After restacking a branch, `sync` cherry-picks onto it any commits on its
 upstream that it doesn't already have (fast-forwarding when it can). Commits
 that are older versions of your own rebased commits and changes already in the
-parent are skipped. Unseen merge commits require manual integration.
+parent are skipped. When an upstream merge extends the branch and its
+recorded base still belongs to the parent history, `sync` and `pull`
+fast-forward before restacking. They retain the merge's exact tree and record
+the newer parent tip as the base if the upstream already contains it.
+Diverged upstream merges require manual integration.
 
 The configured remote-tracking upstream is used even when it has a different
 name. Changes already in the stack parent aren't replayed.
@@ -1735,10 +1741,7 @@ onto its parent (or its parent's upstream, e.g. `origin/main`), and nothing
 else. It checks the result of replaying each change in a temporary index; if
 the replay conflicts or differs, or either history contains merge commits,
 it stops for you to inspect both histories.
-Likewise, `sync`, `pull`, and a normal `push` refuse unseen upstream merge
-commits, whose merge resolutions cannot be preserved by cherry-picking only
-their non-merge commits.
-`push` does the same, rather than refusing. This only happens if the branch
+`push` also adopts a verified upstream rebase. This only happens if the branch
 hasn't changed since you last pushed it, so no local commit is dropped; if
 it has, pull the remote branch's commits in by hand, or push over them with
 `git stack push --prs --force`.

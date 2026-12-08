@@ -13,7 +13,7 @@ from git_client.plan import CompareReplayedTrees, ErrorBoundary, IsAncestor, Map
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
-from git_stack.errors import BrokenStackError, StackError
+from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
 from git_stack.file_lock import file_lock
 from git_stack.git import GitClient, RebaseHistories, is_object_id
 from git_stack.stacks import Ownership, StackNode, Stacks
@@ -57,6 +57,7 @@ LEGACY_PENDING_RESTACK_FROM_KEY = "stackPendingRestackFrom"
 # GitClient.identity_counts) of each commit being cherry-picked, one per line.
 PENDING_PULL_FROM_KEY = "stackPendingPullFrom"
 PENDING_PULLED_KEY = "stackPendingPulled"
+PENDING_UPSTREAM_FF_KEY = "stackPendingUpstreamFastForward"
 PENDING_PULL_UPSTREAM_KEY = "stackPendingPullUpstream"
 LEGACY_PULL_IDENTITIES_KEY = "stackPendingPullIdentities"
 PENDING_PULL_IDENTITIES_KEY = "stackPendingPullIdentityCounts"
@@ -418,6 +419,7 @@ class StackCore:
         for settlement in self.batch_settlements(branch, forget_unfinished):
             self.apply(settlement)
         self.apply(self.pull_settlement(branch, forget_unfinished))
+        self.apply(self.upstream_fast_forward_settlement(branch, forget_unfinished))
 
     def apply(self, settlement: Settlement | None) -> None:
         """Write settlement, if there is one."""
@@ -557,6 +559,22 @@ class StackCore:
         )
         return Settlement(branch, None, tuple(sets), unsets)
 
+    def upstream_fast_forward_settlement(self, branch: str, forget_unfinished: bool) -> Settlement | None:
+        """Record an upstream fast-forward only once its exact tip is in the branch."""
+        git = self.git
+        pending = git.config_get(branch, PENDING_UPSTREAM_FF_KEY)
+        if pending is None:
+            return None
+        upstream_tip, base, identity = pending.split(" ", 2)
+        sets: tuple[tuple[str, str], ...] = ()
+        unsets = ((PENDING_UPSTREAM_FF_KEY, pending),)
+        if identity == self.upstream_identity(branch) and git.is_ancestor(upstream_tip, f"refs/heads/{branch}"):
+            sets = ((BASE_KEY, base), (PULLED_KEY, upstream_tip), (PULLED_UPSTREAM_KEY, identity))
+            unsets += ((TRACK_UPSTREAM_KEY, None),)
+        elif not forget_unfinished or git.other_worktree_of(branch) is not None:
+            return None
+        return Settlement(branch, None, sets, unsets)
+
     def settle_all(self, forget_unfinished: bool = True) -> None:
         for branch in self.stacks():
             self.settle(branch, forget_unfinished)
@@ -571,6 +589,7 @@ class StackCore:
             self.restack_settlement(branch, forget_unfinished=False)
             or self.batch_settlements(branch, forget_unfinished=False)
             or self.pull_settlement(branch, forget_unfinished=False)
+            or self.upstream_fast_forward_settlement(branch, forget_unfinished=False)
             for branch in self.stacks()
         )
 
@@ -952,10 +971,7 @@ class StackCore:
         walked = git.commits(upstream_tip, exclude=known)
         unseen = {commit.id for commit in walked}
         if any(len(commit.parents) > 1 for commit in walked):
-            raise StackError(
-                f"{branch}'s upstream contains unseen merge commits; inspect and integrate them manually "
-                "before syncing or pushing"
-            )
+            raise UnseenUpstreamMerges(branch, tuple(commit.id for commit in walked))
         commits: list[str] = []
         if unseen:
             new_patches = git.new_patches(tip, upstream_tip)
@@ -1003,6 +1019,47 @@ class StackCore:
             "to replace the remote with local history, use `git stack push --force`"
         )
 
+    def ensure_pull_tracked_upstream(
+        self, branch: str, commits: Sequence[str], allowed: bool, command: SyncCommand
+    ) -> None:
+        git = self.git
+        tracked_upstream = git.config_get(branch, TRACK_UPSTREAM_KEY)
+        if tracked_upstream and not allowed and any(git.is_ancestor(commit, tracked_upstream) for commit in commits):
+            raise StackError(
+                f"{branch}'s upstream has unseen commits from before it was re-tracked; "
+                f"inspect them before proceeding. If they are wanted, rerun `git stack {command.value} --pull-tracked-upstream`; "
+                "if they are obsolete copies of your own work, use `git stack push --force` to replace them"
+            )
+
+    def upstream_merge_fast_forward_base(self, branch: str, parent: str, upstream_tip: str) -> str | None:
+        """Which base to record if the upstream extends the branch on the same parent history."""
+        git = self.git
+        if not git.is_ancestor(f"refs/heads/{branch}", upstream_tip):
+            return None
+        base = self.recorded_base(branch, parent)
+        parent_tip = git.tip(parent)
+        if not git.is_ancestor(base, parent_tip):
+            return None
+        return parent_tip if git.is_ancestor(parent_tip, upstream_tip) else base
+
+    def fast_forward_upstream(self, branch: str, upstream_tip: str, base: str) -> bool:
+        """Take an upstream merge as-is, using the standard checkout and ref guards."""
+        git = self.git
+        if (worktree := git.other_worktree_of(branch)) is not None:
+            self.emit(events.NotPulledInOtherWorktree(branch, str(worktree)))
+            return False
+        identity = self.upstream_identity(branch)
+        assert identity is not None
+        previous = git.tip(branch)
+        checked_out = branch == git.current_branch()
+        git.config_set(branch, PENDING_UPSTREAM_FF_KEY, f"{upstream_tip} {base} {identity}")
+        plan = git.plan()
+        plan.add(git.fast_forward_node(branch, previous, upstream_tip, checked_out=checked_out))
+        git.execute_plan(plan, ("merge",) if checked_out else ("update-ref",))
+        self.apply(self.upstream_fast_forward_settlement(branch, True))
+        self.emit(events.FastForwarded(branch, git.upstream_name(branch)))
+        return True
+
     def pull_upstream(
         self, branch: str, parent: str, remote: str, pull_tracked_upstream: bool, command: SyncCommand
     ) -> bool:
@@ -1024,17 +1081,7 @@ class StackCore:
         commits = self.unpulled_commits(branch, parent, upstream_tip)
         if not commits:
             return True
-        tracked_upstream = git.config_get(branch, TRACK_UPSTREAM_KEY)
-        if (
-            tracked_upstream
-            and not pull_tracked_upstream
-            and any(git.is_ancestor(commit, tracked_upstream) for commit in commits)
-        ):
-            raise StackError(
-                f"{branch}'s upstream has unseen commits from before it was re-tracked; "
-                f"inspect them before proceeding. If they are wanted, rerun `git stack {command.value} --pull-tracked-upstream`; "
-                "if they are obsolete copies of your own work, use `git stack push --force` to replace them"
-            )
+        self.ensure_pull_tracked_upstream(branch, commits, pull_tracked_upstream, command)
         if (worktree := git.other_worktree_of(branch)) is not None:
             self.emit(events.NotPulledInOtherWorktree(branch, str(worktree)))
             return False

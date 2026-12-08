@@ -1229,8 +1229,9 @@ local branches, and \f[CR]\-l\f[R]/\f[CR]\-\-latest\f[R] works as for
 It does not push or delete remote branches.
 Add \f[CR]\-\-prs\f[R] to include pull request details in the branch
 listing.
-Unseen upstream merge commits need manual inspection and integration
-before pulling.
+Unseen upstream merge commits are taken as\-is when the upstream can
+fast\-forward the branch on its recorded parent history.
+A diverged upstream with unseen merges needs manual integration.
 For stacks whose branches track different remotes, select one with
 \f[CR]\-\-remote\f[R].
 When the upstream has unseen commits and its history was rewritten (or
@@ -2416,7 +2417,12 @@ commits on its upstream that it doesn\(aqt already have
 (fast\-forwarding when it can).
 Commits that are older versions of your own rebased commits and changes
 already in the parent are skipped.
-Unseen merge commits require manual integration.
+When an upstream merge extends the branch and its recorded base still
+belongs to the parent history, \f[CR]sync\f[R] and \f[CR]pull\f[R]
+fast\-forward before restacking.
+They retain the merge\(aqs exact tree and record the newer parent tip as
+the base if the upstream already contains it.
+Diverged upstream merges require manual integration.
 .PP
 The configured remote\-tracking upstream is used even when it has a
 different name.
@@ -2461,10 +2467,7 @@ and subject, rebased onto its parent (or its parent\(aqs upstream, e.g.
 It checks the result of replaying each change in a temporary index; if
 the replay conflicts or differs, or either history contains merge
 commits, it stops for you to inspect both histories.
-Likewise, \f[CR]sync\f[R], \f[CR]pull\f[R], and a normal \f[CR]push\f[R]
-refuse unseen upstream merge commits, whose merge resolutions cannot be
-preserved by cherry\-picking only their non\-merge commits.
-\f[CR]push\f[R] does the same, rather than refusing.
+\f[CR]push\f[R] also adopts a verified upstream rebase.
 This only happens if the branch hasn\(aqt changed since you last pushed
 it, so no local commit is dropped; if it has, pull the remote
 branch\(aqs commits in by hand, or push over them with

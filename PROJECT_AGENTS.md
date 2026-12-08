@@ -104,6 +104,10 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   overlapping work: that's for nodes of the command's plan (docs/plan-port.md).
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
+- Sync fast-forwards an upstream with unseen merges before restacking when
+  it extends the local branch on the same parent history. A pending record
+  settles the base and pulled upstream only once the exact upstream commit
+  belongs to the local branch. Diverged merges still need manual integration.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with
   the rules for groups and ownership, without touching the repository.
   `StackCore.stacks()` reads it, a command changes it in memory, and

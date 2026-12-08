@@ -47,7 +47,7 @@ from git_stack.core import (
     TrunkUpstream,
     is_glob,
 )
-from git_stack.errors import BrokenStackError, StackError
+from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
 from git_stack.evidence import Evidence, ask
 from git_stack.git import DEFAULT_REMOTE, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
@@ -3199,7 +3199,17 @@ class StackClient(StackCore):
             return
         self.flush_restacks(state)
         took = self.take_upstream_rebase(branch, parent, state.remote, allow_rewritten=state.rewritten_upstream)
-        self.ensure_upstream_not_rewritten(branch, parent, state.remote, state.rewritten_upstream, state.command)
+        try:
+            self.ensure_upstream_not_rewritten(branch, parent, state.remote, state.rewritten_upstream, state.command)
+        except UnseenUpstreamMerges as error:
+            if (base := self.upstream_merge_fast_forward_base(branch, parent, upstream_tip)) is None:
+                raise
+            self.ensure_pull_tracked_upstream(branch, error.commits, state.pull_tracked_upstream, state.command)
+            if not self.fast_forward_upstream(branch, upstream_tip, base):
+                state.skipped.add(branch)
+                state.blocked.append(branch)
+                return
+            took = True
         if not self.restack_one(branch, parent, state):
             return
         restacked_tip = git.rev(f"refs/heads/{branch}")
