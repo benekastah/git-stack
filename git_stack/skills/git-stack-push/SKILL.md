@@ -41,6 +41,8 @@ Ask before using `--force` to replace commits, write to a protected
 destination, or rebuild a GitHub stack, and before `--allow-shared` to publish
 shared work. With `--prs`, `--force` can rebuild a stack. Before a rebuild, inspect the full GitHub stack and
 include every affected PR in the queue and approval checks.
+Use `--override` with explicit approval when the push only needs consent to
+update protected PRs.
 A rebuild can close eligible drafts. Show the user which drafts would close
 and get approval before running the rebuild.
 Forced stack pushes still use leases.

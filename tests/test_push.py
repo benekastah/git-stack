@@ -180,14 +180,14 @@ def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: 
     repo.make_stack()
     repo.stack("push", "--prs")
     state = gh.load()
-    state["prs"][-1].update(isInMergeQueue=queued, reviewDecision="APPROVED")
+    state["prs"][-1].update(isInMergeQueue=queued, reviewDecision="REVIEW_REQUIRED" if queued else "APPROVED")
     gh.save(state)
     repo.commit("c", "updated\n", "new change")
     blocked = repo.stack("push", expect_success=False)
     assert "#3" in blocked.stderr
-    assert "--force" in blocked.stderr
+    assert "--override" in blocked.stderr
     assert repo.remote_subject("pr3") != "new change"
-    repo.stack("push", "--force")
+    repo.stack("push", "--override")
     assert repo.remote_subject("pr3") == "new change"
 
 
@@ -225,7 +225,7 @@ def test_push_lists_all_protected_prs_before_updating_refs(repo: Repo, gh: FakeG
     result = repo.stack("push", expect_success=False)
     assert "#1" in result.stderr
     assert "#3" in result.stderr
-    assert "--force" in result.stderr
+    assert "--override" in result.stderr
     assert repo.remote_subject("pr1") != "updated first"
     assert repo.remote_subject("pr3") != "updated third"
 
@@ -784,7 +784,8 @@ def test_push_force_targets_the_configured_upstream_name(repo: Repo, client: Sta
     assert repo.git("rev-parse", "--abbrev-ref", "local-feature@{upstream}") == "origin/remote-feature"
 
 
-def test_push_refuses_to_drop_unpulled_commits(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("options", [(), ("--override",)])
+def test_push_refuses_to_drop_unpulled_commits(repo: Repo, client: StackClient, options: tuple[str, ...]) -> None:
     repo.make_stack()
     client.push()
     repo.commit_on_forge("pr1", "d", "collab\n", "collab")
@@ -792,9 +793,9 @@ def test_push_refuses_to_drop_unpulled_commits(repo: Repo, client: StackClient) 
     repo.commit("a", "pr1 third\n", "pr1 c3")
     repo.git("fetch", "--quiet")
 
-    with pytest.raises(StackError, match="origin/pr1 has commits that pr1 doesn't"):
-        client.push()
+    result = repo.stack("push", *options, expect_success=False)
 
+    assert "origin/pr1 has commits that pr1 doesn't" in result.stderr
     assert repo.remote_subject("pr1") == "collab"
 
 
@@ -1307,7 +1308,13 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
         assert bases == ["main", "base-2"]
 
 
-def test_protected_push_preserves_an_individual_approval(repo: Repo, gh: FakeGitHub) -> None:
+@pytest.mark.parametrize(
+    ("decision", "allowed"),
+    [(None, False), ("APPROVED", False), ("REVIEW_REQUIRED", True), ("CHANGES_REQUESTED", True)],
+)
+def test_push_checks_current_review_decision_before_individual_approvals(
+    repo: Repo, gh: FakeGitHub, decision: str | None, allowed: bool
+) -> None:
     repo.make_stack()
     repo.stack("push")
     gh.add_pr(
@@ -1317,15 +1324,16 @@ def test_protected_push_preserves_an_individual_approval(repo: Repo, gh: FakeGit
         baseRefName="pr2",
         headRefOid=repo.git("rev-parse", "pr3"),
         mergeCommit=None,
-        reviewDecision="REVIEW_REQUIRED",
+        reviewDecision=decision,
         latestOpinionatedReviews=["APPROVED"],
     )
     repo.commit("c", "update\n", "advance pr3")
 
-    result = repo.stack("push", expect_success=False)
+    result = repo.stack("push", expect_success=allowed)
 
-    assert "PR #3: it is approved" in result.stderr
-    assert repo.remote_subject("pr3") == "pr3 c1"
+    if not allowed:
+        assert "PR #3: it is approved" in result.stderr
+    assert repo.remote_subject("pr3") == ("advance pr3" if allowed else "pr3 c1")
 
 
 def test_protected_prs_leaves_queued_description_alone(repo: Repo, gh: FakeGitHub) -> None:

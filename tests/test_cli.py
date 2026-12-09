@@ -222,6 +222,7 @@ def stack(autospec_stack: Any) -> Any:
             {"remote": "upstream", "force": False, "prs": False},
         ),
         (["push", "--force"], "push", ([], []), {"remote": "origin", "force": True, "prs": False}),
+        (["push", "--prs", "--override"], "push", ([], []), {"remote": "origin", "force": False, "prs": True}),
         (["push", "--no-verify"], "push", ([], []), {"remote": "origin", "force": False, "prs": False}),
         (
             ["sync", "--no-verify"],
@@ -283,7 +284,7 @@ def test_command_calls_its_client_method(
         if argv[0] != "pull":
             kwargs = {**kwargs, "no_verify": "--no-verify" in argv}
     if method == "push":
-        kwargs = {**kwargs, "only_remote": "--remote" in argv}
+        kwargs = {**kwargs, "only_remote": "--remote" in argv, "override": "--override" in argv}
     if method == "sync":
         kwargs = {**kwargs, "pull_tracked_upstream": "--pull-tracked-upstream" in argv}
         kwargs = {**kwargs, "rewritten_upstream": "--rewritten-upstream" in argv}

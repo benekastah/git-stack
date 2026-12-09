@@ -21,6 +21,7 @@ class Args(PRProtectionArgs):
     allow_shared: bool
     no_verify: bool
     dry_run: bool
+    override: bool
 
 
 def register(subparsers: Subparsers) -> None:
@@ -33,11 +34,11 @@ def register(subparsers: Subparsers) -> None:
     p.add_argument("-n", "--dry-run", action="store_true", help="show which remote branches would change")
     p.add_argument("--remote", help="only push branches for this remote")
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
+    p.add_argument("--override", action="store_true", help="allow updates to protected pull requests")
     p.add_argument(
         "--force",
         action="store_true",
-        help="push even if that drops commits on a remote branch that the local one doesn't "
-        "have, or update queued pull requests. Still checks the lease",
+        help="allow protected updates and dropping commits from remote branches. Still checks leases",
     )
     p.add_argument(
         "-p",
@@ -66,6 +67,7 @@ def run(stack: StackClient, args: Args) -> PushResult | PushPreview:
         remote=args.remote or DEFAULT_REMOTE,
         only_remote=args.remote is not None,
         force=args.force,
+        override=args.override,
         prs=args.prs,
         allow_shared=args.allow_shared,
         rebuild_stack=args.prs and args.force,

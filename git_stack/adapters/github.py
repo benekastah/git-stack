@@ -302,6 +302,8 @@ class PRProtection:
 
     force: bool = False
     protect: bool = True
+    override_flag: str = "--force"
+    allow_pending_reviews: bool = False
 
     @property
     def fields(self) -> str:
@@ -313,23 +315,24 @@ class PRProtection:
         number = field(pr, "number", int)
         queued = field(pr, "isInMergeQueue", bool)
         on_main = self.protect and not field(pr, "isDraft", bool) and field(pr, "baseRefName", str) == "main"
-        ready = on_main and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        # GitHub's current decision accounts for outstanding review requirements.
+        pending_review = (
+            self.protect
+            and self.allow_pending_reviews
+            and optional_field(pr, "reviewDecision", str) in ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+        )
+        ready = on_main and not pending_review and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        retry = f"retry with {self.override_flag} if authorized"
         if not self.force and on_main and (ready or queued) and new_base is not None and new_base != "main":
             reason = "in the merge queue" if queued else "ready to merge"
-            raise StackError(
-                f"can't retarget PR #{number} away from main: it is {reason}; retry with --force if authorized"
-            )
+            raise StackError(f"can't retarget PR #{number} away from main: it is {reason}; {retry}")
         label = f"{repo}#{number}" if foreign else f"#{number}"
-        consent = self.protect and not self.force
         if queued and not self.force:
-            raise StackError(f"can't {action} PR {label}: it is in the merge queue; retry with --force if authorized")
-        if consent:
+            raise StackError(f"can't {action} PR {label}: it is in the merge queue; {retry}")
+        if self.protect and not self.force and not pending_review:
             status = "approved" if self.has_approvals(pr) else "ready to merge" if ready else None
             if status is not None:
-                raise StackError(
-                    f"can't {action} PR {label}: it is {status} and the change may clear reviews; "
-                    "retry with --force if authorized"
-                )
+                raise StackError(f"can't {action} PR {label}: it is {status} and the change may clear reviews; {retry}")
 
     @staticmethod
     def has_approvals(pr: object) -> bool:

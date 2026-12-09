@@ -77,6 +77,8 @@ that already happened before deciding whether to retry.
 - Use `--prs` for PR access with `pull`, `sync`, `clean`, `push`,
   `integrate`, or `unrevert`. GitHub-backed publication checks PR protection
   even without `--prs`.
+- Use `push --override` when the user explicitly authorizes a protected PR
+  update. Git leases, remote history checks, and destination checks still apply.
 - Use `--force` with `push`, `sync`, or `prs` only after the user
   approves rebuilding the remote PR stack. Review the diagnostic or run
   `git stack prs --dry-run --force` to preview changes
@@ -85,9 +87,8 @@ that already happened before deciding whether to retry.
   eligible draft closures without a prompt.
 
 If protection stops a change, tell the user which PRs and what would change.
-Get explicit approval before adding `--force`, which can update every affected
-PR and rebuild the remote stack. Leave a merge-ready PR targeting `main` on
-that base.
+Get explicit approval before adding `--override` or `--force`. Leave a
+merge-ready PR targeting `main` on that base.
 
 ## Approval for rearranging existing stacks
 

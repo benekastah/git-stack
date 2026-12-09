@@ -1298,8 +1298,16 @@ which \f[CR]clean\f[R] fast\-forwards, or, with \f[CR]\-d local\f[R] or
 When using the GitHub adapter, \f[CR]push\f[R], \f[CR]sync\f[R], and
 remote deletions by \f[CR]clean\f[R] or \f[CR]untrack\f[R] check PRs
 before updating or deleting their head or base branches.
-Changes affecting approved or queued PRs require \f[CR]\-\-force\f[R],
-and the error identifies the PRs.
+The error identifies any protected PRs.
+For \f[CR]push\f[R], use \f[CR]\-\-override\f[R] to authorize updates
+affecting approved or queued PRs.
+If GitHub reports that review is still required or changes were
+requested, earlier approvals alone do not block a push.
+Queue entries still require consent.
+When GitHub supplies no review decision, individual approvals still
+protect the PR.
+Other commands use \f[CR]\-\-force\f[R] for PR protection, and
+\f[CR]push \-\-force\f[R] still includes that permission.
 With \f[CR]push\f[R] and \f[CR]sync\f[R], \f[CR]\-\-prs\f[R] also opens
 or updates PRs.
 \f[CR]\-\-force\f[R] with PR management permits a necessary stack
@@ -1311,7 +1319,7 @@ well as PR edits made by git\-stack, including changes to GitHub stack
 membership.
 Review the affected branches and PRs before publishing a stack.
 A remote PR\(aqs status can change between a check and the update.
-.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-n] [\-\-remote <name>] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-allow\-shared]\f[R]
+.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-n] [\-\-remote <name>] [\-\-override] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-allow\-shared]\f[R]
 Force\-push (with lease) every branch in the current stack (or the ones
 named, see Groups), and set each one\(aqs upstream.
 .PP
@@ -1357,6 +1365,7 @@ rebased commits back in.
 git stack push \-\-prs
 git stack push \-\-prs use\-api          \f[I]# push use\-api\(aqs stack from anywhere\f[R]
 git stack push \-\-prs \(aqsearch\-*\(aq       \f[I]# the stacks of every search\-* branch\f[R]
+git stack push \-\-override            \f[I]# allow updates to protected pull requests\f[R]
 git stack push \-\-prs \-\-force          \f[I]# drop commits on the remote you didn\(aqt pull\f[R]
 git stack push \-\-prs \-\-no\-verify \f[I]# skip the local pre\-push hook\f[R]
 git stack push \-\-prs            \f[I]# then open pull requests, as \(gagit stack prs\(ga does\f[R]
@@ -1400,6 +1409,11 @@ is yours (say you pushed it with a plain \f[CR]git push\f[R]), set it as
 the upstream with \f[CR]git branch \-\-set\-upstream\-to\f[R].
 .IP \(bu 2
 Merged branches are skipped.
+.IP \(bu 2
+\f[CR]\-\-override\f[R] authorizes updates to protected PRs.
+Remote history and destination checks still apply.
+A PR\-stack rebuild still requires \f[CR]\-\-force\f[R] with
+\f[CR]\-\-prs\f[R].
 .IP \(bu 2
 Refuses if a remote branch has commits the local one doesn\(aqt, so you
 don\(aqt overwrite a collaborator\(aqs work: run

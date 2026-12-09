@@ -929,18 +929,23 @@ git stack clean --dry-run -d both
 
 When using the GitHub adapter, `push`, `sync`, and remote deletions by `clean`
 or `untrack` check PRs before updating or deleting their head or base branches.
-Changes affecting approved or queued PRs require `--force`, and the error
-identifies the PRs. With `push` and `sync`, `--prs` also opens or updates PRs.
-`--force` with PR management permits a
-necessary stack rebuild, including closing eligible blocking drafts. Git
-leases still protect against concurrent branch updates.
+The error identifies any protected PRs. For `push`, use `--override` to
+authorize updates affecting approved or queued PRs. If GitHub reports that
+review is still required or changes were requested, earlier approvals alone
+do not block a push. Queue entries still require consent. When GitHub supplies
+no review decision, individual approvals still protect the PR.
+Other commands use `--force` for PR protection, and `push --force` still
+includes that permission. With `push` and `sync`, `--prs` also opens or updates
+PRs. `--force` with PR management permits a necessary stack rebuild,
+including closing eligible blocking drafts. Git leases still protect
+against concurrent branch updates.
 
 The checks cover pushes and deletions of PR base and head branches, as well as
 PR edits made by git-stack, including changes to GitHub stack membership. Review
 the affected branches and PRs before publishing a stack. A remote PR's status
 can change between a check and the update.
 
-### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--force] [--no-verify] [--prs] [--allow-shared]`
+### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--override] [--force] [--no-verify] [--prs] [--allow-shared]`
 
 Force-push (with lease) every branch in the current stack (or the ones named,
 see [Groups](#groups)), and set each one's upstream.
@@ -977,6 +982,7 @@ pull the old copies of your rebased commits back in.
 git stack push --prs
 git stack push --prs use-api          # push use-api's stack from anywhere
 git stack push --prs 'search-*'       # the stacks of every search-* branch
+git stack push --override            # allow updates to protected pull requests
 git stack push --prs --force          # drop commits on the remote you didn't pull
 git stack push --prs --no-verify # skip the local pre-push hook
 git stack push --prs            # then open pull requests, as `git stack prs` does
@@ -1007,6 +1013,9 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   branch is yours (say you pushed it with a plain `git push`), set it as the
   upstream with `git branch --set-upstream-to`.
 - Merged branches are skipped.
+- `--override` authorizes updates to [protected PRs](#protecting-open-pull-requests).
+  Remote history and destination checks still apply. A PR-stack rebuild
+  still requires `--force` with `--prs`.
 - Refuses if a remote branch has commits the local one doesn't, so you don't
   overwrite a collaborator's work: run `git stack sync` to pull them in first,
   or pass `--force` to drop them. Either way, each lease is pinned to the

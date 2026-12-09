@@ -3653,6 +3653,8 @@ class StackClient(StackCore):
         no_verify: bool = False,
         protection: PRProtection = DEFAULT_PR_PROTECTION,
         close_orphaned_prs: bool = False,
+        *,
+        override: bool = False,
     ) -> PushResult:
         """Force-push (with lease) every unmerged branch in the current stack, or
         in the stacks of the branches that branches and groups name (see named), then let
@@ -3666,7 +3668,8 @@ class StackClient(StackCore):
         remote branch has its commits rebased (see take_upstream_rebase) is moved
         there first. Refuses if a remote branch has commits the local one doesn't,
         unless force is set. Either way, the push fails if a remote branch changed
-        since it was last fetched.
+        since it was last fetched. Override gives consent for protected pull
+        request updates while retaining the remote history and destination checks.
         """
         # The command's plan, which its classification joins (see merge_states).
         with self.git.use_command_plan() as plan:
@@ -3702,7 +3705,8 @@ class StackClient(StackCore):
             )
             adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force)
             self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
-            protection = self.configure_pr_protection(adapter, protection, force)
+            protection = replace(protection, override_flag="--override", allow_pending_reviews=True)
+            protection = self.configure_pr_protection(adapter, protection, force or override)
             github = adapter if prs and isinstance(adapter, GitHubAdapter) else None
             branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force, plan)
             pushed = self.push_branches(

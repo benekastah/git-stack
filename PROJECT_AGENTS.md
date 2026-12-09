@@ -27,8 +27,12 @@ command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 GitHub-backed `push`, `sync`, and remote deletions by `clean` or `untrack`
 consult live PR state before changing refs. Other commands access GitHub only with `--prs` or when they are
-GitHub-specific. The Git adapter never starts `gh`. Protected writes require
-`--force`, and tests must cover approved and queued PRs and unavailable checks.
+GitHub-specific. The Git adapter never starts `gh`. Push accepts `--override` as
+PR write consent and uses GitHub's current review decision when a PR still
+needs review. With no decision it protects individual approvals. Queue
+protection still applies. Other commands use `--force` for consent, and push
+retains that behavior for `--force`. Tests must cover approved and queued PRs
+and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
 check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
 same query checkpoint. The adapter checks the results before syncing writes or publishing.
