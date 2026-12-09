@@ -1416,7 +1416,7 @@ class GitHubAdapter(GitAdapter):
         steps = "\n".join(f"- {step}" for step in [unstack, *actions])
         blockers = self.orphan_blockers(stacks, allowed)
         if not blockers:
-            return f"Retry with --force.\n\n{steps}"
+            return f"Retry with --rebuild-pr-stack.\n\n{steps}"
         refusals: list[str] = []
         try:
             candidates = self.orphan_details(blockers, refusals=refusals)
@@ -1427,7 +1427,7 @@ class GitHubAdapter(GitAdapter):
             problems = "\n".join(refusals)
             eligible = f"\n\nEligible drafts\n{draft_list}" if candidates else ""
             return f"Rebuild blocked. No drafts will close.\n{problems}{eligible}\n\n{steps}"
-        return f"Retry with --force.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
+        return f"Retry with --rebuild-pr-stack --close-blocking-drafts.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
 
     def plan_orphan_closures(self, stacks: Iterable[GitHubStack], allowed: set[int]) -> list[OrphanedPullRequest]:
         blockers = self.orphan_blockers(stacks, allowed)
@@ -1437,7 +1437,7 @@ class GitHubAdapter(GitAdapter):
             f"#{n}" for n in sorted(blockers)
         )
         if not self.close_orphaned_prs:
-            raise StackError(message)
+            raise StackError(f"{message}. Use --close-blocking-drafts to allow closing eligible drafts")
         try:
             return self.orphan_details(blockers)
         except StackError as e:

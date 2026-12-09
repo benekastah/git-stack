@@ -11,6 +11,7 @@ import pytest
 
 from git_stack import events
 from git_stack.adapters.git import PullRequestLink, PullRequestState
+from git_stack.adapters.github import PRProtection
 from git_stack.cli import main
 from git_stack.core import CURRENT_GROUP, Delete
 from git_stack.errors import StackError
@@ -214,6 +215,7 @@ def stack(autospec_stack: Any) -> Any:
             {"remote": None, "delete": Delete.BOTH, "ignore_reverts": ["a", "b"]},
         ),
         (["clean", "--no-verify"], "clean", (), {"remote": None, "delete": None, "ignore_reverts": []}),
+        (["clean", "--override"], "clean", (), {"remote": None, "delete": None, "ignore_reverts": []}),
         (["push"], "push", ([], []), {"remote": "origin", "force": False, "prs": False}),
         (
             ["push", "pr1", "b-*", "--remote", "upstream"],
@@ -243,6 +245,14 @@ def stack(autospec_stack: Any) -> Any:
         (["ownership", "shared"], "set_ownership", (Ownership.SHARED, [], []), {}),
         (["prs"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": False}),
         (["pr", "--force"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": True}),
+        (["prs", "--override"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": False}),
+        (["prs", "--rebuild-pr-stack"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": True}),
+        (
+            ["prs", "--rebuild-pr-stack", "--close-blocking-drafts"],
+            "prs",
+            ([], []),
+            {"remote": None, "dry_run": False, "rebuild_stack": True},
+        ),
         (
             ["prs", "pr1", "-n", "--remote", "upstream"],
             "prs",
@@ -276,9 +286,10 @@ def test_command_calls_its_client_method(
         kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
     if method == "clean":
         kwargs = {**kwargs, "no_verify": "--no-verify" in argv, "prs": "--prs" in argv}
-    rebuild = "--force" in argv and ("--prs" in argv or argv[0] in ("prs", "pr"))
+    legacy_rebuild = "--force" in argv and ("--prs" in argv or argv[0] in ("prs", "pr"))
+    rebuild = legacy_rebuild or "--rebuild-pr-stack" in argv
     if argv[0] in ("sync", "push", "prs", "pr"):
-        kwargs = {**kwargs, "close_orphaned_prs": rebuild}
+        kwargs = {**kwargs, "close_orphaned_prs": legacy_rebuild or "--close-blocking-drafts" in argv}
     if method in ("sync", "push"):
         kwargs = {**kwargs, "rebuild_stack": rebuild}
         if argv[0] != "pull":
@@ -290,15 +301,29 @@ def test_command_calls_its_client_method(
         kwargs = {**kwargs, "rewritten_upstream": "--rewritten-upstream" in argv}
         kwargs = {**kwargs, "only_remote": "--remote" in argv, "prs": "--prs" in argv}
         if argv[0] == "sync":
-            kwargs = {**kwargs, "force": "--force" in argv}
-    kwargs.update(prs_force_options(argv))
-    getattr(stack, method).assert_called_once_with(*args, **kwargs)
+            kwargs = {**kwargs, "force": "--force" in argv, "override": "--override" in argv}
+    getattr(stack, method).assert_called_once_with(*args, **kwargs, **pr_protection_options(method, argv))
 
 
-def prs_force_options(argv: list[str]) -> dict[str, object]:
-    from git_stack.adapters.github import PRProtection
+def pr_protection_options(method: str, argv: list[str]) -> dict[str, PRProtection]:
+    if method in ("clean", "prs"):
+        return {"protection": PRProtection(force="--force" in argv or "--override" in argv, override_flag="--override")}
+    return {}
 
-    return {"protection": PRProtection(force=True)} if argv[0] in ("prs", "pr") and "--force" in argv else {}
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["prs", "--close-blocking-drafts"], "--close-blocking-drafts requires --rebuild-pr-stack"),
+        (["push", "--rebuild-pr-stack"], "require --prs"),
+        (["sync", "--rebuild-pr-stack"], "require --prs"),
+    ],
+)
+def test_rebuild_flags_require_the_associated_pr_operation(
+    argv: list[str], message: str, stack: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(argv, stack=stack) == 1
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["push", "sync", "prs"])
@@ -337,13 +362,13 @@ def test_import_dry_run_says_what_it_would_do_for_each_pull_request(
 
     assert capsys.readouterr().out.splitlines() == [
         "would create base from origin/base, tracking it on main (no pull request)",
-        "would create hers from origin/hers, tracking it on base (no pull request, commits by alice@example.com, needs -f)",
+        "would create hers from origin/hers, tracking it on base (no pull request, commits by alice@example.com, needs --include-shared)",
         "would create pr1 from origin/pr1, tracking it on main (#1)",
         "would track pr2 on pr1 (#2)",
         "pr3 is already tracked on pr2 (#3)",
         PARENT_DIFFERS,
         "skipping pr5 (#5): theirs isn't a local branch",
-        "would create pr6 from origin/pr6, tracking it on main (#6, by alice, needs -f)",
+        "would create pr6 from origin/pr6, tracking it on main (#6, by alice, needs --include-shared)",
     ]
 
 

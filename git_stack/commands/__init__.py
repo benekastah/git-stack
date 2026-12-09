@@ -13,6 +13,7 @@ from typing import TypedDict
 
 from git_stack.adapters.github import PRProtection
 from git_stack.core import CURRENT_GROUP, Delete
+from git_stack.errors import StackError
 from git_stack.stack import StackClient
 
 # argparse doesn't export the type of add_subparsers()'s result.
@@ -37,22 +38,54 @@ def add_allow_shared_argument(parser: argparse.ArgumentParser) -> None:
 
 class PRProtectionArgs(argparse.Namespace):
     force: bool
+    override: bool
+
+
+class PRRebuildArgs(PRProtectionArgs):
+    rebuild_pr_stack: bool
+    close_blocking_drafts: bool
 
 
 def add_pr_access_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-p", "--prs", action="store_true", help="enable pull request integration for this command")
 
 
+def add_pr_override_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--override", action="store_true", help="allow updates to protected pull requests")
+
+
 def add_pr_protection_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--force", action="store_true", help="allow updates to protected pull requests")
+    add_pr_override_argument(parser)
+    parser.add_argument("--force", action="store_true", help="allow protected PR updates (legacy)")
 
 
-class PRProtectionOptions(TypedDict, total=False):
+class PRProtectionOptions(TypedDict):
     protection: PRProtection
 
 
 def pr_protection(args: PRProtectionArgs) -> PRProtectionOptions:
-    return {"protection": PRProtection(force=True)} if args.force else {}
+    return {"protection": PRProtection(force=args.force or args.override, override_flag="--override")}
+
+
+def add_pr_rebuild_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--rebuild-pr-stack", action="store_true", help="allow rebuilding GitHub PR stacks")
+    parser.add_argument(
+        "--close-blocking-drafts", action="store_true", help="allow closing eligible drafts blocking a rebuild"
+    )
+
+
+class PRRebuildOptions(TypedDict):
+    rebuild_stack: bool
+    close_orphaned_prs: bool
+
+
+def pr_rebuild(args: PRRebuildArgs, *, enabled: bool = True) -> PRRebuildOptions:
+    if not enabled and (args.rebuild_pr_stack or args.close_blocking_drafts):
+        raise StackError("--rebuild-pr-stack and --close-blocking-drafts require --prs")
+    rebuild = enabled and (args.force or args.rebuild_pr_stack)
+    if args.close_blocking_drafts and not rebuild:
+        raise StackError("--close-blocking-drafts requires --rebuild-pr-stack")
+    return {"rebuild_stack": rebuild, "close_orphaned_prs": rebuild and (args.force or args.close_blocking_drafts)}
 
 
 def add_stack_arguments(

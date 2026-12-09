@@ -131,9 +131,10 @@ def test_untrack_remote_deletion_checks_pr_protection(repo: Repo, gh: FakeGitHub
     result = repo.stack("untrack", "-d", "remote", expect_success=False)
 
     assert reason in result.stderr
+    assert "--override" in result.stderr
     assert repo.config("pr3", "stackParent") == "pr2"
     assert repo.remote_subject("pr3") == "pr3 c1"
-    repo.stack("untrack", "-d", "remote", "--force")
+    repo.stack("untrack", "-d", "remote", "--override")
     assert not repo.config_exists("pr3", "stackParent")
     assert repo.git("branch", "--list", "pr3", cwd=repo.origin) == ""
 

@@ -772,7 +772,7 @@ def test_prs_falls_back_when_github_stack_ends_in_a_merged_pr(
     client.untrack(["pr2"])
     repo.git("config", "branch.pr3.stackParent", "pr1")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 2]]
 
@@ -1094,7 +1094,7 @@ def test_push_unstacks_a_github_stack_that_no_longer_fits_a_branching_stack(
     repo.git("switch", "--quiet", "pr3")
     client.restack(onto="pr2b")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.push(prs=True)
     assert gh.stacks() == [[1, 2, 3]]
 
@@ -1149,7 +1149,7 @@ def test_prs_warns_when_a_stack_on_github_doesnt_match(
     client.prs()
     gh.enable_stacks([2, 1])  # linked by hand, in the wrong order
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[2, 1]]
 
@@ -1162,7 +1162,7 @@ def test_prs_warns_when_a_stack_on_github_is_in_another_order(
     client.prs()
     gh.enable_stacks([1, 3, 2])
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 3, 2]]
 
@@ -1195,7 +1195,7 @@ def test_push_requires_rebuild_stack_to_retarget_a_stacked_pull_request(
     client.restack(onto="pr1b")
 
     before = repo.git("rev-parse", "refs/remotes/origin/pr2")
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.push(prs=True)
 
     assert gh.stacks() == [[1, 2, 3]]
@@ -1223,7 +1223,7 @@ def test_prs_requires_rebuild_stack_to_retarget_a_stacked_pull_request(
     state["prs"][1]["baseRefName"] = "main"
     gh.save(state)
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 2, 3]]
     assert gh.load()["prs"][1]["baseRefName"] == "main"
@@ -1297,12 +1297,12 @@ def test_sync_requires_rebuild_stack_before_pushing_a_retargeted_pull_request(
     repo.commit("b", "updated\n", "pr2 update")
     before = repo.git("rev-parse", "refs/remotes/origin/pr2")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.sync(prs=True)
     assert gh.stacks() == [[1, 2, 3]]
     assert repo.git("rev-parse", "refs/remotes/origin/pr2") == before
 
-    client.sync(prs=True, rebuild_stack=True)
+    repo.stack("sync", "--prs", "--rebuild-pr-stack")
     assert gh.stacks() == []
     assert gh.load()["prs"][1]["baseRefName"] == "pr1"
 
@@ -1373,6 +1373,9 @@ def test_push_checks_protected_stack_member_before_publishing_new_parent(repo: R
 
     result = repo.stack("push", "--prs", expect_success=False)
 
-    assert "--force" in result.stderr
+    assert "--rebuild-pr-stack" in result.stderr
+    blocked = repo.stack("push", "--prs", "--rebuild-pr-stack", expect_success=False)
+    assert "in the merge queue" in blocked.stderr
+    assert "--override" in blocked.stderr
     assert gh.stacks() == [[1, 2, 3]]
     assert not repo.git("branch", "--list", "pr1b", cwd=repo.origin)

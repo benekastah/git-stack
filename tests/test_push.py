@@ -1312,8 +1312,9 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
     ("decision", "allowed"),
     [(None, False), ("APPROVED", False), ("REVIEW_REQUIRED", True), ("CHANGES_REQUESTED", True)],
 )
+@pytest.mark.parametrize("command", ["push", "sync"])
 def test_push_checks_current_review_decision_before_individual_approvals(
-    repo: Repo, gh: FakeGitHub, decision: str | None, allowed: bool
+    repo: Repo, gh: FakeGitHub, decision: str | None, allowed: bool, command: str
 ) -> None:
     repo.make_stack()
     repo.stack("push")
@@ -1329,7 +1330,7 @@ def test_push_checks_current_review_decision_before_individual_approvals(
     )
     repo.commit("c", "update\n", "advance pr3")
 
-    result = repo.stack("push", expect_success=allowed)
+    result = repo.stack(command, expect_success=allowed)
 
     if not allowed:
         assert "PR #3: it is approved" in result.stderr
@@ -1419,7 +1420,10 @@ def test_queue_protection_follows_ref_pagination(repo: Repo, gh: FakeGitHub, com
 
 
 @pytest.mark.parametrize("command", ["clean", "sync"])
-def test_commands_keep_the_remote_base_of_a_queued_pr(repo: Repo, gh: FakeGitHub, command: str) -> None:
+@pytest.mark.parametrize("queued", [False, True])
+def test_remote_deletions_require_override_for_protected_prs(
+    repo: Repo, gh: FakeGitHub, command: str, queued: bool
+) -> None:
     repo.make_stack()
     repo.stack("push")
     repo.merge_on_forge("pr1", delete_branch=False)
@@ -1430,13 +1434,19 @@ def test_commands_keep_the_remote_base_of_a_queued_pr(repo: Repo, gh: FakeGitHub
         baseRefName="pr1",
         headRefOid=repo.git("rev-parse", "pr1"),
         mergeCommit=None,
-        isInMergeQueue=True,
+        isInMergeQueue=queued,
+        reviewDecision="REVIEW_REQUIRED",
+        latestOpinionatedReviews=["APPROVED"],
     )
 
     result = repo.stack(command, "--prs", "-d", "remote", expect_success=False)
 
-    assert "the base of PR #7: it is in the merge queue" in result.stderr
+    reason = "in the merge queue" if queued else "approved"
+    assert f"the base of PR #7: it is {reason}" in result.stderr
+    assert "--override" in result.stderr
     assert repo.remote_subject("pr1") == "pr1 c2"
+    repo.stack(command, "--prs", "-d", "remote", "--override")
+    assert not repo.git("branch", "--list", "pr1", cwd=repo.origin)
 
 
 def test_push_does_not_check_a_github_fetch_repository_that_isnt_pushed(repo: Repo, gh: FakeGitHub) -> None:

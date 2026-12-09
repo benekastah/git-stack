@@ -475,6 +475,8 @@ def test_sync_requires_force_to_push_to_default_branch(repo: Repo, client: Stack
 
     with pytest.raises(StackError, match="sync --force"):
         client.sync()
+    refused = repo.stack("sync", "--override", expect_success=False)
+    assert "sync --force" in refused.stderr
     assert repo.git("rev-parse", "main", cwd=repo.origin) == before
 
     client.sync(force=True)

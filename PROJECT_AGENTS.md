@@ -27,12 +27,11 @@ command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 GitHub-backed `push`, `sync`, and remote deletions by `clean` or `untrack`
 consult live PR state before changing refs. Other commands access GitHub only with `--prs` or when they are
-GitHub-specific. The Git adapter never starts `gh`. Push accepts `--override` as
-PR write consent and uses GitHub's current review decision when a PR still
-needs review. With no decision it protects individual approvals. Queue
-protection still applies. Other commands use `--force` for consent, and push
-retains that behavior for `--force`. Tests must cover approved and queued PRs
-and unavailable checks.
+GitHub-specific. The Git adapter never starts `gh`. `--override` grants PR write
+consent. Push and sync use GitHub's current decision for publication when a
+PR still needs review. Remote deletions and draft closures protect individual
+approvals. Queue protection still applies. Preserve the legacy `--force`
+behavior. Tests must cover approved and queued PRs and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
 check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
 same query checkpoint. The adapter checks the results before syncing writes or publishing.
@@ -74,8 +73,10 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
   Read the root tree once to locate its template directories.
-  Close blocking drafts only with explicit authorization from `--force`
-  and a fresh check of authorship, stack membership, PR protection and open dependents.
+  `--rebuild-pr-stack` authorizes a rebuild. `--close-blocking-drafts`
+  separately authorizes eligible closures, after a fresh check of authorship,
+  stack membership, PR protection and open dependents. Legacy `--force` with
+  PR management authorizes both.
   Batch the orphan checks and do read-only rebuild preflight before the live
   push protection checks. Keep live protection ahead of writes.
   Push scopes PR discovery to the selection, including group members needed

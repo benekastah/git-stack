@@ -2369,6 +2369,8 @@ class StackClient(StackCore):
         protection: PRProtection = DEFAULT_PR_PROTECTION,
         close_orphaned_prs: bool = False,
         prs: bool = False,
+        *,
+        override: bool = False,
     ) -> SyncResult:
         """Fetch, untrack the merged branches in the current stack, or in the
         stacks of the branches that branches and groups name (see named), deleting what
@@ -2386,6 +2388,9 @@ class StackClient(StackCore):
         With push, raises StackError if another worktree blocks a branch or its parent.
         For an ordinary stack, pushes the remaining eligible branches first.
         A blocked integration dependent prevents the atomic push.
+
+        Override consents to protected PR updates and remote deletions already
+        selected by delete. Destination and upstream history checks still apply.
         """
         # Without push, it's `git stack pull`, which its messages must suggest
         # rerunning rather than sync, which would push.
@@ -2422,7 +2427,9 @@ class StackClient(StackCore):
         network_plan = self.git.plan()
         adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
         self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
-        protection = self.configure_pr_protection(adapter, protection, force)
+        if push:
+            protection = replace(protection, override_flag="--override", allow_pending_reviews=True)
+        protection = self.configure_pr_protection(adapter, protection, force or override)
         known_default = (
             adapter.default_branch_for_push() if push and not force and isinstance(adapter, GitHubAdapter) else None
         )
@@ -4074,6 +4081,7 @@ class StackClient(StackCore):
         urls: tuple[str, ...],
     ) -> None:
         changed = set[str]()
+        deleted = set[str]()
         for lease, refspec in zip(leases, refspecs, strict=True):
             _, _, old = lease.rpartition(":")
             source, separator, target = refspec.partition(":")
@@ -4082,7 +4090,11 @@ class StackClient(StackCore):
             # An empty lease can only create a branch. A no-op under a
             # nonempty lease can't change the ref in any destination.
             if old and old != (self.git.rev(source) if source else None):
-                changed.add(target.removeprefix("refs/heads/"))
+                heads = deleted if not source and protection.allow_pending_reviews and not protection.force else changed
+                heads.add(target.removeprefix("refs/heads/"))
+        if deleted:
+            # Deletions keep the individual approval guard even while review is pending.
+            self.protect_remote_heads(remote, adapter, replace(protection, allow_pending_reviews=False), deleted, urls)
         self.protect_remote_heads(remote, adapter, protection, changed, urls)
 
     def protect_remote_heads(
@@ -4145,7 +4157,7 @@ class StackClient(StackCore):
         self.protect_remote_heads(
             deletion.remote,
             adapter,
-            protection,
+            replace(protection, allow_pending_reviews=False),
             {deletion.ref.removeprefix("refs/heads/")},
             self.git.push_urls(deletion.remote),
             primary_remote=deletion.remote == primary_remote,
@@ -4640,7 +4652,7 @@ class ImportPlanner:
             return []
         author = pr.author or "a deleted account"
         if not self.allow_others:
-            raise StackError(f"it's {author}'s pull request; import it with -f")
+            raise StackError(f"it's {author}'s pull request; import it with --include-shared")
         if local and not self.git.tracks_same_name(pr.head, self.remote):
             # Most likely the user's own branch that happens to share its name.
             raise StackError(f"your local {pr.head} isn't {self.remote}/{pr.head}'s branch")
@@ -4680,7 +4692,7 @@ class ImportPlanner:
             parent_ref = self.built_on_ref(parent, remote_ref)
             others = self.other_authors(parent, parent_ref, remote_ref)
             if others and not self.allow_others:
-                raise StackError(f"it has commits by {', '.join(others)}; import it with -f")
+                raise StackError(f"it has commits by {', '.join(others)}; import it with --include-shared")
             self.stacks.ensure_no_cycle(branch, parent)
             base = self.stack.fork_point(parent_ref, remote_ref)
             if base is None:
