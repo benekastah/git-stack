@@ -1460,18 +1460,21 @@ class GitHubAdapter(GitAdapter):
             if (ref := self.git.config_get(branch, "merge")) and ref.startswith("refs/heads/")
         }
         fields = f"{LIVE_PR_FIELDS} {QUEUE_FIELDS} {REVIEW_FIELDS} headRefOid {STACK_FIELDS}"
-        prs = self.pr_selections(sorted(blockers), fields)
+        queries = self.query_nodes()
+        prs = self.numbered_pr_reads(queries, blockers, fields)
+        viewer_read = queries.select("viewer { login }", lambda data: field(data, "login", str), root=True)
         heads = {expected.number: expected.head} if expected is not None else {}
-        # A final closure check already knows the head. Check its live
-        # details, viewer and dependents in one request immediately before closing.
-        query = self.repository_query(f"{prs} {self.dependent_selections(heads)}", heads, viewer=True)
-        repo = field(query, "repository", dict)
-        viewer = field(field(query, "viewer", dict), "login", str)
+        # A final closure check already knows the head. Batch its live details,
+        # viewer and dependents immediately before closing.
+        dependents = self.dependent_reads(queries, heads)
+        plan = self.git.plan()
+        self.execute_queries(plan, (*prs.values(), viewer_read, *dependents.values()))
+        viewer = viewer_read.get()
         check_github_login(viewer)
         candidates = []
         for number in sorted(blockers):
             try:
-                data = repo.get(f"p{number}")
+                data = prs[number].get()
                 head = field(data, "headRefName", str)
                 stack = optional_field(data, "stack", dict)
                 if (
@@ -1512,18 +1515,17 @@ class GitHubAdapter(GitAdapter):
             return []
         if expected is None:
             heads = {pr.number: pr.head for pr in candidates}
-            query = self.repository_query(self.dependent_selections(heads), heads)
-            repo = field(query, "repository", dict)
-        return self.filter_orphan_dependents(candidates, repo, refusals)
+            dependents = self.dependent_reads(queries, heads)
+            self.execute_queries(plan, dependents.values())
+        return self.filter_orphan_dependents(candidates, dependents, refusals)
 
     @staticmethod
     def filter_orphan_dependents(
-        candidates: list[OrphanedPullRequest], repo: dict[str, object], refusals: list[str] | None
+        candidates: list[OrphanedPullRequest], dependents: dict[int, Node[list[object]]], refusals: list[str] | None
     ) -> list[OrphanedPullRequest]:
         eligible = []
         for pr in candidates:
-            dependents = field(field(repo, f"d{pr.number}", dict), "nodes", list)
-            if dependents:
+            if dependents[pr.number].get():
                 message = f"can't close blocking PR #{pr.number}: open pull requests target its head {pr.head}"
                 if refusals is None:
                     raise StackError(message)
@@ -1533,10 +1535,14 @@ class GitHubAdapter(GitAdapter):
         return eligible
 
     @staticmethod
-    def dependent_selections(heads: dict[int, str]) -> str:
-        return " ".join(
-            f"d{n}: pullRequests(baseRefName: $base{n}, states: OPEN, first: 1) {{ nodes {{ number }} }}" for n in heads
-        )
+    def dependent_reads(queries: GitHubQueries, heads: dict[int, str]) -> dict[int, Node[list[object]]]:
+        return {
+            number: queries.select(
+                f"pullRequests(baseRefName: {json.dumps(head)}, states: OPEN, first: 1) {{ nodes {{ number }} }}",
+                lambda data: field(data, "nodes", list),
+            )
+            for number, head in heads.items()
+        }
 
     def close_orphans(
         self,
@@ -1640,10 +1646,12 @@ class GitHubAdapter(GitAdapter):
         repository_id = self._repository_id
         if repository_id is None:
             # On a first push, discovery had no configured upstreams to look up.
-            data = field(self.repository_query("id defaultBranchRef { name }"), "repository", dict)
-            repository_id = self._repository_id = field(data, "id", str)
-            default = optional_field(data, "defaultBranchRef", dict)
-            self._default_branch = field(default, "name", str) if default else None
+            queries = self.query_nodes()
+            repository = queries.repository_id()
+            default = queries.default_branch()
+            self.execute_queries(self.git.plan(), (repository, default))
+            repository_id = self._repository_id = repository.get()
+            self._default_branch = default.get()
         body = self.pull_request_template() or ""
         prs = self.pull_requests()
         github = self.query_nodes()
@@ -1691,32 +1699,15 @@ class GitHubAdapter(GitAdapter):
     def pull_request_fields(self, numbers: Iterable[int], fields: str) -> dict[int, object]:
         """{number: its pull request's fields, a JSON object or None if there's
         no such pull request} for the pull requests numbers."""
-        numbers = sorted(set(numbers))
-        if not numbers:
+        reads = self.numbered_pr_reads(self.query_nodes(), numbers, fields)
+        if not reads:
             return {}
-        query = self.repository_query(self.pr_selections(numbers, fields))
-        repository = field(query, "repository", dict)
-        return {n: repository.get(f"p{n}") for n in numbers}
+        self.execute_queries(self.git.plan(), reads.values())
+        return {number: read.get() for number, read in reads.items()}
 
     @staticmethod
-    def pr_selections(numbers: Iterable[int], fields: str) -> str:
-        return " ".join(f"p{n}: pullRequest(number: {n}) {{ {fields} }}" for n in numbers)
-
-    def repository_query(
-        self, fields: str, heads: dict[int, str] | None = None, *, viewer: bool = False
-    ) -> dict[str, object]:
-        declarations = ["$owner: String!", "$name: String!"]
-        variables = ["-f", f"owner={self.owner}", "-f", f"name={self.name}"]
-        for number, head in (heads or {}).items():
-            declarations.append(f"$base{number}: String!")
-            variables.extend(["-f", f"base{number}={head}"])
-        viewer_fields = "viewer { login } " if viewer else ""
-        query = (
-            f"query({', '.join(declarations)}) {{ {viewer_fields}"
-            f"repository(owner: $owner, name: $name) {{ {fields.strip()} }} }}"
-        )
-        data = parse_json(self.gh("api", "graphql", "--hostname", self.host, *variables, "-f", f"query={query}"))
-        return field(data, "data", dict)
+    def numbered_pr_reads(queries: GitHubQueries, numbers: Iterable[int], fields: str) -> dict[int, Node[object]]:
+        return {number: queries.select(fields, lambda value: value, number=number) for number in sorted(set(numbers))}
 
     def update_stack_sections(
         self, branches: list[str], stacks: Stacks, rebuild_stack: bool = False, dry_run: bool = False

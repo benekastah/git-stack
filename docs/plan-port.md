@@ -323,7 +323,7 @@ the count and is a commit of its own:
   (`create_draft_pull_requests`), and closing orphaned drafts, through `ClosePullRequest`
   (`close_orphans`). Also landed, for git-stack's own reads: `GitHubQueries.select`.
 - D. One execution, its decisions `Map`s. An integration push's builds (`refresh_integrations`) are
-  their own step after it.
+  their own step after it. The steps are below ("Phase D, step by step").
 
 **Where push stands.** Push runs under a command plan of its own, and what it executes no longer grows
 with the stack: a first push of 10 branches executes 17 plans, from 91, and one after a local rewrite
@@ -352,6 +352,60 @@ per-destination results.
 The pin stops at py-git-client's `4489abd`: the next commit there (`ec98edc`) refuses a plan's second
 real execution, and push, sync and clean still execute their command plan in checkpoints. It moves on
 once each executes once.
+
+**Phase D, step by step.** (The maintainer chose this over running the whole command in one replayed
+`Map`, as `Evidence` runs a check: replaying writes and Python side effects such as events and
+`self.changes` is too subtle.) A second push with pull requests, after amending a branch, executes
+18 plans (measured by patching `Plan.execute` and recording its callers; an error boundary's body counts
+as one of its own):
+
+| Executions | Where |
+| --- | --- |
+| 3 | `ensure_no_operation_in_progress`, the ref snapshot (`stacks`), a branch config read |
+| 3 | the destination check: the remote's default branch, and its cache write (`_write_configs`, 2) |
+| 2 | the classification, `merge_states` through `Evidence.ask` |
+| 2 | the push (`_push_updates`) |
+| 4 | `record_pulled_tips`: a config read, a ref read, then its config writes (2) |
+| 4 | after the push: `retarget_edits`' config read, `open_pull_requests`' checks, the stack link (2) |
+
+and about a dozen GitHub reads still run `gh` directly, outside any plan (`repository_query`,
+`pull_request_fields`, the paginated lookups). Each step is a commit of its own, its tests unchanged
+but for process-count pins, which go down; a new test counts push's executions (patching
+`Plan.execute`), its number lowered with each step, ending at one:
+
+1. **GitHub reads as nodes.** The numbered PR field reads, draft-creation repository metadata,
+   and orphan rebuild checks now use typed nodes. The viewer and dependent-PR selections share a
+   batch with the numbered fields where all inputs are known. Requests batch at most 20 selections.
+   Still to convert: the paginated reads in `open_pull_requests`, `merged_heads` and `source_landings`
+   following `protect_ref_pages`. A refused selection fails the request, so the current
+   `update_stack_sections` retry without `STACK_FIELDS` runs in a separate error boundary. It becomes
+   an expanding `Map` when that checkpoint is folded into the single execution.
+2. **The command's first reads in one round.** `operation_in_progress`, the ref snapshot and branch
+   config as nodes added up front; the selection, ownership and `settle_all` decisions in a `Map`.
+   Settling a finished restack writes config, so that `Map` adds the writes (`adds_writes`).
+3. **Destination checks.** The default-branch probe as an `LsRemote` node and its cache write as a
+   `WriteConfig` node, the decision a `Map` (`ensure_sync_destination`, `protected_push_defaults`).
+   The probes' thread goes with it.
+4. **Classification.** `merge_states` adds `Evidence`'s checks to the command plan (`add_checks`)
+   without executing: `skip_merged` and the upstream-rebase checks read their results in a `Map`.
+   `ask(plan=...)` goes.
+5. **The push.** `push_refspecs`' tip reads and `unpulled_commits`' reads as nodes; a `Map` builds
+   the leases and refspecs and adds the `Push` nodes, still in an `ErrorBoundary` so a rejection is
+   read rather than raised. `retarget_before_push`'s GitHub writes come before them in the same
+   chain, after the live protection reads.
+6. **After the push.** `record_pulled_tips`' reads and writes as nodes after the `Push`es
+   (`after=`); `retarget_edits`, `open_pull_requests`' checks and its `CreatePullRequest`s (each
+   `after` the push of its head), the description `UpdatePullRequest`s and the stack nodes as `Map`s
+   reading the push's report. Confirmed writes are still recorded where another failed: a `Map`
+   after each boundary reads each node's error and raises the command's error last.
+7. **The result.** `stack_infos` and `branch_infos` add their reads to the plan (they take it already),
+   and the CLI executes push's plan once; `use_command_plan` goes for push, and so do the
+   `ErrorBoundary`s that only kept a failed node from running again (`_read_all`, `_write_configs`'
+   and `execute_github`'s, where nothing reads a failure). `push --dry-run` executes it once with
+   `dry_run=True`.
+
+Then `sync` and `clean` the same way (both share steps 2-4 and 6 with push), and once all three
+execute once, the pin moves past py-git-client's `ec98edc`.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
 landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a

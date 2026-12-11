@@ -463,7 +463,7 @@ def test_prs_batches_changed_descriptions(
     # One request opens the drafts, and one more gives them the stack's descriptions, which need
     # the numbers the first assigned.
     assert mutations == [("create", ["pr1", "pr2", "pr3"]), ("update", ["PR_1", "PR_2", "PR_3"])]
-    assert len(gh.calls("api", "graphql", "--hostname", "github.com", "--input", "-")) == 2
+    assert len(gh.mutations()) == 2
     assert body(gh, 2) == stack("- `main`", "  - #1", "    - #2 👈", "      - #3")
 
 
@@ -566,7 +566,10 @@ def test_description_batch_keeps_gh_error_with_an_invalid_response(
 
     def gh_response(args: list[str], read_input: Callable[[], bytes]) -> tuple[int, bytes, bytes]:
         if args[:2] == ["api", "graphql"] and "--input" in args:
-            return 1, payload, b"gh: upstream proxy failed"
+            request = read_input()
+            if json.loads(request)["query"].startswith("mutation"):
+                return 1, payload, b"gh: upstream proxy failed"
+            return run_gh(args, lambda: request)
         return run_gh(args, read_input)
 
     monkeypatch.setattr(fake_gh, "run", gh_response)
