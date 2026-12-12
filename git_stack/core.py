@@ -374,12 +374,14 @@ class StackCore:
         current = self.git.current_branch()
         names: list[str] = [current] if current is not None and current in stacks else []
         if branches:
-            try:
-                names = self.named(branches, (), stacks)
-            except StackError:
-                # A name that isn't in a stack (an integration's) selects all of selected, which the command
-                # already checked the names of.
-                names = []
+            names = []
+            for selector in branches:
+                try:
+                    names += self.named([selector], (), stacks)
+                except StackError:
+                    # A name that isn't in a stack (an integration's), which the command already checked
+                    # is a branch: it adds nothing to the scope.
+                    continue
         if not names:
             return frozenset(selected)
         scope: set[str] = set()

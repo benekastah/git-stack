@@ -4095,7 +4095,21 @@ class StackClient(StackCore):
             and self.git.tip(b) != self.recorded_base(b, stacks.parent(b))
         )
 
+    def unselected_pull_requests(self, branches: Iterable[str], prs: Mapping[str, PullRequest]) -> set[str]:
+        """Branches with no PR that the command isn't opening one for: those above its selection."""
+        scope = self.new_pr_scope
+        return set() if scope is None else {b for b in branches if b not in prs and b not in scope}
+
     def deferred_pull_requests(self, branches: list[str], stacks: Stacks, prs: Mapping[str, PullRequest]) -> set[str]:
+        """Branches that get no new PR now: the drafts that would add a PR to a path already at its open
+        PR limit, and the branches above the selection (see unselected_pull_requests), which GitHub stacks
+        and descriptions leave out alike."""
+        unselected = self.unselected_pull_requests(branches, prs)
+        return unselected | self.depth_limited_pull_requests(branches, stacks, prs)
+
+    def depth_limited_pull_requests(
+        self, branches: list[str], stacks: Stacks, prs: Mapping[str, PullRequest]
+    ) -> set[str]:
         """Drafts that would add a PR to a path already at its open PR limit."""
         setting = self.git.config_value(MAX_PR_DEPTH_SETTING)
         if setting is None:
@@ -4511,9 +4525,7 @@ class StackClient(StackCore):
         prs = adapter.pull_requests()
         deferred = self.deferred_pull_requests(branches, stacks, prs)
         # Branches above the ones selected, with no pull request yet (see pull_request_scope).
-        unselected = {
-            b for b in branches if b not in prs and self.new_pr_scope is not None and b not in self.new_pr_scope
-        }
+        unselected = self.unselected_pull_requests(branches, prs)
         allowed = {prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
         if not dry_run:
             adapter.protect_retargets(branches, stacks)
@@ -4533,7 +4545,7 @@ class StackClient(StackCore):
                 if branch not in prs and branch not in deferred and branch not in unselected
             },
         )
-        steps = {b: PullRequestStep(b, stacks.parent(b), PullRequestAction.DEPTH_LIMIT) for b in deferred}
+        steps = {b: PullRequestStep(b, stacks.parent(b), PullRequestAction.DEPTH_LIMIT) for b in deferred - unselected}
         steps.update({b: PullRequestStep(b, stacks.parent(b), PullRequestAction.NOT_SELECTED) for b in unselected})
         opening: list[tuple[str, str, str]] = []
         for b in (branch for branch in branches if branch not in deferred and branch not in unselected):

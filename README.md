@@ -764,7 +764,7 @@ git stack restack --latest              # also move the stack onto main's latest
 - A branch checked out in another worktree is skipped, with a warning; see
   [Branches checked out in other worktrees](#branches-checked-out-in-other-worktrees).
 
-### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [-n]`
+### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [--all-prs] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [-n]`
 
 Bring the current stack (or the ones named, see [Groups](#groups)) up to date
 with the remote:
@@ -783,7 +783,7 @@ with the remote:
 Use `git stack sync -n` (or `--dry-run`) to preview fetched ref changes and predictable
 trunk fast-forwards. The preview contacts
 the Git remotes and can download objects. It leaves refs, FETCH_HEAD, the checkout, and
-GitHub unchanged. Add `--prs` to also show the GitHub repository's default branch.
+GitHub unchanged. Add `--prs` to also show the GitHub repository's default branch. With `--prs`, sync also opens draft pull requests for the branches it pushes, from the bottom of the stack through the current branch (or each one named), as `git stack prs` does; `--all-prs` opens them for every branch.
 Trunk predictions use Git 2.41's fetch report and currently require a locally known upstream ref.
 
 Pass `--no-verify` to skip the local pre-push hook.
@@ -949,10 +949,14 @@ PR edits made by git-stack, including changes to GitHub stack membership. Review
 the affected branches and PRs before publishing a stack. A remote PR's status
 can change between a check and the update.
 
-### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--override] [--force] [--no-verify] [--prs] [--rebuild-pr-stack] [--close-blocking-drafts] [--allow-shared]`
+### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--override] [--force] [--no-verify] [--prs] [--all-prs] [--rebuild-pr-stack] [--close-blocking-drafts] [--allow-shared]`
 
 Force-push (with lease) every branch in the current stack (or the ones named,
 see [Groups](#groups)), and set each one's upstream.
+
+With `--prs` it then opens draft pull requests for the branches from the bottom
+of the stack through the current branch (or through each one named), as
+`git stack prs` does; `--all-prs` opens them for every branch.
 
 Use `git stack push -n` (or `--dry-run`) to list the remote branches Git would
 create, advance, or force-update for an ordinary stack. It contacts the push
