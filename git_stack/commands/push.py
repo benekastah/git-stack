@@ -21,6 +21,7 @@ class Args(PRRebuildArgs):
     groups: list[str]
     remote: str | None
     prs: bool
+    all_prs: bool
     allow_shared: bool
     no_verify: bool
     dry_run: bool
@@ -48,7 +49,13 @@ def register(subparsers: Subparsers) -> None:
         "--prs",
         "--pr",
         action="store_true",
-        help="then open and update pull requests for them",
+        help="then open and update pull requests for them, from the bottom of the stack through the "
+        "current branch (or the named ones)",
+    )
+    p.add_argument(
+        "--all-prs",
+        action="store_true",
+        help="with --prs, open pull requests for every branch pushed, not only through the current branch",
     )
     add_allow_shared_argument(p)
     p.set_defaults(run=run, show=show, error=lambda result: result.error if isinstance(result, PushResult) else None)
@@ -73,6 +80,7 @@ def run(stack: StackClient, args: Args) -> PushResult | PushPreview:
         force=args.force,
         override=args.override,
         prs=args.prs,
+        all_prs=args.all_prs,
         allow_shared=args.allow_shared,
         no_verify=args.no_verify,
         **rebuild,

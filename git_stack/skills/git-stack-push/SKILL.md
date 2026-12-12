@@ -21,7 +21,10 @@ covers publication and any retargeting. Follow the approval rules in
 - Use `git stack push` for the current stack or `git stack push <branch>` for a
   named stack. Pass `-g` to include its group. Use `--remote <name>` to
   select one remote when tracked branches use several.
-- Use `git stack push --prs` to publish and open missing draft pull requests.
+- Use `git stack push --prs` to publish and open missing draft pull requests,
+  from the bottom of the stack through the current branch (or the branches
+  named); `--all-prs` opens them for every branch. `git stack prs` and
+  `git stack sync --prs` select the same way (`prs --all`, `sync --all-prs`).
   Both `git stack push --prs` and `git stack prs` can also retarget existing
   PRs, edit their descriptions, and update their GitHub stack links. Compare
   existing PR bases with the intended remote parents before running either.
