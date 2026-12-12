@@ -20,7 +20,7 @@ from git_stack.file_lock import file_lock
 from git_stack.git import GitClient
 from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
-from tests.helpers import Repo, kill_tree, start_process
+from tests.helpers import PROCESS_TIMEOUT, Repo, kill_tree, start_process
 
 # The commands that only read, each run on pr2 of make_stack's stack (see
 # settled_stacks).
@@ -119,7 +119,7 @@ def start_waiting_for_lock(
     result: list[object] = []
     thread = threading.Thread(target=lambda: result.append(command(reader)), daemon=True)
     thread.start()
-    assert waiting.wait(timeout=60)
+    assert waiting.wait(timeout=PROCESS_TIMEOUT)
     return thread, result
 
 
@@ -131,7 +131,7 @@ def test_reading_command_waits_for_the_lock_to_settle(repo: Repo, client: StackC
         # Nothing's recorded while another command has the lock.
         assert repo.config_exists("pr2", core.PENDING_BATCH_KEY)
         assert thread.is_alive()
-    thread.join(timeout=60)
+    thread.join(timeout=PROCESS_TIMEOUT)
 
     assert result == [new_base]
     assert not repo.config_exists("pr2", core.PENDING_BATCH_KEY)
@@ -145,7 +145,7 @@ def test_reading_command_finds_under_the_lock_what_another_settled(repo: Repo, c
         # The command holding the lock records it meanwhile.
         client.settle_all()
         config = (repo.path / ".git" / "config").read_bytes()
-    thread.join(timeout=60)
+    thread.join(timeout=PROCESS_TIMEOUT)
 
     assert result == [new_base]
     assert (repo.path / ".git" / "config").read_bytes() == config
@@ -163,7 +163,7 @@ def test_reading_command_reads_refs_again_under_the_lock(repo: Repo, client: Sta
         # the restack finished, but what it was restacked onto isn't in its
         # history any more.
         repo.git("update-ref", "refs/heads/pr2", old_base)
-    thread.join(timeout=60)
+    thread.join(timeout=PROCESS_TIMEOUT)
 
     assert result == [old_base]
     assert repo.config("pr2", core.BASE_KEY) == old_base
@@ -183,7 +183,7 @@ def test_reading_command_records_nothing_once_an_operation_stops(repo: Repo, cli
         thread, result = start_waiting_for_lock(repo, lambda reader: reader.base("pr2"))
         assert not client.git.cherry_pick(["refs/heads/side"])
         assert client.git.operation_in_progress()
-    thread.join(timeout=60)
+    thread.join(timeout=PROCESS_TIMEOUT)
 
     assert result == [old_base]
     assert repo.config("pr2", core.PENDING_BATCH_KEY) == pending
@@ -196,7 +196,7 @@ def test_next_goes_on_from_the_branch_checked_out_once_it_has_the_lock(repo: Rep
         thread, result = start_waiting_for_lock(repo, lambda reader: reader.next())
         # The command holding the lock switches branches meanwhile.
         repo.git("switch", "--quiet", "pr1")
-    thread.join(timeout=60)
+    thread.join(timeout=PROCESS_TIMEOUT)
 
     assert result == ["pr2"]
 
@@ -240,7 +240,7 @@ def start_waiting_command(repo: Repo) -> Iterator[Callable[..., subprocess.Popen
         first_line: list[str] = []
         reader = threading.Thread(target=lambda: first_line.append(stderr.readline()), daemon=True)
         reader.start()
-        reader.join(timeout=60)
+        reader.join(timeout=PROCESS_TIMEOUT)
         assert first_line == ["waiting for another git stack command in this repository to finish\n"]
         assert command.poll() is None
         return command
@@ -262,7 +262,7 @@ def test_command_waits_for_another_holding_the_lock(
     main_moves_on(repo)
     with lock_held_by_another_command(repo):
         restack = start_waiting_command("restack", "--latest")
-    out, err = restack.communicate(timeout=60)
+    out, err = restack.communicate(timeout=PROCESS_TIMEOUT)
 
     assert restack.returncode == 0, err
     assert "restacking pr1 onto main" in out
@@ -277,7 +277,7 @@ def test_parent_prints_only_the_parent_after_waiting_for_the_lock(
     restack_finished_by_hand(repo)
     with lock_held_by_another_command(repo):
         parent = start_waiting_command("parent")
-    out, err = parent.communicate(timeout=60)
+    out, err = parent.communicate(timeout=PROCESS_TIMEOUT)
 
     assert parent.returncode == 0, err
     assert out == "pr1\n"
@@ -289,7 +289,7 @@ def test_info_json_prints_only_its_list_after_waiting_for_the_lock(
     restack_finished_by_hand(repo)
     with lock_held_by_another_command(repo):
         info = start_waiting_command("info", "--json")
-    out, err = info.communicate(timeout=60)
+    out, err = info.communicate(timeout=PROCESS_TIMEOUT)
 
     assert info.returncode == 0, err
     assert [branch["name"] for branch in json.loads(out)] == ["main", "pr1", "pr2", "pr3"]

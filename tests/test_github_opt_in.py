@@ -45,7 +45,7 @@ def test_existing_github_ref_checks_prs_by_default(repo: Repo, gh: FakeGitHub, c
 
     denied = repo.stack_process(command, expect_success=False)
     assert "merge queue" in denied.stderr
-    assert "--force" in denied.stderr
+    assert "--override" in denied.stderr
     assert repo.remote_subject("pr3") == "pr3 c1"
     assert gh.calls("api", "graphql")
 
@@ -194,10 +194,11 @@ def test_push_rebuild_opens_missing_prs(repo: Repo, gh: FakeGitHub) -> None:
 
     repo.stack("push", "--prs", "--force")
 
-    assert [(pr["headRefName"], pr["baseRefName"], pr["isDraft"]) for pr in gh.load()["prs"]] == [
-        ("pr1", "main", True),
-        ("pr2", "pr1", True),
-        ("pr3", "pr2", True),
+    prs = gh.load()["prs"]
+    assert [(pr["headRefName"], pr["baseRefName"], pr["isDraft"], pr["maintainerCanModify"]) for pr in prs] == [
+        ("pr1", "main", True, True),
+        ("pr2", "pr1", True, True),
+        ("pr3", "pr2", True, True),
     ]
 
 

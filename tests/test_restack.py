@@ -252,24 +252,82 @@ def test_invalid_restack_selection_leaves_other_stacks_pending(repo: Repo, clien
     assert repo.config("tracked", "stackPendingRestack") == pending
 
 
-def test_restack_refuses_to_drop_local_merge_changes(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize("case", ["restack", "sync", "edited-merge", "new-conflict"])
+def test_restack_recreates_only_clean_merges(repo: Repo, client: StackClient, case: str) -> None:
     client.branch("pr1")
     repo.commit("a", "pr1\n", "pr1")
     repo.git("switch", "--quiet", "-c", "side")
     repo.commit("b", "side\n", "side")
+    side = repo.git("rev-parse", "side")
     repo.git("switch", "--quiet", "pr1")
     repo.commit("c", "other\n", "other")
-    repo.git("merge", "--no-ff", "--no-edit", "side")
+    repo.git("merge", "--no-ff", "--no-commit", "side")
+    if case == "edited-merge":
+        repo.write("a", "edit made only in the merge\n")
+        repo.git("add", "a")
+    repo.git("commit", "--quiet", "-m", "merge side")
     before = repo.git("rev-parse", "pr1")
+    client.branch("pr2")
+    repo.commit("a", "child\n", "child")
     repo.git("switch", "--quiet", "main")
     repo.write("d", "main\n")
     repo.git("add", "d")
     repo.git("commit", "--quiet", "-m", "main")
+    if case == "new-conflict":
+        repo.commit("b", "main changes side's file\n", "main conflicts with side")
     repo.git("switch", "--quiet", "pr1")
 
-    with pytest.raises(StackError, match="contains merge commits"):
+    if case == "edited-merge":
+        with pytest.raises(StackError, match="isn't a clean two-parent merge"):
+            client.restack(latest=True)
+        assert repo.git("rev-parse", "pr1") == before
+        assert repo.git("show", "pr1:a") == "edit made only in the merge"
+        return
+
+    if case == "sync":
+        client.sync(latest=True)
+    else:
+        if case == "new-conflict":
+            with pytest.raises(StackError, match="restacking pr1 stopped on a conflict"):
+                client.restack(latest=True)
+            assert repo.git("rev-parse", "pr1") == before
+            repo.write("b", "side\n")
+            repo.git("add", "b")
+            repo.git("rebase", "--continue")
         client.restack(latest=True)
-    assert repo.git("rev-parse", "pr1") == before
+
+    assert repo.git("rev-parse", "pr1") != before
+    parents = repo.git("show", "-s", "--format=%P", "pr1").split()
+    assert len(parents) == 2
+    main = repo.git("rev-parse", "main")
+    for parent in parents:
+        repo.git("merge-base", "--is-ancestor", main, parent)
+    assert repo.git("rev-parse", "side") == side
+    assert repo.config("pr1", "stackBase") == main
+    assert not repo.config_exists("pr1", "stackPendingRestack")
+    assert repo.config("pr2", "stackBase") == repo.git("rev-parse", "pr1")
+    assert repo.git("show", "pr2:a") == "child"
+    assert repo.git("show", "pr2:b") == "side"
+    assert repo.git("show", "pr2:d") == "main"
+
+
+def test_restack_refuses_side_history_from_a_rewritten_base(repo: Repo, client: StackClient) -> None:
+    repo.git("switch", "--quiet", "-c", "side")
+    repo.commit("b", "side on an older base\n", "side")
+    repo.git("switch", "--quiet", "main")
+    repo.commit("c", "old trunk\n", "trunk")
+    client.branch("pr1")
+    repo.commit("a", "feature\n", "feature")
+    repo.git("merge", "--no-ff", "--no-edit", "side")
+    tip = repo.git("rev-parse", "pr1")
+    repo.git("switch", "--quiet", "main")
+    repo.git("commit", "--quiet", "--amend", "-m", "rewritten trunk")
+    repo.git("switch", "--quiet", "pr1")
+
+    with pytest.raises(StackError, match="outside both the replay range and the new base"):
+        client.restack(latest=True)
+
+    assert repo.git("rev-parse", "pr1") == tip
 
 
 def test_info_uses_parent_branch_when_a_tag_has_the_same_name(repo: Repo, client: StackClient) -> None:

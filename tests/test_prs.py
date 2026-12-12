@@ -1,5 +1,6 @@
 """git stack prs, with tests/fake_gh.py standing in for gh."""
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -43,6 +44,19 @@ def opened(gh: FakeGitHub) -> list[tuple[str, str, str, str, bool]]:
         for pr in gh.load()["prs"]
         if "title" in pr
     ]
+
+
+def live_pull_request(number: int) -> bytes:
+    """Pull request number of make_stack's stack, as GitHub answers a change to it."""
+    base = "main" if number == 1 else f"pr{number - 1}"
+    fields = {"number": number, "state": "OPEN", "headRefName": f"pr{number}", "baseRefName": base}
+    author = {
+        "isCrossRepository": False,
+        "author": {"login": "me"},
+        "id": f"PR_{number}",
+        "url": f"https://github.com/acme/widgets/pull/{number}",
+    }
+    return json.dumps(fields | author).encode()
 
 
 def record_mutations(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
@@ -450,7 +464,6 @@ def test_prs_batches_changed_descriptions(
     # the numbers the first assigned.
     assert mutations == [("create", ["pr1", "pr2", "pr3"]), ("update", ["PR_1", "PR_2", "PR_3"])]
     assert len(gh.calls("api", "graphql", "--hostname", "github.com", "--input", "-")) == 2
-    assert not gh.calls("pr", "edit")
     assert body(gh, 2) == stack("- `main`", "  - #1", "    - #2 👈", "      - #3")
 
 
@@ -467,7 +480,7 @@ def test_prs_rechecks_protection_for_later_description_batches(
 
     def approve_after_first_update(request: dict[str, Any], state: dict[str, Any]) -> str:
         response = update_pull_requests(request, state)
-        if "p1" in request["variables"]:
+        if any(value["pullRequestId"] == "PR_1" for value in request["variables"].values()):
             state["prs"][1]["reviewDecision"] = "APPROVED"
         return response
 
@@ -500,12 +513,44 @@ def test_prs_reports_the_failed_description_from_a_partial_batch(
     assert stack_section.START in body(gh, 3)
 
 
+def test_prs_requires_the_response_to_confirm_the_requested_pr(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    client.push(prs=True)
+    state = gh.load()
+    for pr in state["prs"]:
+        pr["body"] = "new description"
+    state["fail_edits"] = [2]
+    gh.save(state)
+    update = fake_gh.update_pull_requests
+
+    def return_wrong_pr(request: dict[str, Any], state: dict[str, Any]) -> str:
+        response = json.loads(update(request, state))
+        response["data"]["m1"] = response["data"]["m0"]
+        return json.dumps(response)
+
+    monkeypatch.setattr(fake_gh, "update_pull_requests", return_wrong_pr)
+
+    with pytest.raises(StackError, match="couldn't update descriptions for #2;"):
+        client.prs()
+
+    assert stack_section.START in body(gh, 1)
+    assert body(gh, 2) == "new description"
+    assert stack_section.START in body(gh, 3)
+
+
 @pytest.mark.parametrize(
     "payload",
     [
         b"caf\xe9",
         b"[]",
-        b'{"data":{"p1":{"pullRequest":{"number":1}},"p2":null,"p3":{"pullRequest":{"number":3}}},"errors":[null]}',
+        # GitHub's answers to the first and last stand; the second it didn't answer.
+        b'{"data":{"m0":{"pullRequest":%s},"m2":{"pullRequest":%s}},"errors":[null]}'
+        % (live_pull_request(1), live_pull_request(3)),
+        # And one it answered null, as GraphQL nulls a field whose resolver failed.
+        b'{"data":{"m0":{"pullRequest":%s},"m1":null,"m2":{"pullRequest":%s}},"errors":[null]}'
+        % (live_pull_request(1), live_pull_request(3)),
     ],
 )
 def test_description_batch_keeps_gh_error_with_an_invalid_response(
@@ -528,7 +573,7 @@ def test_description_batch_keeps_gh_error_with_an_invalid_response(
 
     with pytest.raises(StackError, match="gh: upstream proxy failed") as failure:
         client.prs()
-    if b'"p2":null' in payload:
+    if b'"m0"' in payload:
         assert "couldn't update descriptions for #2;" in str(failure.value)
 
 
@@ -544,7 +589,7 @@ def test_prs_moves_the_stack_to_the_end_keeping_the_rest(repo: Repo, gh: FakeGit
     client.prs()
 
     assert body(gh, 1) == "added later\n\n" + stack("- `main`", "  - #1 👈", "    - #2", "      - #3")
-    assert [call[2] for call in gh.calls("pr", "edit")] == ["1"]  # the rest were up to date
+    assert gh.edited() == [1]  # the rest were up to date
 
 
 def test_push_with_prs_pushes_then_opens_pull_requests(
@@ -632,6 +677,28 @@ def test_prs_adds_new_pull_requests_to_the_top_of_the_stack_on_github(
     assert gh.stacks() == [[1, 2, 3, 4]]
 
 
+def test_prs_fails_to_add_to_a_github_stack_that_has_gone(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh.enable_stacks()
+    repo.make_stack()
+    client.push()
+    client.prs()
+    client.branch("pr4")
+    repo.commit("c", "pr4\n", "pr4 c1")
+    client.push()
+    link_stack = fake_gh.link_stack
+
+    def unstack_first(path: str, numbers: list[int], state: dict[str, Any]) -> str:
+        state["stacks"] = []  # someone unstacked it since git-stack read it
+        return link_stack(path, numbers, state)
+
+    monkeypatch.setattr(fake_gh, "link_stack", unstack_first)
+
+    with pytest.raises(StackError, match=r"linking #4 into a stack on GitHub failed:\n.*HTTP 404"):
+        client.prs()
+
+
 @pytest.mark.parametrize("beside", [False, True], ids=["chain", "tree"])
 def test_rebuild_stack_adds_to_the_top_of_a_github_stack_that_fits(
     repo: Repo, gh: FakeGitHub, client: StackClient, emitted: list[events.Event], beside: bool
@@ -705,7 +772,7 @@ def test_prs_falls_back_when_github_stack_ends_in_a_merged_pr(
     client.untrack(["pr2"])
     repo.git("config", "branch.pr3.stackParent", "pr1")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 2]]
 
@@ -941,7 +1008,7 @@ def test_prs_shows_the_group_across_roots_in_the_selected_pr(
         client.prs(["a"])
 
     assert body(gh, 1) == stack("- `main`", "  - #1 👈", "- `release`", "  - #2")
-    assert [call[2] for call in gh.calls("pr", "edit")] == ["1"]
+    assert gh.edited() == [1]
 
 
 def test_prs_batches_descriptions_across_roots(
@@ -959,7 +1026,6 @@ def test_prs_batches_descriptions_across_roots(
     client.prs(groups=["g"])
 
     assert mutations == [("create", ["a", "b"]), ("update", ["PR_1", "PR_2"])]
-    assert gh.calls("pr", "edit") == []
     assert body(gh, 1) == stack("- `main`", "  - #1 👈", "- `release`", "  - #2")
     assert body(gh, 2) == stack("- `main`", "  - #1", "- `release`", "  - #2 👈")
 
@@ -1028,7 +1094,7 @@ def test_push_unstacks_a_github_stack_that_no_longer_fits_a_branching_stack(
     repo.git("switch", "--quiet", "pr3")
     client.restack(onto="pr2b")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.push(prs=True)
     assert gh.stacks() == [[1, 2, 3]]
 
@@ -1083,7 +1149,7 @@ def test_prs_warns_when_a_stack_on_github_doesnt_match(
     client.prs()
     gh.enable_stacks([2, 1])  # linked by hand, in the wrong order
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[2, 1]]
 
@@ -1096,7 +1162,7 @@ def test_prs_warns_when_a_stack_on_github_is_in_another_order(
     client.prs()
     gh.enable_stacks([1, 3, 2])
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 3, 2]]
 
@@ -1129,7 +1195,7 @@ def test_push_requires_rebuild_stack_to_retarget_a_stacked_pull_request(
     client.restack(onto="pr1b")
 
     before = repo.git("rev-parse", "refs/remotes/origin/pr2")
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.push(prs=True)
 
     assert gh.stacks() == [[1, 2, 3]]
@@ -1157,7 +1223,7 @@ def test_prs_requires_rebuild_stack_to_retarget_a_stacked_pull_request(
     state["prs"][1]["baseRefName"] = "main"
     gh.save(state)
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.prs()
     assert gh.stacks() == [[1, 2, 3]]
     assert gh.load()["prs"][1]["baseRefName"] == "main"
@@ -1231,12 +1297,12 @@ def test_sync_requires_rebuild_stack_before_pushing_a_retargeted_pull_request(
     repo.commit("b", "updated\n", "pr2 update")
     before = repo.git("rev-parse", "refs/remotes/origin/pr2")
 
-    with pytest.raises(StackError, match="--force"):
+    with pytest.raises(StackError, match="--rebuild-pr-stack"):
         client.sync(prs=True)
     assert gh.stacks() == [[1, 2, 3]]
     assert repo.git("rev-parse", "refs/remotes/origin/pr2") == before
 
-    client.sync(prs=True, rebuild_stack=True)
+    repo.stack("sync", "--prs", "--rebuild-pr-stack")
     assert gh.stacks() == []
     assert gh.load()["prs"][1]["baseRefName"] == "pr1"
 
@@ -1307,6 +1373,9 @@ def test_push_checks_protected_stack_member_before_publishing_new_parent(repo: R
 
     result = repo.stack("push", "--prs", expect_success=False)
 
-    assert "--force" in result.stderr
+    assert "--rebuild-pr-stack" in result.stderr
+    blocked = repo.stack("push", "--prs", "--rebuild-pr-stack", expect_success=False)
+    assert "in the merge queue" in blocked.stderr
+    assert "--override" in blocked.stderr
     assert gh.stacks() == [[1, 2, 3]]
     assert not repo.git("branch", "--list", "pr1b", cwd=repo.origin)

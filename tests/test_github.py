@@ -132,7 +132,7 @@ def test_sync_respects_a_pull_request_with_a_differently_named_upstream(
 
     assert repo.git("show", "remote-feature:a", cwd=repo.origin) == "second"
     assert client.info(["local-feature"])[1].pull_request is not None
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_sync_keeps_a_pr_based_on_its_parents_upstream_name(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
@@ -155,7 +155,7 @@ def test_sync_keeps_a_pr_based_on_its_parents_upstream_name(repo: Repo, gh: Fake
     client.sync()
 
     assert repo.git("show", "remote-child:b", cwd=repo.origin) == "child updated"
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_prs_opens_for_the_configured_upstream_name(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
@@ -190,7 +190,7 @@ def test_sync_wont_guess_a_pr_base_from_another_remote(repo: Repo, gh: FakeGitHu
     with pytest.raises(StackError, match="parent pr1 tracks other"):
         client.sync(remote="origin", only_remote=True, prs=True)
     assert repo.git("rev-parse", "pr2", cwd=repo.origin) == before
-    assert not gh.calls("pr", "edit")
+    assert not gh.edited()
 
 
 def test_plain_push_does_not_report_missing_pull_requests(
@@ -240,7 +240,7 @@ def test_push_opens_a_new_pr_for_a_branch_whose_pr_was_closed(repo: Repo, gh: Fa
     client.push(prs=True)
 
     assert any(pr["headRefName"] == "pr3" and pr["number"] != 7 for pr in gh.load()["prs"])
-    assert gh.calls("pr", "edit") == []
+    assert 7 not in gh.edited()
 
 
 def test_push_ignores_pr_from_fork_with_same_branch_name(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
@@ -258,7 +258,7 @@ def test_push_ignores_pr_from_fork_with_same_branch_name(repo: Repo, gh: FakeGit
     client.push(prs=True)
 
     assert any(pr["headRefName"] == "pr3" and pr["number"] != 7 for pr in gh.load()["prs"])
-    assert gh.calls("pr", "edit") == []
+    assert 7 not in gh.edited()
 
 
 def test_merged_pr_of_earlier_branch_with_same_name_is_ignored(
@@ -476,7 +476,6 @@ def test_rebuild_unstacks_before_batching_ready_retargets(
     assert all("--dry-run" not in call for call in pushes)
 
     assert bases(gh) == {1: "main", 2: "main" if fail else "pr2"}
-    assert not any("--base" in call for call in gh.calls("pr", "edit"))
     assert len(gh.calls("api", "--hostname", "github.com", "-X", "POST", "repos/acme/widgets/stacks/1000/unstack")) == 1
     assert len(gh.calls("api", "graphql", "--hostname", "github.com", "--input", "-")) == 1
     assert gh.stacks() == ([] if fail else [[1, 2]])
@@ -493,7 +492,7 @@ def test_rebuild_rechecks_later_retarget_batches(repo: Repo, gh: FakeGitHub, mon
 
     def change_base_after_first_update(request: dict[str, Any], state: dict[str, Any]) -> str:
         response = update_pull_requests(request, state)
-        if "baseRefName" in request["variables"].get("p1", {}):
+        if any(v["pullRequestId"] == "PR_1" and "baseRefName" in v for v in request["variables"].values()):
             state["prs"][1]["baseRefName"] = "pr1"
         return response
 

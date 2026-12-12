@@ -1,16 +1,18 @@
 from git_stack.commands import (
-    PRProtectionArgs,
+    PRRebuildArgs,
     Subparsers,
-    add_pr_protection_arguments,
+    add_pr_override_argument,
+    add_pr_rebuild_arguments,
     add_stack_arguments,
     named_stacks,
     pr_protection,
+    pr_rebuild,
 )
 from git_stack.commands.info import print_tree
 from git_stack.stack import BranchInfo, PrsResult, PullRequestAction, PullRequestStep, StackClient
 
 
-class Args(PRProtectionArgs):
+class Args(PRRebuildArgs):
     """The arguments register's parser produces."""
 
     branches: list[str]
@@ -31,7 +33,13 @@ def register(subparsers: Subparsers) -> None:
     p.add_argument(
         "-n", "--dry-run", action="store_true", help="print the pull requests it would open, without opening them"
     )
-    add_pr_protection_arguments(p)
+    add_pr_override_argument(p)
+    add_pr_rebuild_arguments(p)
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="allow protected PR updates, stack rebuilds, and eligible draft closures (legacy)",
+    )
     p.set_defaults(run=run, show=show)
 
 
@@ -41,8 +49,7 @@ def run(stack: StackClient, args: Args) -> PrsResult:
         args.groups,
         remote=args.remote,
         dry_run=args.dry_run,
-        rebuild_stack=args.force,
-        close_orphaned_prs=args.force,
+        **pr_rebuild(args),
         **pr_protection(args),
     )
 

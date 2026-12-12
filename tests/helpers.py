@@ -54,6 +54,13 @@ def kill_tree(process: subprocess.Popen[str]) -> None:
     process.kill()
 
 
+PROCESS_TIMEOUT = 40
+"""Seconds the tests give a process they start, or a thread they wait for, when only a hang would
+keep it from finishing: far over how long one takes, even on CI's slowest system, and under
+conftest.HANG_TIMEOUT, so a deadlock fails with what the process printed before fail_hung_test
+ends the whole test."""
+
+
 def run_process(args: list[str], *, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess[str]:
     """subprocess.run(args, capture_output=True, encoding="utf-8"), but past timeout, it kills
     what the process started too (see kill_tree), not only the process, and fails the test with
@@ -182,7 +189,7 @@ class Repo:
         with operations.traced_subprocess() as environment:
             result = run_process(
                 [sys.executable, "-m", "tests.stack_entry", "-C", str(self.path), *args],
-                timeout=60,
+                timeout=PROCESS_TIMEOUT,
                 cwd=self.tmp,
                 env=environment,
             )
@@ -413,9 +420,19 @@ class FakeGitHub:
         """The gh commands run so far that start with prefix."""
         return [call for call in self.load()["calls"] if call[: len(prefix)] == list(prefix)]
 
+    def edited(self) -> list[int]:
+        """The pull requests changed so far (their base or description), in order."""
+        return list(self.load().get("edited", []))
+
+    def closed(self) -> list[int]:
+        """The pull requests closed so far, in order."""
+        return list(self.load().get("closed", []))
+
     def clear_calls(self) -> None:
         state = self.load()
         state["calls"] = []
+        state["edited"] = []
+        state["closed"] = []
         self.save(state)
 
     def fail(self, *commands: str) -> None:
@@ -437,7 +454,7 @@ class FakeGitHub:
         return [stack["prs"] for stack in self.load().get("stacks", [])]
 
     def fail_editing(self, *numbers: int) -> None:
-        """Make gh fail to edit the pull requests numbers."""
+        """Make gh fail to change or close the pull requests numbers."""
         state = self.load()
         state["fail_edits"] = list(numbers)
         self.save(state)

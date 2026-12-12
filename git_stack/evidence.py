@@ -57,11 +57,10 @@ class Evidence:
     def __init__(self, new_plan: Callable[[], Plan]) -> None:
         self.new_plan = new_plan
         self.answers: dict[Hashable, Any] = {}
-        # Every read ever wanted, as a node (made once, so two checks wanting one share it), and
-        # how its result becomes the answer.
-        self._nodes: dict[Hashable, tuple[Node[Any], Callable[[Any], Any]]] = {}
-        # The reads the check that is running wants, in order.
-        self._wanted: list[Hashable] = []
+        # The reads the check that is running wants, in order, each a node of its own and how its
+        # result becomes the answer. Two checks wanting one read make equal nodes, which the plan
+        # answers with one git, so no node is shared between checks, or carried into another plan.
+        self._wanted: dict[Hashable, tuple[Node[Any], Callable[[Any], Any]]] = {}
         # Set once a Plan failed: every read is then asked as it always was, one at a time, which
         # raises the same errors as without an Evidence.
         self.disabled = False
@@ -87,15 +86,13 @@ class Evidence:
         return [self.answers[key] for key, _, _ in reads]
 
     def _want(self, key: Hashable, node: Callable[[], Node[Any]], convert: Callable[[Any], Any]) -> None:
-        if key not in self._nodes:
-            self._nodes[key] = (node(), convert)
         if key not in self._wanted:
-            self._wanted.append(key)
+            self._wanted[key] = (node(), convert)
 
     def take(self) -> list[tuple[Hashable, Node[Any], Callable[[Any], Any]]]:
         """The reads the check that just stopped wanted, to be added to the plan."""
-        wanted, self._wanted = self._wanted, []
-        return [(key, *self._nodes[key]) for key in wanted]
+        wanted, self._wanted = self._wanted, {}
+        return [(key, *read) for key, read in wanted.items()]
 
 
 def add_checks[K, T](

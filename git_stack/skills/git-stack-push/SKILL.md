@@ -37,10 +37,11 @@ inspect what changed. Use `git-stack-pull` to take upstream work locally or
 that isn't your branch's upstream may belong to someone else. Verify its
 ownership before setting it as the upstream.
 
-Ask before using `--force` to replace commits, write to a protected
-destination, or rebuild a GitHub stack, and before `--allow-shared` to publish
-shared work. With `--prs`, `--force` can rebuild a stack. Before a rebuild, inspect the full GitHub stack and
-include every affected PR in the queue and approval checks.
-A rebuild can close eligible drafts. Show the user which drafts would close
-and get approval before running the rebuild.
-Forced stack pushes still use leases.
+Ask before using `--force` to replace commits or write to a protected
+destination, and before `--allow-shared` to publish shared work. Use
+`--override` with explicit approval for protected PR updates.
+To rebuild GitHub stack membership, use `--prs --rebuild-pr-stack` after
+inspecting the full stack, checking every affected PR, and getting approval.
+Show the user eligible draft closures and get approval before adding
+`--close-blocking-drafts`. Legacy `--prs --force` combines all of those
+permissions. Git still checks leases.

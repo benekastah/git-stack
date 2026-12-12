@@ -152,8 +152,9 @@ def test_untrack_every_branch(repo: Repo, chain: list[str]) -> None:
 # push, the refs again and the colour query); the config it records is written in process.
 PUSH_REWRITTEN = {1: 7, 3: 7, 10: 7}
 # `push` after GitHub's "Rebase stack" rebased the pushed stack on the remote: each branch is moved
-# to its upstream and has its base, pulled tip and upstream recorded.
-PUSH_AFTER_REMOTE_REBASE = {1: 22, 3: 43, 10: 113}
+# to its upstream and has its base, pulled tip and upstream recorded. One batch reads the histories
+# used to identify and verify the rebases. Replay comparisons share their binary patch reads.
+PUSH_AFTER_REMOTE_REBASE = {1: 19, 3: 30, 10: 65}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
 PUSH_GROUP_MAIN_MOVED = {2: 17, 5: 26}
@@ -183,6 +184,8 @@ def test_push_after_the_remote_rebased_the_stack(repo: Repo, chain: list[str]) -
     # Taken from the remote, not pushed over it.
     assert chain_tips(repo, chain) == rebased
     assert {b: repo.git("rev-parse", b, cwd=repo.origin) for b in chain} == rebased
+    parent_tips = [repo.git("rev-parse", "origin/main"), *(rebased[b] for b in chain[:-1])]
+    assert [repo.config(b, "stackBase") for b in chain] == parent_tips
 
 
 @pytest.mark.parametrize("count", [2, 5])

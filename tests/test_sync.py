@@ -101,7 +101,7 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
 
     def record(plan: Plan, *, dry_run: bool = False) -> None:
         execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch | Push) for node in plan.state().ran) and plan not in network_plans:
+        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in network_plans:
             network_plans.append(plan)
 
     monkeypatch.setattr(Plan, "execute", record)
@@ -113,16 +113,20 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
 
     ran = list(plan.state().ran)
     [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
-    classification, *replays = [node for node in ran if isinstance(node, ErrorBoundary)]
+    classification, *later = [node for node in ran if isinstance(node, ErrorBoundary)]
     assert ran.index(trunk_update) < ran.index(classification)
     assert repo.git("rev-parse", "main") == repo.git("rev-parse", "origin/main")
     assert len(classification.body) == 3
     assert all(node in classification.get().ran for node in classification.body)
-    assert any(isinstance(node, Rebase) for replay in replays for node in replay.get().ran)
-    assert any(isinstance(node, Push) for node in plan.state().ran)
+    assert any(isinstance(node, Rebase) for boundary in later for node in boundary.get().ran)
+    # A push runs inside an ErrorBoundary of its own, so a later execution never pushes again.
+    assert any(isinstance(node, Push) for boundary in later for node in boundary.get().ran)
 
 
-def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackClient) -> None:
+@pytest.mark.parametrize(("command", "diverged"), [("sync", False), ("pull", False), ("sync", True)])
+def test_sync_and_pull_fast_forward_upstream_merges(
+    repo: Repo, client: StackClient, command: str, diverged: bool
+) -> None:
     client.branch("pr1")
     repo.commit("a", "local\n", "local")
     client.push()
@@ -138,13 +142,29 @@ def test_sync_refuses_unseen_upstream_merge_commits(repo: Repo, client: StackCli
     (repo.forge / "a").write_text("merge resolution\n")
     repo.git("add", "a", cwd=repo.forge)
     repo.git("commit", "--quiet", "-m", "merge", cwd=repo.forge)
+    base = repo.config("pr1", "stackBase")
+    if command == "pull":
+        repo.commit_on_forge("main", "d", "new trunk file\n", "advance main")
+        repo.git("switch", "--quiet", "pr1", cwd=repo.forge)
+        repo.git("merge", "--no-ff", "--no-edit", "main", cwd=repo.forge)
+        base = repo.git("rev-parse", "main", cwd=repo.forge)
     repo.git("push", "--quiet", "origin", "pr1", cwd=repo.forge)
     upstream = repo.git("rev-parse", "pr1", cwd=repo.origin)
-
-    with pytest.raises(StackError, match="unseen merge commits"):
-        client.sync()
+    if diverged:
+        repo.commit("b", "local divergence\n", "local divergence")
+        local = repo.git("rev-parse", "pr1")
+        result = repo.stack(command, expect_success=False)
+        assert "unseen merge commits" in result.stderr
+        assert repo.git("rev-parse", "pr1") == local
+    else:
+        if command == "pull":
+            repo.git("switch", "--quiet", "main")
+        repo.stack(command, "pr1")
+        assert repo.git("rev-parse", "pr1") == upstream
+        assert repo.git("show", "pr1:a") == "merge resolution"
+        assert repo.config("pr1", "stackPulled") == upstream
+    assert repo.config("pr1", "stackBase") == base
     assert repo.git("rev-parse", "pr1", cwd=repo.origin) == upstream
-    assert repo.git("show", "pr1:a", cwd=repo.origin) == "merge resolution"
 
 
 @pytest.mark.parametrize(("local_change", "expected_checks"), [(False, 0), (True, 0)])
@@ -455,6 +475,8 @@ def test_sync_requires_force_to_push_to_default_branch(repo: Repo, client: Stack
 
     with pytest.raises(StackError, match="sync --force"):
         client.sync()
+    refused = repo.stack("sync", "--override", expect_success=False)
+    assert "sync --force" in refused.stderr
     assert repo.git("rev-parse", "main", cwd=repo.origin) == before
 
     client.sync(force=True)

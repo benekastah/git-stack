@@ -9,7 +9,9 @@ is done, remove it in the same change. What's wrong with what's built is in
 Each command collects its git operations into a `git_client.plan.Plan` and runs them with `execute()`,
 in as few git processes as git's batch forms allow, and a dry run prints the plan instead of running
 it. `sync` first, then `restack`, `push` and the rest; see [plan-port.md](plan-port.md) for how, the
-order, and the questions that decide it.
+order, and the questions that decide it. Every command has one plan, which the CLI makes, passes
+down and executes once: no internal function makes or executes a plan of its own, branches on whether
+it was given one, or starts a thread; see its "One plan, passed in" for how, one command at a time.
 
 ## A dry run that reads what it needs
 
@@ -37,7 +39,7 @@ stack's top, and never needs unstacking. A new branch on the chosen path's
 last branch joins it, being its only child.
 
 Changing the choice once the other child is in the GitHub stack needs
-`--pr-rebuild`, since GitHub can't take pull requests out of a stack.
+`--rebuild-pr-stack`, since GitHub can't take pull requests out of a stack.
 `info` marks the GitHub stack's branches, and `--json` gains a field for it.
 
 Groups aren't the way to say it: a group holds whole stacks, not paths

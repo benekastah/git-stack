@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -45,7 +46,6 @@ from git_client import (
     SetUpstream,
     Status,
     TreeChange,
-    TreePath,
     Unmerged,
     Upstream,
     Worktree,
@@ -113,6 +113,14 @@ from git_stack.git_command import ProcessEnv, find_git
 from git_stack.performance import active_timeline, record_phase
 
 DEFAULT_REMOTE = "origin"
+# For a broad literal path filter, reading bounded linear history in bulk can
+# be much cheaper than asking git log to apply each pathspec during the walk.
+PATCH_WALK_MIN_PATHS = 1024
+PATCH_WALK_MAX_COMMITS = 4096
+
+type RebaseHistories = Mapping[Revisions, list[Commit]]
+"""Prefetched histories keyed by commit ranges, newest commit first."""
+
 # The git commands git-stack runs that never move a ref or HEAD, or change a
 # branch's upstream, so the ref snapshot (see GitClient.snapshot) outlives them.
 # See changes_refs for a few more.
@@ -372,6 +380,19 @@ class GitClient:
             with git_errors():
                 raise node.error
         return node.get()
+
+    def _read_all[T](self, nodes: Sequence[Node[T]]) -> list[T]:
+        """Several reads in one execution, as _read makes one, grouped as their classes allow. They run
+        inside an ErrorBoundary, so a failed one isn't run again when the command's plan executes later
+        (a boundary is done whether or not its body failed)."""
+        plan = self.plan()
+        plan.add(ErrorBoundary(nodes))
+        self.execute_plan(plan)
+        for node in nodes:
+            if node.error is not None:
+                with git_errors():
+                    raise node.error
+        return [node.get() for node in nodes]
 
     @contextmanager
     def record_performance(self, recorder: PerformanceRecorder) -> Generator[None]:
@@ -673,38 +694,49 @@ class GitClient:
         return self.branch_config().get((branch, key.lower())) or None
 
     def config_set(self, branch: str, key: str, value: str) -> None:
-        self._write_config(ConfigSet(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value)])
+
+    def config_set_all(self, settings: Iterable[tuple[str, str, str]]) -> None:
+        """Set each (branch, key, value) in turn, in one plan execution, stopping at the first that fails."""
+        self._write_configs([ConfigSet(f"branch.{branch}.{key}", value) for branch, key, value in settings])
 
     def config_unset(self, branch: str, key: str, value: str | None = None) -> None:
         """Unset a branch setting, optionally only if it still has the given value."""
-        self._write_config(ConfigUnset(f"branch.{branch}.{key}", value))
+        self._write_configs([ConfigUnset(f"branch.{branch}.{key}", value)])
 
-    def _write_config(self, change: ConfigSet | ConfigUnset) -> None:
-        """Write one branch setting through a plan, retrying while the config file is locked."""
+    def _write_configs(self, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+        """Write branch settings in order through one plan execution, which writes them together, retrying
+        while the config file is locked; the first that fails leaves the rest unmade. They run inside an
+        ErrorBoundary, so a failed write isn't run again when the command's plan executes later."""
+        writes = {WriteConfig(change): change for change in changes}
+        if not writes:
+            return
         # Unless git says it changed nothing (an unset of a setting that isn't
         # there, or of one with several values), assume it changed something.
         # An unset git found nothing for, though the cache has the setting,
         # counts as a change too: the cache may be stale (see _cache_has).
-        changed = True
+        changed = list(changes)
         try:
             plan = self.plan()
-            write = WriteConfig(change)
-            if self._command_plan is not None:
-                write.on_failure(lambda _: True)
-            plan.add(write)
+            plan.add(ErrorBoundary(writes))
             plan.execute()
-            if write.error is not None:
-                raise write.error
-            result = write.get()
-            changed = result is ConfigResult.CHANGED or (
-                result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value)
-            )
-        except (ExecutionException, GitError, NoAnswerError) as failed:
-            error = failed.failures[failed.node] if isinstance(failed, ExecutionException) else failed
+            changed = [
+                change
+                for write, change in writes.items()
+                if not write.done
+                or (result := write.get()) is ConfigResult.CHANGED
+                or (result is ConfigResult.NOT_FOUND and self._cache_has(change.key, change.value))
+            ]
+            for write in writes:
+                if write.error is not None:
+                    raise write.error
+        except (ExecutionException, GitError, NoAnswerError) as failure:
+            error = failure.failures[failure.node] if isinstance(failure, ExecutionException) else failure
             if isinstance(error, NoAnswerError):
                 raise StackError(str(error)) from error
             if not isinstance(error, GitError):
                 raise error from None
+            change = next((change for write, change in writes.items() if write.error is error), None)
             if isinstance(change, ConfigSet):
                 raise StackError(f"git config {change.key} {change.value} failed:\n{error.stderr.strip()}") from error
         finally:
@@ -713,7 +745,7 @@ class GitClient:
                 # with GIT_CONFIG set, git config writes that file), so the
                 # cache wouldn't see it change.
                 self._config_read = False
-                if not change.key.rpartition(".")[2].lower().startswith("stack"):
+                if any(not change.key.rpartition(".")[2].lower().startswith("stack") for change in changed):
                     # It may have changed an upstream. A config write can't
                     # move a worktree's HEAD.
                     self._forget_refs(worktrees=False)
@@ -735,10 +767,31 @@ class GitClient:
         remote-tracking branch's full refname, or a local branch's
         <name>@{upstream}, is looked up in the snapshot, if there is one and
         has it (see snapshot)."""
+        return self.revs([ref])[ref]
+
+    def revs(self, refs: Iterable[str]) -> dict[str, str | None]:
+        """What rev gives for each of refs, with those the snapshot and the object cache can't answer
+        resolved together, in one execution."""
+        found: dict[str, str | None] = {}
+        asked: dict[str, Peel] = {}
+        for ref in dict.fromkeys(refs):
+            known = self._known_rev(ref)
+            if known is _UNKNOWN:
+                asked[ref] = Peel(parse_revision(ref), "commit")
+            else:
+                found[ref] = cast("str | None", known)
+        for ref, commit in zip(asked, self._resolve_all(list(asked.values())), strict=True):
+            if commit is not None and is_object_id(ref):
+                self._objects[ref, "commit"] = commit
+            found[ref] = commit
+        return found
+
+    def _known_rev(self, ref: str) -> str | None | object:
+        """What rev gives for ref without reading anything, or _UNKNOWN."""
         if not ref:
             return None
         if is_object_id(ref):
-            return self._object(ref, "commit")
+            return self._objects.get((ref, "commit"), _UNKNOWN)
         branch = ref.removesuffix("@{upstream}")
         # Only read the snapshot if it could answer, e.g. not for HEAD.
         cacheable = is_branch_name(branch) and (branch != ref or ref.startswith(("refs/heads/", "refs/remotes/")))
@@ -751,7 +804,7 @@ class GitClient:
                 return None
             if upstream in refs:
                 return refs[upstream].object
-        return self._resolve(Peel(parse_revision(ref), "commit"))
+        return _UNKNOWN
 
     def tip(self, branch: str) -> str:
         """The commit a local branch points at. Fail if the branch does not exist."""
@@ -829,19 +882,26 @@ class GitClient:
 
     def first_subject(self, base: str, branch: str) -> str | None:
         """The first subject Git displays for commits on branch since base."""
-        ref = f"refs/heads/{branch}"
-        commits = self._read(RevList(Revisions(parse_revision(ref), exclude=parse_revision(base)), reverse=True))
+        commits = self.commits(f"refs/heads/{branch}", [base], reverse=True)
         return commits[0].subject if commits else None
 
     def first_named_blob(self, ref: str, directories: Sequence[str], names: Collection[str]) -> str | None:
-        """Read the first matching blob in the given directories, in Git tree order."""
+        """Read the first matching blob in the given top-level directories, in Git tree order."""
+        try:
+            root = self._read(LsTree(Peel(parse_revision(ref), "tree")))
+        except StackError:
+            return None
+        subtrees = {entry.path: entry.id for entry in root if entry.type == "tree"}
         for directory in directories:
-            try:
-                tree = TreePath(parse_revision(ref), directory) if directory else Peel(parse_revision(ref), "tree")
-                entries = self._read(LsTree(tree))
-            except StackError:
-                # No such directory, as `check=False` had it.
-                continue
+            entries = root
+            if directory:
+                tree = subtrees.get(directory)
+                if tree is None:
+                    continue
+                try:
+                    entries = self._read(LsTree(tree))
+                except StackError:
+                    continue
             for entry in entries:
                 if entry.type == "blob" and entry.path.lower() in names:
                     result = self._read(ReadObject(entry.id, "blob"))
@@ -862,6 +922,14 @@ class GitClient:
     def _resolve(self, rev: Peel) -> str | None:
         """Resolve a revision."""
         return self._read(RevParse(rev), evidence_key=("resolve", rev))
+
+    def _resolve_all(self, revs: Sequence[Peel]) -> list[str | None]:
+        """Resolve revisions together, as _resolve resolves one."""
+        if len(revs) <= 1:
+            return [self._resolve(rev) for rev in revs]
+        if self._command_plan is not None and (evidence := self.evidence) is not None:
+            return evidence.read_all([(("resolve", rev), functools.partial(RevParse, rev), _same) for rev in revs])
+        return self._read_all([RevParse(rev) for rev in revs])
 
     def author_email(self) -> str | None:
         """The email address git authors commits with, or None if it has none."""
@@ -1118,7 +1186,9 @@ class GitClient:
         if defaults is not None:
             # This is a cache: a busy config lock should not prevent an otherwise safe push.
             with suppress(StackError):
-                self._write_config(ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)})))
+                self._write_configs(
+                    [ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)}))]
+                )
         return defaults
 
     def push_default_identity(self, remote: str) -> str | None:
@@ -1620,28 +1690,27 @@ class GitClient:
         """Make updates with a Plan of Push nodes, which run as one `git push`, and give git's whole report
         of it, as a rejected push gives it too (its returncode isn't 0). Git's own output is captured
         (a plan's gits may run at once), so it comes when the push ends, not as it runs. Any other failure
-        is a StackError."""
+        is a StackError.
+
+        The pushes run inside an ErrorBoundary, which is done whether or not they fail, so a command's
+        plan executed again later doesn't push a second time."""
+        # git's argument limit can split a non-atomic push into several gits, each reporting its own part.
+        assert atomic or len(updates) == 1, "a non-atomic push of several updates would report only part"
         plan = self._sync_plan if self._sync_plan is not None else self.plan()
         pushes = [
-            plan.add(Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream))
-            for update in updates
+            Push(remote, update, atomic=atomic, no_verify=no_verify, set_upstream=set_upstream) for update in updates
         ]
-        try:
-            try:
-                plan.execute()
-            except ExecutionException as failed:
-                cause = failed.__cause__
-                if isinstance(cause, PushRejectedError):
-                    return cause.result
-                if isinstance(cause, GitError):
-                    self._print_stdout(without_report(cause.stdout or ""))
-                if isinstance(cause, Exception):
-                    with git_errors():
-                        raise cause from None
-                raise
-            return pushes[0].get().result
-        finally:
-            self._ran(("push",))
+        plan.add(ErrorBoundary(pushes))
+        self.execute_plan(plan, ("push",))
+        error = pushes[0].error
+        if isinstance(error, PushRejectedError):
+            return error.result
+        if isinstance(error, GitError):
+            self._print_stdout(without_report(error.stdout or ""))
+        if error is not None:
+            with git_errors():
+                raise error
+        return pushes[0].get().result
 
     def push(
         self,
@@ -1873,7 +1942,9 @@ class GitClient:
             return ""
         return name or ""
 
-    def rebase(self, base: str, branch: str, *, onto: str, update_refs: bool) -> bool:
+    def rebase(
+        self, base: str, branch: str, *, onto: str, update_refs: bool, rebase_merges: bool | None = None
+    ) -> bool:
         """Rebase the commits of branch after base onto onto, with git's output going to the terminal.
         Whether it finished: False if it stopped, e.g. on a conflict."""
         return self._replay(
@@ -1882,6 +1953,7 @@ class GitClient:
                 branch,
                 onto=parse_revision(onto),
                 update_refs=update_refs,
+                rebase_merges=rebase_merges,
                 inherit_output=True,
                 stdout=self.passthrough_stdout,
             ),
@@ -2002,6 +2074,10 @@ class GitClient:
         plan.add(RefTransaction(expected, update=change))
         self.execute_plan(plan, *(("update-ref",),) if change is not None else ())
 
+    def merge_has_own_changes(self, commit: Commit) -> bool:
+        """Whether a merge's tree can't be reconstructed by cleanly merging its parents."""
+        return len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
+
     def merges_with_own_changes(self, tip: str, not_in: Sequence[str]) -> list[str]:
         """The merge commits reachable from tip, but not from any of not_in, that
         change something merging their parents wouldn't: their tree isn't what a
@@ -2016,17 +2092,42 @@ class GitClient:
             merges = evidence.read(("merges", walk), lambda: RevList(walk), list)
         else:
             merges = self._read(RevList(walk))
-        return [
-            commit.id
-            for commit in merges
-            if len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
-        ]
+        return [commit.id for commit in merges if self.merge_has_own_changes(commit)]
 
     def commit_patch_ids(self, *specs: CommitPatches | DiffPatch) -> list[list[tuple[str, str]]]:
         """For each of specs, (patch-id, commit) for each commit it gives, in the
         order git gives them, with one `git patch-id` for them all. For a diff, the
         commit is all zeros. Paths of a walk are as git lists them (e.g. `git diff
         --name-only`): from the top of the worktree, and taken literally."""
+        walks: dict[int, list[str]] = {}
+        for index, spec in enumerate(specs):
+            if isinstance(spec, CommitPatches):
+                try:
+                    commits = self._large_patch_walk(spec)
+                except StackError:
+                    # Git's path walk may succeed without the additional raw diffs.
+                    continue
+                if commits is not None:
+                    walks[index] = commits
+        if not walks:
+            return self._read_patch_ids(specs)
+
+        selected: dict[int, CommitPatches | DiffPatch] = {}
+        for index, spec in enumerate(specs):
+            if index not in walks:
+                selected[index] = spec
+            elif commits := walks[index]:
+                assert isinstance(spec, CommitPatches)
+                selected[index] = replace(spec, revisions=Revisions(commits, no_walk=True), full_diff=False)
+        answers = dict(zip(selected, self._read_patch_ids(tuple(selected.values())), strict=True))
+        # Git's no-walk sorts by timestamp. Revert checks need the same
+        # ancestry order as the original commit walk, even with clock skew.
+        for index, commits in walks.items():
+            patches = {commit: (patch, commit) for patch, commit in answers.get(index, ())}
+            answers[index] = [patches[commit] for commit in commits if commit in patches]
+        return [answers[index] for index in range(len(specs))]
+
+    def _read_patch_ids(self, specs: Sequence[CommitPatches | DiffPatch]) -> list[list[tuple[str, str]]]:
         if not specs:
             return []
         if (evidence := self.evidence) is not None and not evidence.disabled:
@@ -2037,32 +2138,107 @@ class GitClient:
         self.execute_plan(plan)
         return [node.get() for node in nodes]
 
+    def _large_patch_walk(self, spec: CommitPatches) -> list[str] | None:
+        """Return candidate commits for a large linear walk, or use Git's path walk."""
+        walk = spec.revisions
+        if (
+            not spec.full_diff
+            or len(walk.paths) < PATCH_WALK_MIN_PATHS
+            or walk.merges is not False
+            or len(walk.include) != 1
+            or len(walk.exclude) != 1
+            or not isinstance(walk.include[0], str)
+            or not isinstance(walk.exclude[0], str)
+            or walk.first_parent
+            or walk.cherry_pick
+            or walk.since is not None
+            or walk.author is not None
+            or any(path.endswith("/") for path in walk.paths)
+        ):
+            return None
+        unfiltered = replace(walk, paths=(), merges=None)
+        history = functools.partial(RevList, unfiltered, max_count=PATCH_WALK_MAX_COMMITS + 1)
+        evidence = self.evidence
+        commits = (
+            evidence.read(("patch-walk", unfiltered), history, list)
+            if evidence is not None and not evidence.disabled
+            else self._read(history())
+        )
+        # Git may simplify a merge to the parent that agrees on the selected
+        # paths. A raw diff filter gives the same selection only on linear history.
+        if len(commits) > PATCH_WALK_MAX_COMMITS or any(len(commit.parents) > 1 for commit in commits):
+            return None
+
+        paths = set(walk.paths)
+        if not commits or "" in paths:
+            return [commit.id for commit in commits]
+        if evidence is not None and not evidence.disabled:
+            changed = evidence.read_all(
+                [
+                    (("patch-walk-diff", commit.id), functools.partial(DiffTreeNode, commit.id, renames=False), list)
+                    for commit in commits
+                ]
+            )
+        else:
+            changed = self._read_all([DiffTreeNode(commit.id, renames=False) for commit in commits])
+        return [
+            commit.id
+            for commit, changes in zip(commits, changed, strict=True)
+            if any(self._matches_literal_path(change.path, paths) for change in changes)
+        ]
+
+    @staticmethod
+    def _matches_literal_path(path: str, filters: set[str]) -> bool:
+        while path:
+            if path in filters:
+                return True
+            path = path.rpartition("/")[0]
+        return False
+
     @staticmethod
     def _patch_id_node(spec: CommitPatches | DiffPatch) -> Callable[[], PatchIdNode]:
         return lambda: PatchIdNode(spec)
 
-    def identity_counts(self, revisions: Revisions) -> Counter[str]:
+    def identity_counts(self, revisions: Revisions, *, histories: RebaseHistories | None = None) -> Counter[str]:
         """Count commit identities, including repeated author, date and subject."""
-        commits = self._read(RevList(revisions))
+        commits = histories.get(revisions) if histories is not None else None
+        if commits is None:
+            commits = self._read(RevList(revisions))
         return Counter(_identity(commit) for commit in commits)
 
-    def is_rebased_copy(self, base: str, tip: str, new_base: str, new_tip: str) -> bool:
+    def uses_tree_attributes(self) -> bool:
+        """Whether Git is configured to read attributes from a tree that a ref may name."""
+        return "GIT_ATTR_SOURCE" in os.environ or self.config_value("attr.tree") is not None
+
+    def is_rebased_copy(
+        self, base: str, tip: str, new_base: str, new_tip: str, *, histories: RebaseHistories | None = None
+    ) -> bool:
         """Compare an upstream history with replaying our commits into an isolated index."""
 
         plan = self.plan()
-        histories = [
-            plan.add(RevList(Revisions(parse_revision(head), exclude=parse_revision(upstream)), reverse=True))
-            for upstream, head in ((base, tip), (new_base, new_tip))
-        ]
-        self.execute_plan(plan)
-        ours, theirs = (history.get() for history in histories)
-        if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
+        walks = (Revisions(tip, exclude=base), Revisions(new_tip, exclude=new_base))
+        known: RebaseHistories = {} if histories is None else histories
+        reads = {walk: plan.add(RevList(walk, reverse=True)) for walk in dict.fromkeys(walks) if walk not in known}
+        if reads:
+            self.execute_plan(plan)
+        ours, theirs = (reads[walk].get() if walk in reads else list(reversed(known[walk])) for walk in walks)
+        matches = self.replay_comparison(new_base, ours, theirs)
+        if matches is None:
             return False
         plan = self.plan()
-        pairs = ((source.id, expected.id) for source, expected in zip(ours, theirs, strict=True))
-        matches = plan.add(CompareReplayedTrees(parse_revision(new_base), pairs))
+        plan.add(matches)
         self.execute_plan(plan)
         return matches.get()
+
+    @staticmethod
+    def replay_comparison(
+        new_base: str, ours: Sequence[Commit], theirs: Sequence[Commit]
+    ) -> CompareReplayedTrees | None:
+        """Verify the replay of two histories in oldest-first order if their identities match."""
+        if [_identity(commit) for commit in ours] != [_identity(commit) for commit in theirs]:
+            return None
+        pairs = ((source.id, expected.id) for source, expected in zip(ours, theirs, strict=True))
+        return CompareReplayedTrees(parse_revision(new_base), pairs)
 
     @staticmethod
     def _show_push_error(error: StackError) -> None:
@@ -2103,6 +2279,14 @@ class GitClient:
 # Git's --porcelain report of one destination: `To <url>`, a line for each ref, and `Done`.
 # The messages git prints about upstreams come between the refs and `Done`; they stay. The URL
 # has no `To ` in it, so hook text glued before the report (no final newline) is kept even if it has one.
+_UNKNOWN = object()
+"""What GitClient._known_rev gives for a ref it would have to read."""
+
+
+def _same[T](value: T) -> T:
+    return value
+
+
 _PUSH_REPORT = re.compile(r"To (?:(?!To )[^\n])*\n(?:[ +\-*=!]\t[^\n]*\n)+((?:branch '[^\n]*\n)*)(?:Done\n)?")
 
 

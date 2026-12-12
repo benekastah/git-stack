@@ -4,18 +4,18 @@ import functools
 import shlex
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
 from git_client import Revisions
-from git_client.plan import IsAncestor, Map, Node, Plan, RevParse
+from git_client.plan import CompareReplayedTrees, ErrorBoundary, IsAncestor, Map, Node, Plan, RevList, RevParse
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
-from git_stack.errors import BrokenStackError, StackError
+from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
 from git_stack.file_lock import file_lock
-from git_stack.git import GitClient, is_object_id
+from git_stack.git import GitClient, RebaseHistories, is_object_id
 from git_stack.stacks import Ownership, StackNode, Stacks
 
 PARENT_KEY = "stackParent"
@@ -57,6 +57,7 @@ LEGACY_PENDING_RESTACK_FROM_KEY = "stackPendingRestackFrom"
 # GitClient.identity_counts) of each commit being cherry-picked, one per line.
 PENDING_PULL_FROM_KEY = "stackPendingPullFrom"
 PENDING_PULLED_KEY = "stackPendingPulled"
+PENDING_UPSTREAM_FF_KEY = "stackPendingUpstreamFastForward"
 PENDING_PULL_UPSTREAM_KEY = "stackPendingPullUpstream"
 LEGACY_PULL_IDENTITIES_KEY = "stackPendingPullIdentities"
 PENDING_PULL_IDENTITIES_KEY = "stackPendingPullIdentityCounts"
@@ -87,6 +88,14 @@ OWNERSHIP_KEY = "stackOwnership"
 
 
 @dataclass(frozen=True)
+class UpstreamRebaseChecks:
+    """History reads and replay results keyed by the exact local and upstream commit ranges."""
+
+    histories: RebaseHistories
+    replays: dict[tuple[Revisions, Revisions], bool]
+
+
+@dataclass(frozen=True)
 class TrunkUpstream:
     """The upstream of a trunk (e.g. main), by its name (e.g. origin/main)
     and its ref, with the trunk's commit and the upstream's."""
@@ -111,7 +120,7 @@ class Settlement:
 
 @dataclass(frozen=True)
 class RemoteDeletion:
-    """A merged branch's upstream and the tip a delete is allowed to remove."""
+    """An upstream branch and the tip a delete is allowed to remove."""
 
     remote: str
     ref: str
@@ -145,8 +154,7 @@ class MergedRemoval:
 
 
 class Delete(enum.Enum):
-    """What sync and clean delete of a merged branch besides untracking it,
-    as -d says. Values are what -d takes."""
+    """What to delete besides untracking a branch. Values are what -d takes."""
 
     LOCAL = "local"
     REMOTE = "remote"
@@ -411,6 +419,7 @@ class StackCore:
         for settlement in self.batch_settlements(branch, forget_unfinished):
             self.apply(settlement)
         self.apply(self.pull_settlement(branch, forget_unfinished))
+        self.apply(self.upstream_fast_forward_settlement(branch, forget_unfinished))
 
     def apply(self, settlement: Settlement | None) -> None:
         """Write settlement, if there is one."""
@@ -550,6 +559,22 @@ class StackCore:
         )
         return Settlement(branch, None, tuple(sets), unsets)
 
+    def upstream_fast_forward_settlement(self, branch: str, forget_unfinished: bool) -> Settlement | None:
+        """Record an upstream fast-forward only once its exact tip is in the branch."""
+        git = self.git
+        pending = git.config_get(branch, PENDING_UPSTREAM_FF_KEY)
+        if pending is None:
+            return None
+        upstream_tip, base, identity = pending.split(" ", 2)
+        sets: tuple[tuple[str, str], ...] = ()
+        unsets = ((PENDING_UPSTREAM_FF_KEY, pending),)
+        if identity == self.upstream_identity(branch) and git.is_ancestor(upstream_tip, f"refs/heads/{branch}"):
+            sets = ((BASE_KEY, base), (PULLED_KEY, upstream_tip), (PULLED_UPSTREAM_KEY, identity))
+            unsets += ((TRACK_UPSTREAM_KEY, None),)
+        elif not forget_unfinished or git.other_worktree_of(branch) is not None:
+            return None
+        return Settlement(branch, None, sets, unsets)
+
     def settle_all(self, forget_unfinished: bool = True) -> None:
         for branch in self.stacks():
             self.settle(branch, forget_unfinished)
@@ -564,6 +589,7 @@ class StackCore:
             self.restack_settlement(branch, forget_unfinished=False)
             or self.batch_settlements(branch, forget_unfinished=False)
             or self.pull_settlement(branch, forget_unfinished=False)
+            or self.upstream_fast_forward_settlement(branch, forget_unfinished=False)
             for branch in self.stacks()
         )
 
@@ -619,8 +645,22 @@ class StackCore:
 
     def remember_check_result(self, branch: str, key: str, inputs: list[str], result: str) -> None:
         if self._write_checks:
-            tracked = {b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()}
-            self.checks.set(branch, key, " ".join([*inputs, result]), tracked)
+            self.checks.set(branch, key, " ".join([*inputs, result]))
+
+    @contextmanager
+    def writing_checks(self) -> Generator[None]:
+        """Write what the command's checks learned to the check cache, for the
+        branches still tracked, once, when the block (the command) ends, failed
+        or not, since a failed command's answers hold too (see CheckCache).
+        Writing never raises: not writing only means checking again. Hold it
+        around a command plan, not inside one: the config read it may make would
+        join that plan and resume it, running again what failed."""
+        try:
+            yield
+        finally:
+            if self._checks is not None:
+                with suppress(StackError):
+                    self._checks.flush({b for (b, k) in self.git.branch_config() if k == PARENT_KEY.lower()})
 
     @contextmanager
     def read_only_checks(self) -> Generator[None]:
@@ -655,24 +695,40 @@ class StackCore:
             self.set_parent(branch, parent)
             return True
         branch_ref = f"refs/heads/{branch}"
-        if git.has_merges(branch_ref, base):
+        rebase_merges = git.has_merges(branch_ref, base)
+        if rebase_merges:
             self.ensure_fresh_trunk_bases((branch,))
-            raise StackError(
-                f"{branch} contains merge commits; restack it manually while preserving merges, "
-                f"then run `git stack track {parent} --base <sha>`"
-            )
         if (worktree := git.other_worktree_of(branch)) is not None:
             self.emit(events.NotRestackedInOtherWorktree(branch, str(worktree)))
             return False
+        if rebase_merges:
+            self.ensure_restackable_merges(branch, parent, base, parent_tip)
         self.emit(events.Restacking(branch, parent))
         git.config_set(branch, PENDING_RESTACK_KEY, f"{git.tip(branch)} {parent_tip} {parent}")
-        if git.rebase(base, branch, onto=parent_tip, update_refs=False):
+        if git.rebase(base, branch, onto=parent_tip, update_refs=False, rebase_merges=True if rebase_merges else None):
             self.settle(branch, restack_completed=True)
             return True
         if git.operation_in_progress():
             raise self.stopped(f"restacking {branch}", "rebase", "rerun this command to finish the stack")
         git.config_unset(branch, PENDING_RESTACK_KEY)
         raise StackError(f"restacking {branch} onto {parent} failed; see git's output above")
+
+    def ensure_restackable_merges(self, branch: str, parent: str, base: str, parent_tip: str) -> None:
+        """Check that rebase can recreate the merges, with no side history outside its new base."""
+        git = self.git
+        merges = git.commits(f"refs/heads/{branch}", [base], merges=True)
+        for merge in merges:
+            if git.merge_has_own_changes(merge):
+                reason = "isn't a clean two-parent merge"
+            elif any(not git.is_ancestor(base, tip) and not git.is_ancestor(tip, parent_tip) for tip in merge.parents):
+                reason = "has a parent outside both the replay range and the new base"
+            else:
+                continue
+            track = shlex.join(("git", "stack", "track", parent, branch, "--base"))
+            raise StackError(
+                f"{branch} contains merge commits and {merge.id} {reason}. "
+                f"Restack it manually while preserving merges, then run `{track} <sha>`"
+            )
 
     def stale_trunk_base(self, branch: str) -> tuple[str, str, str] | None:
         """Find a repair candidate when every merge in the replay range belongs to trunk."""
@@ -758,8 +814,8 @@ class StackCore:
         before, and has a base (so one rebase replays what's after it) that is before's tip,
         which before's rebase moves. The first needs restacking, as restack_branch checks.
 
-        Anything that makes restack_branch stop or skip a branch (a merge commit, another
-        worktree) is left to it, which tells the user: that's no chain."""
+        Branches in other worktrees and chains that would replay a merge are
+        handled one at a time by restack_branch."""
         git = self.git
         parent_tip = git.rev(f"refs/heads/{parent}")
         if parent_tip is None or any(git.config_get(b, INTEGRATION_KEY) is not None for b in (branch, parent)):
@@ -799,8 +855,7 @@ class StackCore:
             )
         if len(chain) < 2:
             return []
-        # One rebase replays everything after the first's base, and restack_branch refuses a
-        # branch with merge commits, which that would flatten.
+        # A merge needs its own merge-preserving rebase with update-refs disabled.
         base = self.git.config_get(chain[0], BASE_KEY)
         if base is None:
             return []
@@ -931,10 +986,7 @@ class StackCore:
         walked = git.commits(upstream_tip, exclude=known)
         unseen = {commit.id for commit in walked}
         if any(len(commit.parents) > 1 for commit in walked):
-            raise StackError(
-                f"{branch}'s upstream contains unseen merge commits; inspect and integrate them manually "
-                "before syncing or pushing"
-            )
+            raise UnseenUpstreamMerges(branch, tuple(commit.id for commit in walked))
         commits: list[str] = []
         if unseen:
             new_patches = git.new_patches(tip, upstream_tip)
@@ -982,6 +1034,47 @@ class StackCore:
             "to replace the remote with local history, use `git stack push --force`"
         )
 
+    def ensure_pull_tracked_upstream(
+        self, branch: str, commits: Sequence[str], allowed: bool, command: SyncCommand
+    ) -> None:
+        git = self.git
+        tracked_upstream = git.config_get(branch, TRACK_UPSTREAM_KEY)
+        if tracked_upstream and not allowed and any(git.is_ancestor(commit, tracked_upstream) for commit in commits):
+            raise StackError(
+                f"{branch}'s upstream has unseen commits from before it was re-tracked; "
+                f"inspect them before proceeding. If they are wanted, rerun `git stack {command.value} --pull-tracked-upstream`; "
+                "if they are obsolete copies of your own work, use `git stack push --force` to replace them"
+            )
+
+    def upstream_merge_fast_forward_base(self, branch: str, parent: str, upstream_tip: str) -> str | None:
+        """Which base to record if the upstream extends the branch on the same parent history."""
+        git = self.git
+        if not git.is_ancestor(f"refs/heads/{branch}", upstream_tip):
+            return None
+        base = self.recorded_base(branch, parent)
+        parent_tip = git.tip(parent)
+        if not git.is_ancestor(base, parent_tip):
+            return None
+        return parent_tip if git.is_ancestor(parent_tip, upstream_tip) else base
+
+    def fast_forward_upstream(self, branch: str, upstream_tip: str, base: str) -> bool:
+        """Take an upstream merge as-is, using the standard checkout and ref guards."""
+        git = self.git
+        if (worktree := git.other_worktree_of(branch)) is not None:
+            self.emit(events.NotPulledInOtherWorktree(branch, str(worktree)))
+            return False
+        identity = self.upstream_identity(branch)
+        assert identity is not None
+        previous = git.tip(branch)
+        checked_out = branch == git.current_branch()
+        git.config_set(branch, PENDING_UPSTREAM_FF_KEY, f"{upstream_tip} {base} {identity}")
+        plan = git.plan()
+        plan.add(git.fast_forward_node(branch, previous, upstream_tip, checked_out=checked_out))
+        git.execute_plan(plan, ("merge",) if checked_out else ("update-ref",))
+        self.apply(self.upstream_fast_forward_settlement(branch, True))
+        self.emit(events.FastForwarded(branch, git.upstream_name(branch)))
+        return True
+
     def pull_upstream(
         self, branch: str, parent: str, remote: str, pull_tracked_upstream: bool, command: SyncCommand
     ) -> bool:
@@ -1003,17 +1096,7 @@ class StackCore:
         commits = self.unpulled_commits(branch, parent, upstream_tip)
         if not commits:
             return True
-        tracked_upstream = git.config_get(branch, TRACK_UPSTREAM_KEY)
-        if (
-            tracked_upstream
-            and not pull_tracked_upstream
-            and any(git.is_ancestor(commit, tracked_upstream) for commit in commits)
-        ):
-            raise StackError(
-                f"{branch}'s upstream has unseen commits from before it was re-tracked; "
-                f"inspect them before proceeding. If they are wanted, rerun `git stack {command.value} --pull-tracked-upstream`; "
-                "if they are obsolete copies of your own work, use `git stack push --force` to replace them"
-            )
+        self.ensure_pull_tracked_upstream(branch, commits, pull_tracked_upstream, command)
         if (worktree := git.other_worktree_of(branch)) is not None:
             self.emit(events.NotPulledInOtherWorktree(branch, str(worktree)))
             return False
@@ -1047,7 +1130,15 @@ class StackCore:
         git.config_unset(branch, LEGACY_PULL_IDENTITIES_KEY)
         raise StackError(f"pulling upstream commits into {branch} failed; see git's output above")
 
-    def take_upstream_rebase(self, branch: str, parent: str, remote: str, allow_rewritten: bool = False) -> bool:
+    def take_upstream_rebase(
+        self,
+        branch: str,
+        parent: str,
+        remote: str,
+        allow_rewritten: bool = False,
+        *,
+        checks: UpstreamRebaseChecks | None = None,
+    ) -> bool:
         """Move branch to its upstream if that's branch's own commits rebased
         onto parent somewhere else (e.g. by GitHub's "Rebase stack" button),
         so they're neither pulled in again nor pushed over. Its base becomes
@@ -1059,13 +1150,16 @@ class StackCore:
         checked out in another worktree.
         """
         git = self.git
-        if (target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten)) is None:
+        if (target := self.upstream_rebase_target(branch, parent, remote, allow_rewritten, checks=checks)) is None:
             return False
         tip, upstream_tip, new_base = target
         if branch == git.current_branch():
             # Like a fast-forward, it keeps uncommitted changes, or fails
             # without touching them.
             git.reset_keep(upstream_tip)
+            # A checkout can change the attributes used when generating or applying patches.
+            if checks is not None:
+                checks.replays.clear()
         elif git.other_worktree_of(branch) is not None:
             return False
         else:
@@ -1077,10 +1171,74 @@ class StackCore:
         self.emit(events.TookUpstreamRebase(branch, f"{remote}/{branch}"))
         return True
 
-    def upstream_rebase_target(
-        self, branch: str, parent: str, remote: str, allow_rewritten: bool = False
-    ) -> tuple[str, str, str] | None:
-        """Find the local tip, rebased upstream tip, and new base without moving the branch."""
+    def upstream_rebase_checks(self, branches: Sequence[str], stacks: Stacks, remote: str) -> UpstreamRebaseChecks:
+        """Batch the history reads and likely replay comparisons before moving branches."""
+        git = self.git
+        walks, forks_by_range = self.upstream_rebase_ranges(branches, stacks, remote)
+        if not walks:
+            return UpstreamRebaseChecks({}, {})
+
+        plan = git.plan()
+        reads = {walk: RevList(walk) for walk in walks}
+        plan.add(ErrorBoundary(reads.values()))
+        git.execute_plan(plan)
+        histories = {walk: node.get() for walk, node in reads.items() if node.done}
+        # Moving even an unchecked-out branch can change the tree Git reads attributes from.
+        if git.uses_tree_attributes():
+            return UpstreamRebaseChecks(histories, {})
+        comparisons: dict[tuple[Revisions, Revisions], CompareReplayedTrees] = {}
+        for (local_walk, upstream_walk), fork in forks_by_range.items():
+            ours, theirs = histories.get(local_walk), histories.get(upstream_walk)
+            if (
+                not ours
+                or not theirs
+                or any(len(commit.parents) > 1 for history in (ours, theirs) for commit in history)
+            ):
+                continue
+            if (node := git.replay_comparison(fork, ours[::-1], theirs[::-1])) is not None:
+                comparisons[local_walk, upstream_walk] = node
+        if comparisons:
+            plan.add(ErrorBoundary(comparisons.values()))
+            git.execute_plan(plan)
+        # Leave any failed check to the parent-first adoption, so errors surface in order.
+        return UpstreamRebaseChecks(histories, {walks: node.get() for walks, node in comparisons.items() if node.done})
+
+    def upstream_rebase_ranges(
+        self, branches: Sequence[str], stacks: Stacks, remote: str
+    ) -> tuple[list[Revisions], dict[tuple[Revisions, Revisions], str]]:
+        """The histories to prefetch and the likely fork for each pair to compare."""
+        git = self.git
+        walks: dict[Revisions, None] = {}
+        forks_by_range: dict[tuple[Revisions, Revisions], str] = {}
+        for branch in branches:
+            inputs = self.upstream_rebase_inputs(branch, remote)
+            if inputs is None:
+                continue
+            tip, upstream_tip, base = inputs
+            if not is_object_id(base):
+                continue
+            if not walks and not git.cacheable_history():
+                return [], {}
+            local_walk = Revisions(tip, exclude=base)
+            walks[local_walk] = None
+            parent = stacks.parent(branch)
+            upstream = git.rev(f"{parent}@{{upstream}}")
+            local = git.rev(f"refs/heads/{parent}")
+            # Prefer the newer tip when linear. After a stack rebase the parent's upstream
+            # is normally the child's new base, but a tracking ref can also be stale.
+            forks = (upstream, local)
+            if upstream and local and upstream != local and git.is_ancestor(upstream, local):
+                forks = (local, upstream)
+            for fork in dict.fromkeys(forks):
+                if fork is not None and git.is_ancestor(fork, upstream_tip):
+                    upstream_walk = Revisions(upstream_tip, exclude=fork)
+                    walks[upstream_walk] = None
+                    forks_by_range[local_walk, upstream_walk] = fork
+                    break
+        return list(walks), forks_by_range
+
+    def upstream_rebase_inputs(self, branch: str, remote: str) -> tuple[str, str, str] | None:
+        """The local tip, upstream tip, and recorded base if the branch might adopt its upstream."""
         git = self.git
         if not git.tracks_same_name(branch, remote):
             return None
@@ -1089,12 +1247,38 @@ class StackCore:
         base = git.config_get(branch, BASE_KEY)
         if upstream_tip in (None, tip) or base is None or git.config_get(branch, PULLED_KEY) != tip:
             return None
-        own = git.identity_counts(Revisions(tip, exclude=base))
+        return tip, upstream_tip, base
+
+    def upstream_rebase_target(
+        self,
+        branch: str,
+        parent: str,
+        remote: str,
+        allow_rewritten: bool = False,
+        *,
+        checks: UpstreamRebaseChecks | None = None,
+    ) -> tuple[str, str, str] | None:
+        """Find the local tip, rebased upstream tip, and new base without moving the branch."""
+        inputs = self.upstream_rebase_inputs(branch, remote)
+        if inputs is None:
+            return None
+        tip, upstream_tip, base = inputs
+        git = self.git
+        if checks is not None and checks.histories and not git.cacheable_history():
+            checks = None
+        histories = checks.histories if checks is not None else None
+        local_walk = Revisions(tip, exclude=base)
+        own = git.identity_counts(local_walk, histories=histories)
         # The upstream may be on commits the local parent doesn't have yet,
         # e.g. main's latest, when it hasn't been fetched and fast-forwarded.
         forks = (git.merge_base(ref, upstream_tip) for ref in (f"refs/heads/{parent}", f"{parent}@{{upstream}}"))
         new_base = next(
-            (f for f in forks if f and git.identity_counts(Revisions(upstream_tip, exclude=f)) == own), None
+            (
+                f
+                for f in forks
+                if f and git.identity_counts(Revisions(upstream_tip, exclude=f), histories=histories) == own
+            ),
+            None,
         )
         if not own or new_base is None:
             return None
@@ -1103,7 +1287,11 @@ class StackCore:
                 f"{remote}/{branch} may be a rebased copy of {branch}, but contains merge commits; "
                 "inspect both histories before deciding how to proceed"
             )
-        if not git.is_rebased_copy(base, tip, new_base, upstream_tip):
+        upstream_walk = Revisions(upstream_tip, exclude=new_base)
+        matches = checks.replays.get((local_walk, upstream_walk)) if checks is not None else None
+        if matches is None:
+            matches = git.is_rebased_copy(base, tip, new_base, upstream_tip, histories=histories)
+        if not matches:
             if allow_rewritten:
                 return None
             raise StackError(
@@ -1303,7 +1491,7 @@ class StackCore:
         if (deletion := removal.remote_deletion) is not None:
             if check_delete is not None and defer is None:
                 check_delete(deletion)
-            if not self.delete_merged_upstream(branch, deletion, no_verify, defer):
+            if not self.delete_upstream(branch, deletion, no_verify, defer):
                 return False
         self.finish_merged_removal(branch, stacks, removal)
         return True
@@ -1327,23 +1515,30 @@ class StackCore:
         remote = git.remote_branch(branch)
         if remote is None or (not allow_different_upstream and not git.tracks_same_name(branch, remote[0])):
             return MergedRemoval(delete_local)
-        remote_name, ref, tip = remote
+        remote_name, ref, _ = remote
         root = stacks.root(branch)
         root_ref = f"refs/heads/{git.remote_branch_name(root, remote_name)}"
         if ref == root_ref or (remote_name, ref) in protected_refs:
             return MergedRemoval(delete_local)
         if delete is not None and delete.deletes_remote:
-            defaults = git.push_default_branches(remote_name)
-            if defaults is None:
-                upstream = git.upstream_name(branch)
-                raise StackError(f"can't determine {remote_name}'s default branch; refusing to delete {upstream}")
-            if ref.removeprefix("refs/heads/") in defaults:
-                return MergedRemoval(delete_local)
-            children = tuple((child, git.remote_branch_name(child, remote_name)) for child in stacks.children(branch))
-            return MergedRemoval(delete_local, RemoteDeletion(remote_name, ref, tip, children))
+            return MergedRemoval(delete_local, self.prepare_remote_deletion(branch, stacks, remote))
         return MergedRemoval(
             delete_local, kept_upstream=(git.upstream_name(branch), remote_name, ref.removeprefix("refs/heads/"))
         )
+
+    def prepare_remote_deletion(
+        self, branch: str, stacks: Stacks, upstream: tuple[str, str, str]
+    ) -> RemoteDeletion | None:
+        """Pin the deletion to its observed tip, keeping any destination's default branch."""
+        remote, ref, tip = upstream
+        defaults = self.git.push_default_branches(remote)
+        if defaults is None:
+            upstream_name = self.git.upstream_name(branch)
+            raise StackError(f"can't determine {remote}'s default branch; refusing to delete {upstream_name}")
+        if ref.removeprefix("refs/heads/") in defaults:
+            return None
+        children = tuple((child, self.git.remote_branch_name(child, remote)) for child in stacks.children(branch))
+        return RemoteDeletion(remote, ref, tip, children)
 
     def finish_merged_removal(
         self, branch: str, stacks: Stacks, removal: MergedRemoval, *, deleted_tip: str | None = None
@@ -1355,8 +1550,12 @@ class StackCore:
         if removal.kept_upstream is not None:
             self.emit(events.RemoteBranchKept(*removal.kept_upstream))
 
-    def delete_merged_upstream(
-        self, branch: str, deletion: RemoteDeletion, no_verify: bool, defer: Callable[[RemoteDeletion], None] | None
+    def delete_upstream(
+        self,
+        branch: str,
+        deletion: RemoteDeletion,
+        no_verify: bool,
+        defer: Callable[[RemoteDeletion], None] | None = None,
     ) -> bool:
         """Queue a deletion for an atomic sync push, or delete it now."""
         if defer is not None:

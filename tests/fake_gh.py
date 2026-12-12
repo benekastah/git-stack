@@ -4,7 +4,8 @@
 Keeps pull requests and the calls it got in the JSON file at $FAKE_GH_STATE,
 and fails for commands whose first argument is listed in its "fail" key, for
 opening pull requests of the branches in its "fail_heads" key, and for editing
-the pull requests numbered in its "fail_edits" key. A pull
+the pull requests numbered in its "fail_edits" key; "edited" lists the pull
+requests it changed, in order. A pull
 request's "author" is "me", the gh user, unless it says otherwise (None for a
 deleted account).
 
@@ -57,7 +58,6 @@ class GhError(Exception):
 
 def respond(args: list[str], state: dict[str, Any]) -> str | None:
     """Handle the gh command args, updating state. Return what gh would print, or None."""
-    prs: list[dict[str, Any]] = state["prs"]
     if args[:2] == ["api", "graphql"]:
         return respond_graphql(args, state)
     path = next((a for a in args if "/stacks" in a), None)
@@ -65,13 +65,6 @@ def respond(args: list[str], state: dict[str, Any]) -> str | None:
         return stacks_api(path, state)
     if args[0] == "api" and "user" in args:
         return "me"
-    if args[:2] == ["pr", "close"]:
-        pr = next(pr for pr in prs if pr["number"] == int(args[2]))
-        pr["state"] = "CLOSED"
-        return None
-    if args[:2] == ["pr", "edit"]:
-        edit_pull_request(args, state)
-        return None
     sys.exit(f"fake gh: unexpected {args}")
 
 
@@ -163,6 +156,8 @@ def field_of(pr: dict[str, Any], name: str, state: dict[str, Any]) -> object:
         return None if author is None else {"login": author}
     if name == "id":
         return f"PR_{pr['number']}"
+    if name == "url":
+        return f"https://github.com/acme/widgets/pull/{pr['number']}"
     if name == "stack":
         return stack_of(pr["number"], state)
     if name == "timelineItems":
@@ -232,10 +227,14 @@ def link_stack(path: str, numbers: list[int], state: dict[str, Any]) -> str:
         # Like GitHub's, a stack's number is never reused.
         number = state.get("next_stack", 1000)
         state["next_stack"] = number + 1
-        state["stacks"].append({"number": number, "prs": numbers})
+        stack = {"number": number, "prs": numbers}
+        state["stacks"].append(stack)
     else:
-        next(stack for stack in state["stacks"] if stack["number"] == int(match.group(1)))["prs"].extend(numbers)
-    return json.dumps({"pull_requests": [{"number": n} for n in numbers]})
+        stack = next((stack for stack in state["stacks"] if stack["number"] == int(match.group(1))), None)
+        if stack is None:
+            raise GhError("gh: Not Found (HTTP 404)")
+        stack["prs"].extend(numbers)
+    return json.dumps({"number": stack["number"], "pull_requests": [{"number": n} for n in stack["prs"]]})
 
 
 def pull_requests_by_ref(args: list[str], query: str, prs: list[dict[str, Any]]) -> str:
@@ -337,11 +336,18 @@ def create_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
                 "title": value["title"],
                 "body": value["body"],
                 "isDraft": value["draft"],
+                "maintainerCanModify": value.get("maintainerCanModify", False),
             }
         )
-        url = f"https://github.com/acme/widgets/pull/{number}"
-        data[alias] = {"pullRequest": {"number": number, "url": url}}
+        data[alias] = {"pullRequest": selected(state["prs"][-1], request["query"], "createPullRequest", state)}
     return json.dumps({"data": data, **({"errors": errors} if errors else {})})
+
+
+def selected(pr: dict[str, Any], query: str, mutation: str, state: dict[str, Any]) -> dict[str, object]:
+    """The fields of pr that query's mutations of that name select, as GitHub answers them."""
+    selection = re.search(rf"\{{ pullRequest \{{ (.*?) \}} \}}(?= \w+: {mutation}| \}}$)", query)
+    assert selection is not None, query
+    return {f: field_of(pr, f, state) for f in top_level(selection[1])}
 
 
 def update_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
@@ -353,34 +359,58 @@ def update_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
         try:
             if number in state.get("fail_edits", []):
                 raise GhError("fake gh: failing as asked")
-            result = {"number": number}
             if "baseRefName" in value:
-                edit_pull_request(["pr", "edit", str(number), "--base", value["baseRefName"]], state)
-                result["baseRefName"] = pr["baseRefName"]
+                retarget(pr, value["baseRefName"], state)
             if "body" in value:
                 pr["body"] = value["body"]
-            data[alias] = {"pullRequest": result}
+            state.setdefault("edited", []).append(number)
+            data[alias] = {"pullRequest": selected(pr, request["query"], "updatePullRequest", state)}
         except GhError as e:
             errors.append({"path": [alias], "message": str(e)})
             data[alias] = None
     return json.dumps({"data": data, **({"errors": errors} if errors else {})})
 
 
-def edit_pull_request(args: list[str], state: dict[str, Any]) -> None:
-    pr = next(p for p in state["prs"] if p["number"] == int(args[2]))
-    if "--base" in args:
-        if any(pr["number"] in stack["prs"] for stack in state.get("stacks", [])):
-            raise GhError(
-                "GraphQL: Cannot change the base branch because the pull request is part of a stack. "
-                "(updatePullRequest)"
-            )
-        state["clock"] = state.get("clock", 0) + 1
-        pr.setdefault("baseChanges", []).append(
-            {"previousRefName": pr["baseRefName"], "createdAt": timestamp(state["clock"])}
-        )
-        pr["baseRefName"] = opt(args, "--base")
-    if "--body-file" in args:
-        pr["body"] = read_stdin()
+def close_pull_requests(request: dict[str, Any], state: dict[str, Any]) -> str:
+    data = {}
+    errors = []
+    for alias, value in request["variables"].items():
+        pr = next(p for p in state["prs"] if f"PR_{p['number']}" == value["pullRequestId"])
+        if pr["number"] in state.get("fail_edits", []):
+            errors.append({"path": [alias], "message": "fake gh: failing as asked"})
+            data[alias] = None
+            continue
+        close(pr, state)
+        data[alias] = {"pullRequest": selected(pr, request["query"], "closePullRequest", state)}
+    return json.dumps({"data": data, **({"errors": errors} if errors else {})})
+
+
+def close(pr: dict[str, Any], state: dict[str, Any]) -> None:
+    pr["state"] = "CLOSED"
+    state.setdefault("closed", []).append(pr["number"])
+
+
+def mutate(request: dict[str, Any], state: dict[str, Any]) -> str:
+    """Answer a batch of one kind of pull request mutation (handlers looked up as it runs, so a test
+    can patch them)."""
+    handlers = {
+        "createPullRequest": create_pull_requests,
+        "updatePullRequest": update_pull_requests,
+        "closePullRequest": close_pull_requests,
+    }
+    mutation = re.search(r": (\w+)\(", request["query"])
+    assert mutation is not None, request["query"]
+    return handlers[mutation[1]](request, state)
+
+
+def retarget(pr: dict[str, Any], base: str, state: dict[str, Any]) -> None:
+    if any(pr["number"] in stack["prs"] for stack in state.get("stacks", [])):
+        raise GhError("Cannot change the base branch because the pull request is part of a stack.")
+    state["clock"] = state.get("clock", 0) + 1
+    pr.setdefault("baseChanges", []).append(
+        {"previousRefName": pr["baseRefName"], "createdAt": timestamp(state["clock"])}
+    )
+    pr["baseRefName"] = base
 
 
 def timestamp(tick: int) -> str:
@@ -409,7 +439,7 @@ def run(args: list[str], stdin: Callable[[], bytes] = bytes) -> tuple[int, bytes
     with open(path) as f:
         state = json.load(f)
     state["calls"].append(args)
-    failing = args[0] in state["fail"] or (args[:2] == ["pr", "edit"] and int(args[2]) in state.get("fail_edits", []))
+    failing = args[0] in state["fail"]
     error = "fake gh: failing as asked" if failing else None
     out = None
     if not failing:
@@ -428,8 +458,7 @@ def run(args: list[str], stdin: Callable[[], bytes] = bytes) -> tuple[int, bytes
                     state["calls"][-1] = [*args, *read_args]
                     out = respond_graphql(read_args, state)
                 else:
-                    handler = create_pull_requests if ": createPullRequest(" in query else update_pull_requests
-                    out = handler(request, state)
+                    out = mutate(request, state)
             else:
                 out = respond(args, state)
         except GhError as e:

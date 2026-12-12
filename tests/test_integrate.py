@@ -3,7 +3,6 @@
 import json
 import pathlib
 import shutil
-import threading
 from typing import Any, Literal
 
 import pytest
@@ -2455,15 +2454,15 @@ def test_integration_ref_change_after_retarget_reports_pr_recovery(
     )
     repo.commit("c", "next work commit\n", "advance work")
 
-    respond = fake_gh.respond
+    update = fake_gh.update_pull_requests
 
-    def move_local_ref(args: list[str], state: dict[str, Any]) -> str | None:
-        response = respond(args, state)
-        if args[:3] == ["pr", "edit", "1"] and "--base" in args:
+    def move_local_ref(request: dict[str, Any], state: dict[str, Any]) -> str:
+        response = update(request, state)
+        if any(v["pullRequestId"] == "PR_1" and "baseRefName" in v for v in request["variables"].values()):
             repo.git("update-ref", "refs/heads/combined", tip(repo, "main"))
         return response
 
-    monkeypatch.setattr(fake_gh, "respond", move_local_ref)
+    monkeypatch.setattr(fake_gh, "update_pull_requests", move_local_ref)
     git_calls.clear()
 
     result = repo.stack("push", "--prs", expect_success=False)
@@ -2489,9 +2488,7 @@ def test_push_prs_accepts_published_integration_without_cached_ref(repo: Repo, g
 
 
 @pytest.mark.parametrize("dirty", [False, True])
-def test_integrated_push_overlaps_initial_pr_lookup_with_status(
-    repo: Repo, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, dirty: bool
-) -> None:
+def test_integrated_push_publishes_only_from_a_clean_worktree(repo: Repo, gh: FakeGitHub, dirty: bool) -> None:
     integration(repo)
     work(repo)
     repo.stack("push", "--prs")
@@ -2499,34 +2496,14 @@ def test_integrated_push_overlaps_initial_pr_lookup_with_status(
     repo.commit("c", "publish me\n", "new work")
     if dirty:
         repo.write("c", "uncommitted\n")
-
-    status_started = threading.Event()
-    lookup_started = threading.Event()
-    check_worktree = StackClient.ensure_clean_worktree
-    respond = fake_gh.respond
-
-    def check(client: StackClient) -> None:
-        status_started.set()
-        assert lookup_started.wait(5), "PR lookup didn't start alongside the worktree check"
-        check_worktree(client)
-
-    def lookup(args: list[str], state: dict[str, Any]) -> str | None:
-        if args[:2] == ["api", "graphql"] and "b0=work" in args:
-            lookup_started.set()
-            assert status_started.wait(5), "the worktree check didn't start alongside the PR lookup"
-        return respond(args, state)
-
-    monkeypatch.setattr(StackClient, "ensure_clean_worktree", check)
-    monkeypatch.setattr(fake_gh, "respond", lookup)
     gh.clear_calls()
 
     result = repo.stack("push", "--prs", expect_success=not dirty)
 
-    assert status_started.is_set() and lookup_started.is_set()
     if dirty:
         assert "you have uncommitted changes" in result.stderr
         assert tip(repo, "work", remote=True) == original_tip
-        assert gh.calls("pr", "edit") == []
+        assert gh.edited() == []
     else:
         assert tip(repo, "work", remote=True) == tip(repo, "work")
 

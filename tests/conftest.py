@@ -43,10 +43,13 @@ os.environ[GIT_VARIABLE] = real_git()
 GIT_EXEC_PATH = pathlib.Path(real_git()).parent
 
 
-HANG_TIMEOUT = 90
-"""Seconds after which fail_hung_test ends a test: comfortably over how long the slowest takes,
-and over the 60 seconds the tests give a process they start (see helpers.run_process), whose
-failure says more."""
+HANG_TIMEOUT = 60
+"""Seconds after which fail_hung_test ends a test: over how long the slowest takes (about 5
+seconds on a laptop, and CI's Windows runners are about 6 times slower, and vary by up to 2
+times), and over helpers.PROCESS_TIMEOUT, whose failure says more; and short enough that a hang
+reports itself inside CI's time limits (3 minutes for the Linux test and coverage jobs, which take
+about 2) rather than being cut off with them. A hang late in coverage has only a few seconds to
+spare, so raising that job's limit or growing its run means revisiting this."""
 LARGE_HANG_TIMEOUT = 25 * 60
 """HANG_TIMEOUT for the tests marked large, under large.yml's job limit."""
 
@@ -239,13 +242,13 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[GitCall]:
 def config_writes(monkeypatch: pytest.MonkeyPatch) -> list[ConfigSet | ConfigUnset]:
     """Each setting git-stack writes, in order (a write is in this process, so no git process shows it)."""
     changes: list[ConfigSet | ConfigUnset] = []
-    write = GitClient._write_config  # pyright: ignore[reportPrivateUsage]
+    write = GitClient._write_configs  # pyright: ignore[reportPrivateUsage]
 
-    def recording(self: GitClient, change: ConfigSet | ConfigUnset) -> None:
-        changes.append(change)
-        write(self, change)
+    def recording(self: GitClient, batch: Sequence[ConfigSet | ConfigUnset]) -> None:
+        changes.extend(batch)
+        write(self, batch)
 
-    monkeypatch.setattr(GitClient, "_write_config", recording)
+    monkeypatch.setattr(GitClient, "_write_configs", recording)
     return changes
 
 

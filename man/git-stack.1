@@ -105,7 +105,7 @@ T{
 build on a coworker\(aqs stack
 T}@T{
 \f[CR]git stack import \-n \-\-author <login>\f[R], then
-\f[CR]git stack import \-f \-\-author <login> <branch>\f[R]
+\f[CR]git stack import \-\-include\-shared \-\-author <login> <branch>\f[R]
 T}
 T{
 open draft PRs for my stack
@@ -259,6 +259,40 @@ The Plan total is execution time outside the recorded Git reads,
 subprocesses, and callbacks.
 Reports show any overlap between Git and \f[CR]gh\f[R].
 Inline GraphQL query bodies are abbreviated.
+.SS Profiling
+The performance log times Git and \f[CR]gh\f[R]; a profile shows where
+git\-stack\(aqs own Python code spends its time.
+Set \f[CR]GIT_STACK_PROFILE=1\f[R] to profile every command into
+\f[CR]\(ti/.local/git\-stack/profiles\f[R], or set it to another
+directory.
+Each command writes
+\f[CR]<directory>/YYYY\-MM\-DD/<command>\-HHMMSS\-<pid>.prof\f[R] and
+says where on stderr.
+A git\-stack that one of git\(aqs hooks starts writes its own.
+Profiles past \f[CR]GIT_STACK_PROFILE_MAX_MB\f[R] megabytes (100 by
+default) are deleted oldest first, so it can stay set, in your
+shell\(aqs startup file, and a slow command\(aqs profile is there
+afterwards:
+.IP
+.EX
+export GIT_STACK_PROFILE=1
+python3 \-m pstats \(ti/.local/git\-stack/profiles/2026\-12\-05/sync\-142233\-87004.prof   \f[I]# then: sort cumtime, stats 30\f[R]
+uvx snakeviz <file>    \f[I]# or pipx run snakeviz <file>: the same, as a chart in a browser\f[R]
+.EE
+.PP
+This profiles with Python\(aqs \f[CR]cProfile\f[R], which adds a few
+percent.
+It counts each function\(aqs own time in every thread, but its
+cumulative times for code in worker threads (the branch checks, and
+probes of remotes) are unreliable.
+\f[CR]GIT_STACK_SAMPLE=1\f[R] profiles with Python\(aqs sampling
+profiler instead, which sees each thread as it is, into the same place.
+It runs the command in a process of its own and attaches the profiler to
+it, as root on macOS, where only root may: so it asks \f[CR]sudo\f[R]
+for your password first, the one time git\-stack ever asks.
+The command itself doesn\(aqt run as root.
+The profiler attaches just after the command starts, so its first moment
+isn\(aqt in the profile.
 .SS Groups
 When a branch on \f[CR]main\f[R] merges, the branches stacked on it each
 become the bottom of a stack of their own.
@@ -557,7 +591,7 @@ the group keeps selecting it until a sync publishes it.
 Sync keeps the surviving work selected and can reuse recorded
 squash\-merge proof without GitHub, including when the source branch
 still exists locally.
-.SS \f[CR]git stack import [<branch>...] [\-\-pr <number|url>]... [\-\-author <login>] [\-\-remote <name>] [\-n | \-f]\f[R]
+.SS \f[CR]git stack import [<branch>...] [\-\-pr <number|url>]... [\-\-author <login>] [\-\-remote <name>] [\-n | \-\-include\-shared]\f[R]
 Track open pull requests on GitHub, drafts included, as stacks: each
 pull request\(aqs branch on the branch it merges into.
 They\(aqre your own, or with \f[CR]\-\-author\f[R], another GitHub
@@ -578,9 +612,9 @@ git stack import
 \f[I]#    └─ use\-api https://github.com/acme/widgets/pull/13\f[R]
 
 git stack import \-n \-\-author alice        \f[I]# alice\(aqs stacks\f[R]
-git stack import \-f \-\-author alice search \f[I]# the one with her search branch\f[R]
-git stack import \-f \-\-pr 31               \f[I]# the one with pull request #31, whoever\(aqs\f[R]
-git stack import \-f \-\-pr https://github.com/acme/widgets/pull/31
+git stack import \-\-include\-shared \-\-author alice search \f[I]# the one with her search branch\f[R]
+git stack import \-\-include\-shared \-\-pr 31               \f[I]# the one with pull request #31, whoever\(aqs\f[R]
+git stack import \-\-include\-shared \-\-pr https://github.com/acme/widgets/pull/31
 .EE
 .IP \(bu 2
 It ends by showing the stacks it tracked, as \f[CR]info\f[R] does, with
@@ -598,20 +632,18 @@ so other people\(aqs are never fetched, however many there are.
 Pull requests from forks don\(aqt count.
 It needs the GitHub adapter.
 .IP \(bu 2
-Someone else\(aqs work is only tracked with
-\f[CR]\-f\f[R]/\f[CR]\-\-force\f[R]: the branches of their pull
-requests, and branches without a pull request with commits by anyone but
-you (by email address).
-Without \f[CR]\-f\f[R], those are skipped, along with the pull requests
-built on them.
-Imported stacks with other contributors are marked shared;
-\f[CR]sync\f[R], \f[CR]push\f[R] and \f[CR]restack\f[R] require
-\f[CR]\-\-allow\-shared\f[R].
+\f[CR]\-\-include\-shared\f[R] imports other people\(aqs pull requests
+and branches without a pull request that contain another person\(aqs
+commits.
+\f[CR]\-f\f[R] and \f[CR]\-\-force\f[R] remain aliases.
+Imported stacks with other contributors are marked shared and require
+\f[CR]\-\-allow\-shared\f[R] for \f[CR]sync\f[R], \f[CR]push\f[R], and
+\f[CR]restack\f[R].
 .IP \(bu 2
-\f[CR]\-n\f[R]/\f[CR]\-\-dry\-run\f[R] prints what it would do with
-\f[CR]\-f\f[R], saying what needs it, without changing anything (besides
-fetching).
-It can\(aqt be used with \f[CR]\-f\f[R].
+\f[CR]\-n\f[R]/\f[CR]\-\-dry\-run\f[R] previews what
+\f[CR]\-\-include\-shared\f[R] would import.
+It fetches and shows which branches need the flag.
+Choose either preview or import.
 .IP \(bu 2
 A pull request without a local branch gets one, created from its remote
 branch, with that as its upstream.
@@ -655,9 +687,9 @@ the parent was rebased and force\-pushed from another machine), the
 child\(aqs base can come out too old, and its next restack replays the
 parent\(aqs old commits; set it with
 \f[CR]git stack track <parent> <branch> \-\-base <sha>\f[R].
-.SS \f[CR]git stack untrack [<branch|glob>...]\f[R]
-Stop tracking branches (default: the current one), without deleting them
-or changing their commits.
+.SS \f[CR]git stack untrack [<branch|glob>...] [\-d [local|remote|both]] [\-\-allow\-shared] [\-\-no\-verify] [\-\-override] [\-\-force] [\-\-prs]\f[R]
+Stop tracking branches (default: the current one).
+By default, their local and remote refs are kept.
 .PP
 \f[B]When would I use it?\f[R] When you want git\-stack to stop managing
 a branch but keep it around: a long\-lived branch you don\(aqt want
@@ -670,6 +702,8 @@ You don\(aqt need it for merged branches, since \f[CR]sync\f[R] and
 git stack untrack experiment
 git stack untrack old\-poc old\-poc\-2
 git stack untrack \(aqspike\-*\(aq             \f[I]# every tracked spike\-* branch\f[R]
+git stack untrack experiment \-d
+git stack untrack \-\-delete both experiment
 .EE
 .IP \(bu 2
 Branches stacked on it stay on it, so it becomes the root of their
@@ -681,7 +715,29 @@ To move them elsewhere, switch to each and run
 To stop tracking a branch that was merged, use \f[CR]sync\f[R] or
 \f[CR]clean\f[R], which also move its children down.
 .IP \(bu 2
-Nothing is untracked unless every branch is tracked.
+Nothing is untracked unless every selected branch is tracked.
+.IP \(bu 2
+\f[CR]\-d\f[R] / \f[CR]\-\-delete\f[R] deletes the selected local
+branches, their remote branches, or both, even when they haven\(aqt
+merged.
+A bare \f[CR]\-d\f[R] or \f[CR]\-\-delete\f[R] means \f[CR]local\f[R].
+Put branch names before the bare option, or after \f[CR]\-\-\f[R] as in
+\f[CR]git stack untrack \-d \-\- experiment\f[R].
+Local deletion requires selecting any tracked children too.
+Deleting the current branch requires a clean working tree and switches
+to the nearest surviving parent available in this worktree, or detaches
+at the deleted branch\(aqs tip.
+.IP \(bu 2
+Remote deletion uses the branch\(aqs same\-named configured upstream and
+a lease based on the local remote\-tracking tip.
+Default branches and stack or integration roots are protected.
+If the push fails, the branch stays tracked.
+.IP \(bu 2
+Use \f[CR]\-\-allow\-shared\f[R] to delete a branch in a shared stack,
+\f[CR]\-\-no\-verify\f[R] to skip the pre\-push hook, or
+\f[CR]\-\-override\f[R] to override PR protection.
+\f[CR]\-\-prs\f[R] also enables GitHub landing evidence for local
+deletion of a fixed integration source.
 .SS \f[CR]git stack rename [<old>] <new>\f[R]
 Rename a branch (default: the current one) and keep the branches stacked
 on it on it.
@@ -985,8 +1041,13 @@ Only the branches\(aq own commits are replayed (from their recorded
 base), so a parent that was squash\-merged doesn\(aqt cause conflicts.
 See How it works.
 .IP \(bu 2
-A branch with merge commits must be restacked manually while preserving
-those merges; git\-stack refuses to replay it as a linear history.
+Restack and sync recreate clean two\-parent merges with
+\f[CR]git rebase \-\-rebase\-merges\f[R].
+Each merge parent must descend from the recorded base or already be in
+the new base\(aqs history.
+Restack manually if a merge required conflict resolution, contains edits
+made during the merge, has more than two parents, or includes side
+history outside those bounds.
 .IP \(bu 2
 \f[CR]\-\-onto\f[R] retargets one branch, onto another local branch: the
 one branch you name, or the current branch if you name none.
@@ -1008,7 +1069,7 @@ If a rebase stops on a conflict, see Conflicts.
 .IP \(bu 2
 A branch checked out in another worktree is skipped, with a warning; see
 Branches checked out in other worktrees.
-.SS \f[CR]git stack sync [<branch|glob>...] [\-g [<group>]] [\-\-remote <name>] [\-d local|remote|both] [\-l] [\-\-force] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-pull\-tracked\-upstream] [\-\-rewritten\-upstream] [\-\-prs] [\-n]\f[R]
+.SS \f[CR]git stack sync [<branch|glob>...] [\-g [<group>]] [\-\-remote <name>] [\-d local|remote|both] [\-l] [\-\-force] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-pull\-tracked\-upstream] [\-\-rewritten\-upstream] [\-\-prs] [\-\-override] [\-\-rebuild\-pr\-stack] [\-\-close\-blocking\-drafts] [\-n]\f[R]
 Bring the current stack (or the ones named, see Groups) up to date with
 the remote:
 .IP "1." 3
@@ -1103,7 +1164,10 @@ including when its name differs.
 A branch that was never pushed isn\(aqt, and no pull requests are
 opened: use \f[CR]git stack push\f[R] and \f[CR]git stack prs\f[R] for
 those.
-It never forces, so it fails if \f[CR]push\f[R] would refuse.
+The usual upstream checks apply to work branches, including with
+\f[CR]\-\-force\f[R].
+Integrations with unexpected remote commits require \f[CR]\-\-force\f[R]
+to replace them.
 As with \f[CR]push\f[R], the branches are pushed in one atomic push.
 Pushing to a stack root\(aqs remote branch requires
 \f[CR]\-\-force\f[R].
@@ -1171,8 +1235,9 @@ local branches, and \f[CR]\-l\f[R]/\f[CR]\-\-latest\f[R] works as for
 It does not push or delete remote branches.
 Add \f[CR]\-\-prs\f[R] to include pull request details in the branch
 listing.
-Unseen upstream merge commits need manual inspection and integration
-before pulling.
+Unseen upstream merge commits are taken as\-is when the upstream can
+fast\-forward the branch on its recorded parent history.
+A diverged upstream with unseen merges needs manual integration.
 For stacks whose branches track different remotes, select one with
 \f[CR]\-\-remote\f[R].
 When the upstream has unseen commits and its history was rewritten (or
@@ -1182,7 +1247,7 @@ Inspect the histories, then pass \f[CR]\-\-rewritten\-upstream\f[R] to
 replay the unseen commits, or use
 \f[CR]git stack push \-\-prs \-\-force\f[R] to explicitly replace the
 remote with local history.
-.SS \f[CR]git stack clean [\-\-remote <name>] [\-n] [\-d local|remote|both] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-force]\f[R]
+.SS \f[CR]git stack clean [\-\-remote <name>] [\-n] [\-d [local|remote|both]] [\-\-no\-verify] [\-\-ignore\-revert <branch>] [\-\-allow\-shared] [\-\-prs] [\-\-override] [\-\-force]\f[R]
 Fetch with \f[CR]\-\-prune\f[R], fast\-forward every stack\(aqs root,
 and stop tracking merged branches in every stack, moving their children
 onto their parent.
@@ -1195,7 +1260,7 @@ For the stack you\(aqre working on, use \f[CR]sync\f[R].
 .IP
 .EX
 git stack clean
-git stack clean \-d local
+git stack clean \-d
 git stack clean \-\-dry\-run \-d both
 .EE
 .IP \(bu 2
@@ -1203,8 +1268,11 @@ Nothing is restacked, so there are no conflicts.
 The children are rebased the next time you \f[CR]sync\f[R] or
 \f[CR]restack\f[R] their stack.
 .IP \(bu 2
-\f[CR]\-d\f[R], \f[CR]\-\-no\-verify\f[R] and
-\f[CR]\-\-ignore\-revert\f[R] work as for \f[CR]sync\f[R].
+\f[CR]\-d\f[R] / \f[CR]\-\-delete\f[R] selects \f[CR]local\f[R],
+\f[CR]remote\f[R], or \f[CR]both\f[R] as in \f[CR]sync\f[R].
+A bare \f[CR]\-d\f[R] or \f[CR]\-\-delete\f[R] means \f[CR]local\f[R].
+\f[CR]\-\-no\-verify\f[R] and \f[CR]\-\-ignore\-revert\f[R] work as for
+\f[CR]sync\f[R].
 .IP \(bu 2
 \f[CR]\-n\f[R] / \f[CR]\-\-dry\-run\f[R] lists planned untracks and
 deletions, and any local trunks that can fast\-forward to their recorded
@@ -1229,21 +1297,35 @@ which \f[CR]clean\f[R] fast\-forwards, or, with \f[CR]\-d local\f[R] or
 \f[CR]\-d both\f[R], on a tracked branch, which it could delete.
 .SS Protecting open pull requests
 When using the GitHub adapter, \f[CR]push\f[R], \f[CR]sync\f[R], and
-remote \f[CR]clean\f[R] check PRs before updating or deleting their head
-or base branches.
-Changes affecting approved or queued PRs require \f[CR]\-\-force\f[R];
-the error identifies the PRs.
-\f[CR]\-\-prs\f[R] also opens or updates PRs.
-\f[CR]\-\-force\f[R] with PR management permits a necessary stack
-rebuild, including closing eligible blocking drafts.
+remote deletions by \f[CR]clean\f[R] or \f[CR]untrack\f[R] check PRs
+before updating or deleting their head or base branches.
+The error identifies any protected PRs.
+\f[CR]\-\-override\f[R] authorizes protected PR updates on
+\f[CR]push\f[R], \f[CR]sync\f[R], and \f[CR]prs\f[R], and remote
+deletions affecting protected PRs on \f[CR]clean\f[R] and
+\f[CR]untrack\f[R].
+You can publish with \f[CR]push\f[R] or \f[CR]sync\f[R] while GitHub
+still requires review or records requested changes, even with earlier
+approvals.
+Queue entries still require consent, and individual approvals still
+protect a PR with no current review decision.
+Remote deletions still protect PRs with individual approvals.
 Git leases still protect against concurrent branch updates.
+.PP
+\f[CR]\-\-force\f[R] retains its previous behavior for scripts.
+On \f[CR]clean\f[R] and \f[CR]untrack\f[R] it grants PR consent.
+On \f[CR]prs\f[R] (and on \f[CR]push\f[R] and \f[CR]sync\f[R] with
+\f[CR]\-\-prs\f[R]) it also authorizes a stack rebuild and eligible
+draft closures.
+On \f[CR]push\f[R] and \f[CR]sync\f[R] it additionally relaxes the
+remote publication checks described by those commands.
 .PP
 The checks cover pushes and deletions of PR base and head branches, as
 well as PR edits made by git\-stack, including changes to GitHub stack
 membership.
 Review the affected branches and PRs before publishing a stack.
 A remote PR\(aqs status can change between a check and the update.
-.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-n] [\-\-remote <name>] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-allow\-shared]\f[R]
+.SS \f[CR]git stack push [<branch|glob>...] [\-g [<group>]] [\-n] [\-\-remote <name>] [\-\-override] [\-\-force] [\-\-no\-verify] [\-\-prs] [\-\-rebuild\-pr\-stack] [\-\-close\-blocking\-drafts] [\-\-allow\-shared]\f[R]
 Force\-push (with lease) every branch in the current stack (or the ones
 named, see Groups), and set each one\(aqs upstream.
 .PP
@@ -1289,6 +1371,7 @@ rebased commits back in.
 git stack push \-\-prs
 git stack push \-\-prs use\-api          \f[I]# push use\-api\(aqs stack from anywhere\f[R]
 git stack push \-\-prs \(aqsearch\-*\(aq       \f[I]# the stacks of every search\-* branch\f[R]
+git stack push \-\-override            \f[I]# allow updates to protected pull requests\f[R]
 git stack push \-\-prs \-\-force          \f[I]# drop commits on the remote you didn\(aqt pull\f[R]
 git stack push \-\-prs \-\-no\-verify \f[I]# skip the local pre\-push hook\f[R]
 git stack push \-\-prs            \f[I]# then open pull requests, as \(gagit stack prs\(ga does\f[R]
@@ -1332,6 +1415,9 @@ is yours (say you pushed it with a plain \f[CR]git push\f[R]), set it as
 the upstream with \f[CR]git branch \-\-set\-upstream\-to\f[R].
 .IP \(bu 2
 Merged branches are skipped.
+.IP \(bu 2
+\f[CR]\-\-override\f[R] authorizes updates to protected PRs.
+Remote history and destination checks still apply.
 .IP \(bu 2
 Refuses if a remote branch has commits the local one doesn\(aqt, so you
 don\(aqt overwrite a collaborator\(aqs work: run
@@ -1398,8 +1484,8 @@ changes and how to undo them.
 \f[CR]\-\-prs\f[R] (or \f[CR]\-\-pr\f[R]) then does what
 \f[CR]git stack prs\f[R] does for the stacks it pushed, so it\(aqs
 \f[CR]git stack push\f[R] and \f[CR]git stack prs\f[R] in one.
-With \f[CR]\-\-prs\f[R], \f[CR]\-\-force\f[R] authorizes a necessary
-PR\-stack rebuild.
+Add \f[CR]\-\-rebuild\-pr\-stack\f[R] with \f[CR]\-\-prs\f[R] to
+authorize a rebuild.
 Without the GitHub adapter, it still pushes and shows the stacks, but
 then fails, saying it didn\(aqt open or update any pull requests.
 .SS \f[CR]git stack group add <name> [<branch|glob>...] [\-g [<group>]] [\-\-move]\f[R]
@@ -1442,7 +1528,7 @@ To merge them, run
 \f[CR]git stack group add \-\-move <name> \-g <other group>\f[R].
 .IP \(bu 2
 \f[CR]info\f[R] shows a group once it has two or more stacks.
-.SS \f[CR]git stack prs [<branch|glob>...] [\-g [<group>]] [\-\-remote <name>] [\-n] [\-\-force]\f[R]
+.SS \f[CR]git stack prs [<branch|glob>...] [\-g [<group>]] [\-\-remote <name>] [\-n] [\-\-override] [\-\-rebuild\-pr\-stack] [\-\-close\-blocking\-drafts] [\-\-force]\f[R]
 Open a draft pull request on GitHub for each branch in the current stack
 (or the ones named, see Groups) that has none, into its stack parent,
 bottom\-up.
@@ -1515,31 +1601,32 @@ Merged pull requests can\(aqt be taken out of a stack on GitHub, so if
 some are in one that doesn\(aqt match (e.g.
 in another order, or ending with a merged pull request that a new one
 isn\(aqt based on), it reports the required rebuild and suggests
-\f[CR]\-\-force\f[R], which can\(aqt relink a stack that branches out.
+\f[CR]\-\-rebuild\-pr\-stack\f[R], which can\(aqt relink a stack that
+branches out.
 GitHub doesn\(aqt change the base of a pull request in a stack either.
 When a stack is reshaped (e.g.
 a branch is put in its middle), \f[CR]push\f[R], \f[CR]sync\f[R], and
 \f[CR]prs\f[R] refuse to unstack it to change those bases unless given
-\f[CR]\-\-force\f[R].
+\f[CR]\-\-rebuild\-pr\-stack\f[R].
+On \f[CR]push\f[R] and \f[CR]sync\f[R], pass it with \f[CR]\-\-prs\f[R].
 Open PRs outside the selected local stacks can block rebuilding.
 .RS 2
 .PP
 A rebuild can close a blocking PR if it\(aqs your own untracked draft
 from the same repository, without approval, a merge queue entry, or open
 PRs targeting its head.
-If you omit \f[CR]\-\-force\f[R], Git\-stack reports what the rebuild
-would change in a list, with one link per eligible draft.
-Passing \f[CR]\-\-force\f[R] authorizes closing eligible drafts without
-a prompt.
+The rebuild diagnostic lists the changes and links to eligible drafts.
+Add \f[CR]\-\-close\-blocking\-drafts\f[R] to
+\f[CR]\-\-rebuild\-pr\-stack\f[R] to authorize those closures.
 Git\-stack rechecks eligibility before each closure and keeps the
 branches.
-Use \f[CR]git stack prs \-\-dry\-run \-\-force\f[R] to preview changes
-to existing PRs.
-A rebuild can discover blockers after opening new PRs or, during
-\f[CR]push \-\-prs \-\-force\f[R], after publishing branches.
+To preview changes to existing PRs, use
+\f[CR]git stack prs \-\-dry\-run \-\-rebuild\-pr\-stack \-\-close\-blocking\-drafts\f[R].
+A rebuild can discover blockers after opening new PRs or publishing
+branches.
 .PP
 Run \f[CR]prs\f[R] to link them again, or use
-\f[CR]push \-\-prs \-\-force\f[R] to do both together.
+\f[CR]push \-\-prs \-\-rebuild\-pr\-stack\f[R] to do both together.
 Only a stack that\(aqs a chain is linked again: one that branches out is
 left unlinked, with description sections, since nothing says yet which
 path through it to link.
@@ -1554,20 +1641,20 @@ gh\-stack
 .UE \c
 \ (\f[CR]gh extension install github/gh\-stack\f[R]).
 .PP
-Use \f[CR]git stack prs \-\-force\f[R] to unstack the selected pull
-requests on GitHub and create a new stack when the existing stack
-doesn\(aqt match (for a stack that\(aqs a chain; one that branches out
-is only unstacked).
+Use \f[CR]git stack prs \-\-rebuild\-pr\-stack\f[R] to unstack the
+selected pull requests on GitHub and create a new stack when the
+existing stack doesn\(aqt match (for a stack that\(aqs a chain; one that
+branches out is only unstacked).
 Merged pull requests remain in the old stack.
 An open pull request outside the selected stack blocks unstacking unless
-it qualifies for closure under \f[CR]\-\-force\f[R].
+it qualifies for closure under \f[CR]\-\-close\-blocking\-drafts\f[R].
 A closed PR outside the selection is taken out of the stack with the
 rest, and isn\(aqt linked again unless it\(aqs reopened and a later
 \f[CR]prs\f[R] links it with its stack.
 If creating the new stack fails, the pull requests remain unstacked;
 rerun \f[CR]prs\f[R] to retry.
 A stack that matches is never unstacked: new pull requests are added to
-its top, as without \f[CR]\-\-force\f[R], so it keeps its number.
+its top, so it keeps its number.
 Add \f[CR]\-\-dry\-run\f[R] to see the planned unstack and creation, or
 additions, without changing them.
 .IP
@@ -1806,6 +1893,9 @@ For example, \f[CR]untracked\f[R] (a merged branch was untracked) has
 the merged \f[CR]branch\f[R], the \f[CR]parent\f[R] its
 \f[CR]children\f[R] were moved onto, and \f[CR]deleted_tip\f[R], the
 commit the branch pointed at if it was deleted, or \f[CR]null\f[R].
+An explicit local deletion by \f[CR]untrack\f[R] emits
+\f[CR]local\-branch\-deleted\f[R] with the \f[CR]branch\f[R] and its
+former \f[CR]tip\f[R].
 .IP \(bu 2
 The last line\(aqs \f[CR]type\f[R] is \f[CR]result\f[R], with what the
 command did (see below), and \f[CR]events\f[R]: everything that happened
@@ -2351,7 +2441,12 @@ commits on its upstream that it doesn\(aqt already have
 (fast\-forwarding when it can).
 Commits that are older versions of your own rebased commits and changes
 already in the parent are skipped.
-Unseen merge commits require manual integration.
+When an upstream merge extends the branch and its recorded base still
+belongs to the parent history, \f[CR]sync\f[R] and \f[CR]pull\f[R]
+fast\-forward before restacking.
+They retain the merge\(aqs exact tree and record the newer parent tip as
+the base if the upstream already contains it.
+Diverged upstream merges require manual integration.
 .PP
 The configured remote\-tracking upstream is used even when it has a
 different name.
@@ -2396,10 +2491,7 @@ and subject, rebased onto its parent (or its parent\(aqs upstream, e.g.
 It checks the result of replaying each change in a temporary index; if
 the replay conflicts or differs, or either history contains merge
 commits, it stops for you to inspect both histories.
-Likewise, \f[CR]sync\f[R], \f[CR]pull\f[R], and a normal \f[CR]push\f[R]
-refuse unseen upstream merge commits, whose merge resolutions cannot be
-preserved by cherry\-picking only their non\-merge commits.
-\f[CR]push\f[R] does the same, rather than refusing.
+\f[CR]push\f[R] also adopts a verified upstream rebase.
 This only happens if the branch hasn\(aqt changed since you last pushed
 it, so no local commit is dropped; if it has, pull the remote
 branch\(aqs commits in by hand, or push over them with
