@@ -211,7 +211,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   their recorded base are asked together, so a stack whose branches all changed starts the checks'
   processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
   plan before the writes that may change what they read. A read added to `GitClient` that starts a
-  process asks `self.evidence` first.
+  process asks `self.evidence` first. A conflict check and a containment check of the same two commits
+  share one `merge-tree` read, keyed by their full ids (`GitClient._merge_tree_result`).
   `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
   protection, deletions and checkout. The evidence batch shares whole-commit
   patches across overlapping history walks with the same patch settings.
