@@ -1137,7 +1137,7 @@ git stack prs
   the stack as it was when it merged, with the one it was stacked on, so the
   links lead back through the earlier pull requests. A stack with only one
   pull request, counting that one, gets none unless it belongs to a group
-  with other stacks. For PRs that get a section, it shows the full group. Text
+  with other stacks. For a PR in a group with other stacks, the section shows the full group. Text
   you add outside the stack is kept, but edits to the stack itself are overwritten.
 - If the repository has GitHub's
   [stacked pull requests](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests),

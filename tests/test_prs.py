@@ -990,6 +990,18 @@ def test_prs_removes_sections_for_native_stacks_in_a_group(repo: Repo, gh: FakeG
     assert [body(gh, n) for n in (1, 2, 3, 4)] == ["Authored description", "", "", ""]
     assert body(gh, 5) == stack("- `main`", "  - #1", "    - #2", "  - #3", "    - #4", "- `release`", "  - #5 👈")
 
+    # Repeating changes nothing; and once GitHub no longer has the native stacks (and git-stack isn't
+    # to link them), the sections come back.
+    client.prs(groups=["g"])
+    assert [body(gh, n) for n in (1, 2, 3, 4)] == ["Authored description", "", "", ""]
+    gh.enable_stacks()
+    repo.git("config", "stack.githubStacks", "false")
+
+    client.prs(groups=["g"])
+
+    assert all(stack_section.START in body(gh, n) for n in (1, 2, 3, 4, 5))
+    assert body(gh, 1).startswith("Authored description")
+
 
 @pytest.mark.parametrize("push", [False, True])
 def test_prs_shows_the_group_across_roots_in_the_selected_pr(
