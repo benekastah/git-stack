@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import batched
@@ -1719,7 +1719,13 @@ class GitHubAdapter(GitAdapter):
         return field(data, "data", dict)
 
     def update_stack_sections(
-        self, branches: list[str], stacks: Stacks, rebuild_stack: bool = False, dry_run: bool = False
+        self,
+        branches: list[str],
+        stacks: Stacks,
+        rebuild_stack: bool = False,
+        dry_run: bool = False,
+        *,
+        deferred: Collection[str] = (),
     ) -> None:
         """Make the stack section at the end of the description of each open
         pull request of branches, a stack parent-before-child, show the stack,
@@ -1738,6 +1744,7 @@ class GitHubAdapter(GitAdapter):
         on each pull request itself, get no section, and the ones they have
         are removed. Updated pull requests outside the native stack show the
         full local group across its roots when the group has several stacks.
+        Branches deferred by the depth limit are shown in descriptions and omitted from linking.
         """
         prs = self.pull_requests()
         to_update = {b: prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
@@ -1763,6 +1770,7 @@ class GitHubAdapter(GitAdapter):
                     merged,
                     rebuild_stack,
                     dry_run,
+                    deferred,
                 )
             )
         if edits:
@@ -1789,6 +1797,7 @@ class GitHubAdapter(GitAdapter):
         group_history: dict[int, int],
         rebuild_stack: bool,
         dry_run: bool,
+        deferred: Collection[str],
     ) -> dict[int, str]:
         root = stacks.root(branches[0])
         selected = set(branches)
@@ -1810,10 +1819,11 @@ class GitHubAdapter(GitAdapter):
             n: GitHubStack.from_json(stack) if (stack := optional_field(fields[n], "stack", dict)) is not None else None
             for n in to_update.values()
         }
-        paths = github_stack_paths(branches, stacks, root, to_update, github_stacks)
+        linkable = [b for b in branches if b not in deferred]
+        paths = github_stack_paths(linkable, stacks, root, to_update, github_stacks)
         # Only a linear stack is linked again once a retarget unstacks it, as
         # nothing else is left to say which path to link.
-        chain = [to_update[b] for b in branches] if paths == [branches] else []
+        chain = [to_update[b] for b in linkable] if paths == [linkable] else []
         if dry_run and rebuild_stack and self.plan_retargets(to_update, prs, stacks, github_stacks, chain):
             return {}
         linked = (
