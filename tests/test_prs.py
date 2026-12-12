@@ -223,6 +223,46 @@ def test_prs_reports_the_branches_it_left_for_later(repo: Repo, gh: FakeGitHub, 
     assert heads(gh) == ["pr1"]
 
 
+def test_prs_links_a_github_stack_through_the_selection_while_later_branches_wait(
+    repo: Repo, gh: FakeGitHub, client: StackClient
+) -> None:
+    gh.enable_stacks()
+    repo.make_stack()
+    client.push()
+
+    client.prs(["pr1"])
+    client.prs(["pr2"])
+
+    assert gh.stacks() == [[1, 2]]
+    assert heads(gh) == ["pr1", "pr2"]
+
+
+def test_prs_dry_run_says_which_branches_are_not_selected(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("switch", "--quiet", "pr2")
+
+    result = repo.stack("prs", "-n")
+
+    assert "would open: pr2 c1" in result.stdout
+    assert "skipping pr3: not selected" in result.stdout
+    assert heads(gh) == []
+
+
+def test_prs_selects_the_stacked_names_when_another_name_is_an_integration_root(
+    repo: Repo, gh: FakeGitHub, client: StackClient
+) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("switch", "--quiet", "pr3")
+
+    scope = client.pull_request_scope(
+        ["pr1", "pr2", "pr3"], ["pr1", "not-a-branch"], [], client.stacks(), everything=False
+    )
+
+    assert scope == {"pr1"}
+
+
 def test_prs_through_a_branch_stops_early_at_the_depth_limit(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
     repo.make_stack()
     client.push()
