@@ -299,15 +299,14 @@ def test_depth_limited_push_can_publish_above_an_approved_pr(repo: Repo, gh: Fak
 
 
 @pytest.mark.parametrize("setting", ["-1", "+3", " 3 ", "1_0", "two", "", "٣", "9" * 5000])
-def test_invalid_pr_depth_limit_stops_push_before_publication(repo: Repo, gh: FakeGitHub, setting: str) -> None:
+def test_an_invalid_pr_depth_limit_is_the_same_as_none(repo: Repo, gh: FakeGitHub, setting: str) -> None:
     repo.make_stack()
     repo.git("config", "stack.maxPrDepth", setting)
 
-    result = repo.stack("push", "--prs", expect_success=False)
+    result = repo.stack("push", "--prs")
 
-    assert "stack.maxPrDepth must be a non-negative integer" in result.stderr
-    assert not repo.git("branch", "--list", "pr1", cwd=repo.origin)
-    assert not gh.load()["prs"]
+    assert "stack.maxPrDepth" not in result.stdout + result.stderr
+    assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["pr1", "pr2", "pr3"]
 
 
 def test_prs_skips_branches_without_commits(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:

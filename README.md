@@ -1128,7 +1128,8 @@ has its own allowance. Existing open PRs count toward the limit, and existing
 PRs are kept. As PRs merge, rerun the command to open more. Set the limit to
 `0` to open no drafts, or unset it for unlimited depth. `push --prs` still
 publishes all selected branches. Use `prs --dry-run` to see which drafts the
-limit would defer.
+limit would defer. A setting that isn't a whole number of plain digits is
+ignored, as if unset.
 
 - It ends by showing the stacks, as `info` does, with the links of the pull
   requests it just opened in green.
