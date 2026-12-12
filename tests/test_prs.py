@@ -198,6 +198,7 @@ def test_pr_depth_limit_is_per_path_in_a_group(repo: Repo, gh: FakeGitHub, clien
 
     client.push(groups=["work"], prs=True)
 
+    # pr3 is the third on its path, so it's left out; the parallel path has room for both of its branches.
     assert {pr["headRefName"] for pr in gh.load()["prs"]} == {"pr1", "pr2", "sibling", "parallel", "parallel-top"}
 
 
@@ -225,6 +226,37 @@ def test_pr_depth_limit_reserves_space_for_open_descendants(repo: Repo, gh: Fake
     client.prs()
 
     assert [pr["headRefName"] for pr in gh.load()["prs"]] == ["pr3", "pr1"]
+
+
+def test_pr_depth_limit_defers_the_children_of_a_deferred_branch(
+    repo: Repo, gh: FakeGitHub, client: StackClient
+) -> None:
+    repo.make_stack()
+    repo.git("switch", "--quiet", "pr1")
+    client.branch("child")
+    repo.commit("c", "child\n", "child work")
+    client.push()
+    for number, branch, base in ((7, "pr2", "pr1"), (8, "pr3", "pr2")):
+        gh.add_pr(
+            number=number,
+            state="OPEN",
+            headRefName=branch,
+            headRefOid=repo.git("rev-parse", branch),
+            baseRefName=base,
+            isDraft=True,
+        )
+    repo.git("config", "stack.maxPrDepth", "2")
+
+    preview = client.prs(dry_run=True)
+
+    # pr1 would put the pr1 -> pr2 -> pr3 path past the limit, so a draft for child, which would be
+    # based on pr1 with no pull request, waits for it too.
+    assert {step.branch: step.action.value for step in preview.steps} == {
+        "pr1": "depth-limit",
+        "pr2": "exists",
+        "pr3": "exists",
+        "child": "depth-limit",
+    }
 
 
 def test_pr_depth_limit_ignores_branches_without_commits(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
@@ -266,9 +298,10 @@ def test_depth_limited_push_can_publish_above_an_approved_pr(repo: Repo, gh: Fak
     assert repo.git("rev-parse", "upper", cwd=repo.origin) == repo.git("rev-parse", "upper")
 
 
-def test_invalid_pr_depth_limit_stops_push_before_publication(repo: Repo, gh: FakeGitHub) -> None:
+@pytest.mark.parametrize("setting", ["-1", "+3", " 3 ", "1_0", "two", ""])
+def test_invalid_pr_depth_limit_stops_push_before_publication(repo: Repo, gh: FakeGitHub, setting: str) -> None:
     repo.make_stack()
-    repo.git("config", "stack.maxPrDepth", "-1")
+    repo.git("config", "stack.maxPrDepth", setting)
 
     result = repo.stack("push", "--prs", expect_success=False)
 

@@ -4079,10 +4079,8 @@ class StackClient(StackCore):
         setting = self.git.config_value(MAX_PR_DEPTH_SETTING)
         if setting is None:
             return set()
-        try:
-            limit = int(setting)
-        except ValueError:
-            limit = -1
+        # int() would also take "+3", " 3 " and "1_0".
+        limit = int(setting) if setting.isascii() and setting.isdecimal() else -1
         if limit < 0:
             raise StackError(f"{MAX_PR_DEPTH_SETTING} must be a non-negative integer")
 
@@ -4102,7 +4100,8 @@ class StackClient(StackCore):
         for branch in order:
             count = depth.get(stacks.parent(branch), 0) + (branch in existing)
             if branch in candidates:
-                if count + below.get(branch, 0) < limit:
+                # A draft opens only on a base that has a pull request, so one waits for its parent's.
+                if stacks.parent(branch) not in deferred and count + below.get(branch, 0) < limit:
                     count += 1
                 else:
                     deferred.add(branch)
