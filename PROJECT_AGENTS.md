@@ -70,6 +70,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   draft creation, eligible retargets and description updates in bounded GraphQL
   requests on stdin. Batch commit subject reads for the branches that need
   drafts. Check live PR protection before mutating existing PRs.
+  Use the native GitHub display for linked PRs in a valid stack, including
+  grouped branches. Render the group in the body of PRs outside a native stack.
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
   Read the root tree once to locate its template directories.
