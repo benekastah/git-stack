@@ -1437,7 +1437,8 @@ class GitClient:
             return []
 
     def conflicts(self, branch: str, target: str) -> bool:
-        """Whether merging branch into target would conflict."""
+        """Whether merging branch into target would conflict. In an evidence run it shares its merge with
+        `merged_tree`'s, which asks the same pair of commits, in the same order."""
         result = self._merge_tree_result(target, branch)
         if result.error is not None:
             raise StackError(
@@ -1480,7 +1481,8 @@ class GitClient:
         return result.tree if result.clean else None
 
     def _merge_tree_result(self, ours: str, theirs: str) -> MergeTreeResult:
-        # A conflict check and a containment check can ask about the same commits.
+        # A conflict check and a containment check can ask about the same commits, so they share one key:
+        # the two full ids. Without a command plan `_read` has no evidence of its own, so ask it here.
         key = ("merge-tree", ours, theirs)
         if (evidence := self.evidence) is not None and not evidence.disabled:
             return evidence.read(
