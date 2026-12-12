@@ -298,7 +298,7 @@ def test_depth_limited_push_can_publish_above_an_approved_pr(repo: Repo, gh: Fak
     assert repo.git("rev-parse", "upper", cwd=repo.origin) == repo.git("rev-parse", "upper")
 
 
-@pytest.mark.parametrize("setting", ["-1", "+3", " 3 ", "1_0", "two", ""])
+@pytest.mark.parametrize("setting", ["-1", "+3", " 3 ", "1_0", "two", "", "٣", "9" * 5000])
 def test_invalid_pr_depth_limit_stops_push_before_publication(repo: Repo, gh: FakeGitHub, setting: str) -> None:
     repo.make_stack()
     repo.git("config", "stack.maxPrDepth", setting)
