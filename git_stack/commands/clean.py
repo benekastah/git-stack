@@ -34,7 +34,7 @@ def register(subparsers: Subparsers) -> None:
         "-n", "--dry-run", action="store_true", help="preview trunk fast-forwards and removals from local refs"
     )
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
-    add_delete_argument(p)
+    add_delete_argument(p, default_to_local=True)
     add_ignore_revert_argument(p)
     add_allow_shared_argument(p)
     add_pr_protection_arguments(p)

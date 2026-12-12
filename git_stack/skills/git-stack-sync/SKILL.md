@@ -24,8 +24,8 @@ rules in `git-stack`.
   named stack. Pass `-g` for its group or `-g <group>` for a named group. Use
   `--remote <name>` if the selected branches track different remotes.
 - If sync requires a remote PR stack rebuild, show the user the reported
-  changes and get approval before retrying with `--force`. Follow
-  `git-stack` for approval to close any listed drafts.
+  changes and get approval before retrying with `--prs --rebuild-pr-stack`.
+  Ask separately before adding `--close-blocking-drafts`.
 - A branch directly on an ordinary root moves when it conflicts with the
   updated root. Use `git stack sync --latest` when the user wants it rebased
   even if it applies cleanly. This can rewrite an already approved PR.
@@ -40,7 +40,8 @@ or `git-stack-pull` for the operation shown by `git status`. If publication
 fails, inspect live branch tips and PR bases for changes already made.
 Recheck queue status and approvals before retrying.
 
-Ask before overriding protections with `--force`, `--allow-shared`,
+Use `--override` with explicit approval for protected PR updates. Ask before
+overriding protections with `--force`, `--allow-shared`,
 `--rewritten-upstream`, `--pull-tracked-upstream` or `--ignore-revert`.
 See `git-stack-pull` for upstream history and revert warnings. A branch
 checked out elsewhere can be skipped while sync publishes other branches.

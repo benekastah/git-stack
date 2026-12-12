@@ -112,6 +112,10 @@ from git_stack.git_command import ProcessEnv, find_git
 from git_stack.performance import active_timeline, record_phase
 
 DEFAULT_REMOTE = "origin"
+# For a broad literal path filter, reading bounded linear history in bulk can
+# be much cheaper than asking git log to apply each pathspec during the walk.
+PATCH_WALK_MIN_PATHS = 1024
+PATCH_WALK_MAX_COMMITS = 4096
 
 type RebaseHistories = Mapping[Revisions, list[Commit]]
 """Prefetched histories keyed by commit ranges, newest commit first."""
@@ -1932,7 +1936,9 @@ class GitClient:
             return ""
         return name or ""
 
-    def rebase(self, base: str, branch: str, *, onto: str, update_refs: bool) -> bool:
+    def rebase(
+        self, base: str, branch: str, *, onto: str, update_refs: bool, rebase_merges: bool | None = None
+    ) -> bool:
         """Rebase the commits of branch after base onto onto, with git's output going to the terminal.
         Whether it finished: False if it stopped, e.g. on a conflict."""
         return self._replay(
@@ -1941,6 +1947,7 @@ class GitClient:
                 branch,
                 onto=parse_revision(onto),
                 update_refs=update_refs,
+                rebase_merges=rebase_merges,
                 inherit_output=True,
                 stdout=self.passthrough_stdout,
             ),
@@ -2061,6 +2068,10 @@ class GitClient:
         plan.add(RefTransaction(expected, update=change))
         self.execute_plan(plan, *(("update-ref",),) if change is not None else ())
 
+    def merge_has_own_changes(self, commit: Commit) -> bool:
+        """Whether a merge's tree can't be reconstructed by cleanly merging its parents."""
+        return len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
+
     def merges_with_own_changes(self, tip: str, not_in: Sequence[str]) -> list[str]:
         """The merge commits reachable from tip, but not from any of not_in, that
         change something merging their parents wouldn't: their tree isn't what a
@@ -2075,17 +2086,42 @@ class GitClient:
             merges = evidence.read(("merges", walk), lambda: RevList(walk), list)
         else:
             merges = self._read(RevList(walk))
-        return [
-            commit.id
-            for commit in merges
-            if len(commit.parents) != 2 or self.merged_tree(*commit.parents) != self.tree(commit.id)
-        ]
+        return [commit.id for commit in merges if self.merge_has_own_changes(commit)]
 
     def commit_patch_ids(self, *specs: CommitPatches | DiffPatch) -> list[list[tuple[str, str]]]:
         """For each of specs, (patch-id, commit) for each commit it gives, in the
         order git gives them, with one `git patch-id` for them all. For a diff, the
         commit is all zeros. Paths of a walk are as git lists them (e.g. `git diff
         --name-only`): from the top of the worktree, and taken literally."""
+        walks: dict[int, list[str]] = {}
+        for index, spec in enumerate(specs):
+            if isinstance(spec, CommitPatches):
+                try:
+                    commits = self._large_patch_walk(spec)
+                except StackError:
+                    # Git's path walk may succeed without the additional raw diffs.
+                    continue
+                if commits is not None:
+                    walks[index] = commits
+        if not walks:
+            return self._read_patch_ids(specs)
+
+        selected: dict[int, CommitPatches | DiffPatch] = {}
+        for index, spec in enumerate(specs):
+            if index not in walks:
+                selected[index] = spec
+            elif commits := walks[index]:
+                assert isinstance(spec, CommitPatches)
+                selected[index] = replace(spec, revisions=Revisions(commits, no_walk=True), full_diff=False)
+        answers = dict(zip(selected, self._read_patch_ids(tuple(selected.values())), strict=True))
+        # Git's no-walk sorts by timestamp. Revert checks need the same
+        # ancestry order as the original commit walk, even with clock skew.
+        for index, commits in walks.items():
+            patches = {commit: (patch, commit) for patch, commit in answers.get(index, ())}
+            answers[index] = [patches[commit] for commit in commits if commit in patches]
+        return [answers[index] for index in range(len(specs))]
+
+    def _read_patch_ids(self, specs: Sequence[CommitPatches | DiffPatch]) -> list[list[tuple[str, str]]]:
         if not specs:
             return []
         if (evidence := self.evidence) is not None and not evidence.disabled:
@@ -2095,6 +2131,63 @@ class GitClient:
         nodes = [plan.add(PatchIdNode(spec)) for spec in specs]
         self.execute_plan(plan)
         return [node.get() for node in nodes]
+
+    def _large_patch_walk(self, spec: CommitPatches) -> list[str] | None:
+        """Return candidate commits for a large linear walk, or use Git's path walk."""
+        walk = spec.revisions
+        if (
+            not spec.full_diff
+            or len(walk.paths) < PATCH_WALK_MIN_PATHS
+            or walk.merges is not False
+            or len(walk.include) != 1
+            or len(walk.exclude) != 1
+            or not isinstance(walk.include[0], str)
+            or not isinstance(walk.exclude[0], str)
+            or walk.first_parent
+            or walk.cherry_pick
+            or walk.since is not None
+            or walk.author is not None
+            or any(path.endswith("/") for path in walk.paths)
+        ):
+            return None
+        unfiltered = replace(walk, paths=(), merges=None)
+        history = functools.partial(RevList, unfiltered, max_count=PATCH_WALK_MAX_COMMITS + 1)
+        evidence = self.evidence
+        commits = (
+            evidence.read(("patch-walk", unfiltered), history, list)
+            if evidence is not None and not evidence.disabled
+            else self._read(history())
+        )
+        # Git may simplify a merge to the parent that agrees on the selected
+        # paths. A raw diff filter gives the same selection only on linear history.
+        if len(commits) > PATCH_WALK_MAX_COMMITS or any(len(commit.parents) > 1 for commit in commits):
+            return None
+
+        paths = set(walk.paths)
+        if not commits or "" in paths:
+            return [commit.id for commit in commits]
+        if evidence is not None and not evidence.disabled:
+            changed = evidence.read_all(
+                [
+                    (("patch-walk-diff", commit.id), functools.partial(DiffTreeNode, commit.id, renames=False), list)
+                    for commit in commits
+                ]
+            )
+        else:
+            changed = self._read_all([DiffTreeNode(commit.id, renames=False) for commit in commits])
+        return [
+            commit.id
+            for commit, changes in zip(commits, changed, strict=True)
+            if any(self._matches_literal_path(change.path, paths) for change in changes)
+        ]
+
+    @staticmethod
+    def _matches_literal_path(path: str, filters: set[str]) -> bool:
+        while path:
+            if path in filters:
+                return True
+            path = path.rpartition("/")[0]
+        return False
 
     @staticmethod
     def _patch_id_node(spec: CommitPatches | DiffPatch) -> Callable[[], PatchIdNode]:

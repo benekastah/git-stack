@@ -37,8 +37,8 @@ From an ordinary untracked branch such as `main`, plain `git stack info` shows a
    - After amending a branch's own commits, restack so the branches above it
      follow. Before rewriting published commits, check the PR protections below.
 3. **Commit before running.** `restack` and `sync` refuse a dirty worktree.
-4. **Don't pass `--allow-shared` or `--force` on your own.** A shared stack (someone else's commits)
-   is protected on purpose. Ask the user first.
+4. **Get consent before overriding safeguards.** Ask before passing
+   `--allow-shared`, `--override`, or `--force`.
 
 ## Protect open pull requests
 
@@ -77,17 +77,21 @@ that already happened before deciding whether to retry.
 - Use `--prs` for PR access with `pull`, `sync`, `clean`, `push`,
   `integrate`, or `unrevert`. GitHub-backed publication checks PR protection
   even without `--prs`.
-- Use `--force` with `push`, `sync`, or `prs` only after the user
-  approves rebuilding the remote PR stack. Review the diagnostic or run
-  `git stack prs --dry-run --force` to preview changes
-  involving existing PRs. Show the user any draft PRs listed for closure and
-  get approval to close them before running the rebuild. The flag authorizes
-  eligible draft closures without a prompt.
+- Use `--override` when the user explicitly authorizes a protected PR update.
+  For `clean` and `untrack`, it applies to remote deletions selected by `-d`.
+  Git leases, remote history checks, and destination checks still apply.
+- Use `--rebuild-pr-stack` after the user approves rebuilding GitHub stack
+  membership. On `push` and `sync`, pass it with `--prs`. To preview a rebuild
+  and its eligible closures, use
+  `git stack prs --dry-run --rebuild-pr-stack --close-blocking-drafts`.
+  Show the user which drafts would close before using `--close-blocking-drafts`
+  on a real rebuild.
+- `--force` retains its broader legacy permissions. With PR management, it
+  grants PR consent and also authorizes a rebuild and eligible draft closures.
 
 If protection stops a change, tell the user which PRs and what would change.
-Get explicit approval before adding `--force`, which can update every affected
-PR and rebuild the remote stack. Leave a merge-ready PR targeting `main` on
-that base.
+Get explicit approval before adding `--override` or `--force`. Leave a
+merge-ready PR targeting `main` on that base.
 
 ## Approval for rearranging existing stacks
 
@@ -121,7 +125,7 @@ git stack push --prs  # push both, open draft PRs, each into its parent's branch
 | New branch on the current one | `git stack create <name>` (`--group <group>` starts it in a group) |
 | Combine several branch tips into one root | `git stack integrate <name> <source-a> <source-b>` |
 | Track existing branches | `git stack track <parent> <branch>...` (`--base <sha>` if the parent moved) |
-| Track open PRs, e.g. new clone | `git stack import` (`-n` previews) |
+| Track open PRs, e.g. new clone | `git stack import` (`-n` previews, `--include-shared` includes other people's work) |
 | Move through the stack | `git stack next`, `git stack prev` |
 | Push without opening PRs | `git stack push` |
 | Open or update PRs and their stack sections | `git stack prs` |

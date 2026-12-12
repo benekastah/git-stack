@@ -44,7 +44,7 @@ git stack sync --prs         # catch up: drop merged PRs, rebase what's left, pu
 | build a PR on a different parent | `git stack restack --onto <parent>` |
 | use git-stack with branches I already have | `git stack track main <branch>...` |
 | set up stacks from my open PRs (e.g. in a new clone) | `git stack import` |
-| build on a coworker's stack | `git stack import -n --author <login>`, then `git stack import -f --author <login> <branch>` |
+| build on a coworker's stack | `git stack import -n --author <login>`, then `git stack import --include-shared --author <login> <branch>` |
 | open draft PRs for my stack | `git stack push --prs` |
 | rename a branch in a stack | `git stack rename <new>` |
 | sync several stacks at once | `git stack group add <name> <branch-or-glob>...`, then `git stack sync --prs -g <name>` |
@@ -402,7 +402,7 @@ keeps selecting it until a sync publishes it. Sync keeps the
 surviving work selected and can reuse recorded squash-merge proof without
 GitHub, including when the source branch still exists locally.
 
-### `git stack import [<branch>...] [--pr <number|url>]... [--author <login>] [--remote <name>] [-n | -f]`
+### `git stack import [<branch>...] [--pr <number|url>]... [--author <login>] [--remote <name>] [-n | --include-shared]`
 
 Track open pull requests on GitHub, drafts included, as stacks: each pull
 request's branch on the branch it merges into. They're your own, or with
@@ -421,9 +421,9 @@ git stack import
 #    └─ use-api https://github.com/acme/widgets/pull/13
 
 git stack import -n --author alice        # alice's stacks
-git stack import -f --author alice search # the one with her search branch
-git stack import -f --pr 31               # the one with pull request #31, whoever's
-git stack import -f --pr https://github.com/acme/widgets/pull/31
+git stack import --include-shared --author alice search # the one with her search branch
+git stack import --include-shared --pr 31               # the one with pull request #31, whoever's
+git stack import --include-shared --pr https://github.com/acme/widgets/pull/31
 ```
 
 - It ends by showing the stacks it tracked, as `info` does, with the links of
@@ -436,13 +436,12 @@ git stack import -f --pr https://github.com/acme/widgets/pull/31
   branches in the repository: GitHub finds them with a search by author, so
   other people's are never fetched, however many there are. Pull requests from
   forks don't count. It needs the [GitHub adapter](#github).
-- Someone else's work is only tracked with `-f`/`--force`: the branches of
-  their pull requests, and branches without a pull request with commits by
-  anyone but you (by email address). Without `-f`, those are skipped, along
-  with the pull requests built on them. Imported stacks with other contributors
-  are marked shared; `sync`, `push` and `restack` require `--allow-shared`.
-- `-n`/`--dry-run` prints what it would do with `-f`, saying what needs it,
-  without changing anything (besides fetching). It can't be used with `-f`.
+- `--include-shared` imports other people's pull requests and branches without a
+  pull request that contain another person's commits. `-f` and `--force` remain
+  aliases. Imported stacks with other contributors are marked shared and require
+  `--allow-shared` for `sync`, `push`, and `restack`.
+- `-n`/`--dry-run` previews what `--include-shared` would import. It fetches and
+  shows which branches need the flag. Choose either preview or import.
 - A pull request without a local branch gets one, created from its remote
   branch, with that as its upstream. A local branch without an upstream gets
   its remote branch as its upstream.
@@ -472,10 +471,10 @@ git stack import -f --pr https://github.com/acme/widgets/pull/31
   can come out too old, and its next restack replays the parent's old commits;
   set it with `git stack track <parent> <branch> --base <sha>`.
 
-### `git stack untrack [<branch|glob>...]`
+### `git stack untrack [<branch|glob>...] [-d [local|remote|both]] [--allow-shared] [--no-verify] [--override] [--force] [--prs]`
 
-Stop tracking branches (default: the current one), without deleting them or
-changing their commits.
+Stop tracking branches (default: the current one). By default, their local and
+remote refs are kept.
 
 **When would I use it?** When you want git-stack to stop managing a branch but
 keep it around: a long-lived branch you don't want `sync` to rebase, or a pull
@@ -486,6 +485,8 @@ branches, since `sync` and `clean` untrack those for you.
 git stack untrack experiment
 git stack untrack old-poc old-poc-2
 git stack untrack 'spike-*'             # every tracked spike-* branch
+git stack untrack experiment -d
+git stack untrack --delete both experiment
 ```
 
 - Branches stacked on it stay on it, so it becomes the root of their stack,
@@ -493,7 +494,21 @@ git stack untrack 'spike-*'             # every tracked spike-* branch
   them elsewhere, switch to each and run `git stack restack --onto <parent>`.
 - To stop tracking a branch that was merged, use `sync` or `clean`, which also
   move its children down.
-- Nothing is untracked unless every branch is tracked.
+- Nothing is untracked unless every selected branch is tracked.
+- `-d` / `--delete` deletes the selected local branches, their remote branches,
+  or both, even when they haven't merged. A bare `-d` or `--delete` means
+  `local`. Put branch names before the bare option, or after `--` as in
+  `git stack untrack -d -- experiment`. Local deletion requires selecting any
+  tracked children too. Deleting the current branch requires a clean working
+  tree and switches to the nearest surviving parent available in this worktree,
+  or detaches at the deleted branch's tip.
+- Remote deletion uses the branch's same-named configured upstream and a lease
+  based on the local remote-tracking tip. Default branches and stack or
+  integration roots are protected. If the push fails, the branch stays tracked.
+- Use `--allow-shared` to delete a branch in a shared stack, `--no-verify` to skip
+  the pre-push hook, or `--override` to override [PR protection](#protecting-open-pull-requests).
+  `--prs` also enables GitHub landing evidence for local deletion of a fixed
+  integration source.
 
 ### `git stack rename [<old>] <new>`
 
@@ -730,8 +745,11 @@ git stack restack --latest              # also move the stack onto main's latest
 - Only the branches' own commits are replayed (from their recorded base), so a
   parent that was squash-merged doesn't cause conflicts. See
   [How it works](#how-it-works).
-- A branch with merge commits must be restacked manually while preserving
-  those merges; git-stack refuses to replay it as a linear history.
+- Restack and sync recreate clean two-parent merges with `git rebase --rebase-merges`.
+  Each merge parent must descend from the recorded base or already be in the new
+  base's history. Restack manually if a merge required conflict resolution, contains
+  edits made during the merge, has more than two parents, or includes side history
+  outside those bounds.
 - `--onto` retargets one branch, onto another local branch: the one branch
   you name, or the current branch if you name none. It can't be combined with
   `--group` or several branches. The branches stacked on it come along, and you
@@ -746,7 +764,7 @@ git stack restack --latest              # also move the stack onto main's latest
 - A branch checked out in another worktree is skipped, with a warning; see
   [Branches checked out in other worktrees](#branches-checked-out-in-other-worktrees).
 
-### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [-n]`
+### `git stack sync [<branch|glob>...] [-g [<group>]] [--remote <name>] [-d local|remote|both] [-l] [--force] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--pull-tracked-upstream] [--rewritten-upstream] [--prs] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [-n]`
 
 Bring the current stack (or the ones named, see [Groups](#groups)) up to date
 with the remote:
@@ -812,8 +830,10 @@ git stack sync --prs -d both  # ...and their remote branches
 - Only branches that already have a configured remote upstream are pushed,
   including when its name differs. A branch that was never pushed isn't,
   and no pull requests are opened: use `git stack push` and `git stack prs`
-  for those. It never forces, so it fails if `push` would refuse. As with
-  `push`, the branches are pushed in one atomic push. Pushing to a stack root's
+  for those. The usual upstream checks apply to work branches, including with
+  `--force`. Integrations with unexpected remote commits require `--force` to
+  replace them. As with `push`, the branches are pushed in one atomic push.
+  Pushing to a stack root's
   remote branch requires `--force`. Sync shares push's default-branch guard,
   including its per-remote cache, pins, and opt-out. When discovery is needed,
   sync can reuse the PR lookup for direct github.com HTTPS destinations.
@@ -860,7 +880,9 @@ git stack sync --prs -d both  # ...and their remote branches
 Fetch and update the selected stacks locally. It can
 fast-forward local roots, untrack merged branches, and restack or pull into
 local branches; `-d local` also deletes merged local branches, and `-l`/`--latest` works as for `sync`. It does not push or delete remote branches. Add `--prs` to include pull request details in the branch listing. Unseen upstream
-merge commits need manual inspection and integration before pulling.
+merge commits are taken as-is when the upstream can fast-forward the branch
+on its recorded parent history. A diverged upstream with unseen merges needs
+manual integration.
 For stacks whose branches track different remotes, select one with `--remote`.
 When the upstream has unseen commits and its history was rewritten (or its
 previous tip is unknown), `pull` and `sync` refuse to guess whether those
@@ -868,7 +890,7 @@ commits are new work or old copies. Inspect the histories, then pass
 `--rewritten-upstream` to replay the unseen commits, or use
 `git stack push --prs --force` to explicitly replace the remote with local history.
 
-### `git stack clean [--remote <name>] [-n] [-d local|remote|both] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--force]`
+### `git stack clean [--remote <name>] [-n] [-d [local|remote|both]] [--no-verify] [--ignore-revert <branch>] [--allow-shared] [--prs] [--override] [--force]`
 
 Fetch with `--prune`, fast-forward every stack's root, and stop tracking merged
 branches in every stack, moving their children onto their parent.
@@ -880,13 +902,15 @@ working on, use `sync`.
 
 ```sh
 git stack clean
-git stack clean -d local
+git stack clean -d
 git stack clean --dry-run -d both
 ```
 
 - Nothing is restacked, so there are no conflicts. The children are rebased
   the next time you `sync` or `restack` their stack.
-- `-d`, `--no-verify` and `--ignore-revert` work as for `sync`.
+- `-d` / `--delete` selects `local`, `remote`, or `both` as in `sync`. A bare
+  `-d` or `--delete` means `local`. `--no-verify` and `--ignore-revert` work as
+  for `sync`.
 - `-n` / `--dry-run` lists planned untracks and deletions, and any local
   trunks that can fast-forward to their recorded upstreams. The preview uses
   current local and remote-tracking refs, including those predicted trunk
@@ -904,19 +928,28 @@ git stack clean --dry-run -d both
 
 #### Protecting open pull requests
 
-When using the GitHub adapter, `push`, `sync`, and remote `clean` check PRs
-before updating or deleting their head or base branches. Changes affecting
-approved or queued PRs require `--force`; the error identifies the PRs.
-`--prs` also opens or updates PRs. `--force` with PR management permits a
-necessary stack rebuild, including closing eligible blocking drafts. Git
-leases still protect against concurrent branch updates.
+When using the GitHub adapter, `push`, `sync`, and remote deletions by `clean`
+or `untrack` check PRs before updating or deleting their head or base branches.
+The error identifies any protected PRs. `--override` authorizes protected PR
+updates on `push`, `sync`, and `prs`, and remote deletions affecting protected
+PRs on `clean` and `untrack`.
+You can publish with `push` or `sync` while GitHub still requires review or
+records requested changes, even with earlier approvals. Queue entries still
+require consent, and individual approvals still protect a PR with no current
+review decision. Remote deletions still protect PRs with individual approvals.
+Git leases still protect against concurrent branch updates.
+
+`--force` retains its previous behavior for scripts. On `clean` and `untrack`
+it grants PR consent. On `prs` (and on `push` and `sync` with `--prs`) it also
+authorizes a stack rebuild and eligible draft closures. On `push` and `sync`
+it additionally relaxes the remote publication checks described by those commands.
 
 The checks cover pushes and deletions of PR base and head branches, as well as
 PR edits made by git-stack, including changes to GitHub stack membership. Review
 the affected branches and PRs before publishing a stack. A remote PR's status
 can change between a check and the update.
 
-### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--force] [--no-verify] [--prs] [--allow-shared]`
+### `git stack push [<branch|glob>...] [-g [<group>]] [-n] [--remote <name>] [--override] [--force] [--no-verify] [--prs] [--rebuild-pr-stack] [--close-blocking-drafts] [--allow-shared]`
 
 Force-push (with lease) every branch in the current stack (or the ones named,
 see [Groups](#groups)), and set each one's upstream.
@@ -953,6 +986,7 @@ pull the old copies of your rebased commits back in.
 git stack push --prs
 git stack push --prs use-api          # push use-api's stack from anywhere
 git stack push --prs 'search-*'       # the stacks of every search-* branch
+git stack push --override            # allow updates to protected pull requests
 git stack push --prs --force          # drop commits on the remote you didn't pull
 git stack push --prs --no-verify # skip the local pre-push hook
 git stack push --prs            # then open pull requests, as `git stack prs` does
@@ -983,6 +1017,8 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   branch is yours (say you pushed it with a plain `git push`), set it as the
   upstream with `git branch --set-upstream-to`.
 - Merged branches are skipped.
+- `--override` authorizes updates to [protected PRs](#protecting-open-pull-requests).
+  Remote history and destination checks still apply.
 - Refuses if a remote branch has commits the local one doesn't, so you don't
   overwrite a collaborator's work: run `git stack sync` to pull them in first,
   or pass `--force` to drop them. Either way, each lease is pinned to the
@@ -1024,9 +1060,9 @@ git stack push --prs            # then open pull requests, as `git stack prs` do
   fails after making PR edits, the error lists the GitHub changes and how to
   undo them.
 - `--prs` (or `--pr`) then does what
-  [`git stack prs`](#git-stack-prs-branchglob--g-group---remote-name--n---force) does
+  [`git stack prs`](#git-stack-prs-branchglob--g-group---remote-name--n---override---rebuild-pr-stack---close-blocking-drafts---force) does
   for the stacks it pushed, so it's `git stack push` and `git stack prs` in
-  one. With `--prs`, `--force` authorizes a necessary PR-stack rebuild.
+  one. Add `--rebuild-pr-stack` with `--prs` to authorize a rebuild.
   Without the GitHub adapter, it still pushes and shows the stacks,
   but then fails, saying it didn't open or update any pull requests.
 
@@ -1060,7 +1096,7 @@ git stack ungroup search-ui             # take search-ui's stack back out
   mistake. To merge them, run `git stack group add --move <name> -g <other group>`.
 - `info` shows a group once it has two or more stacks.
 
-### `git stack prs [<branch|glob>...] [-g [<group>]] [--remote <name>] [-n] [--force]`
+### `git stack prs [<branch|glob>...] [-g [<group>]] [--remote <name>] [-n] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [--force]`
 
 Open a draft pull request on GitHub for each branch in the current stack (or
 the ones named, see [Groups](#groups)) that has none, into its stack parent.
@@ -1134,24 +1170,24 @@ limit would defer.
   whole stack. Merged pull requests can't
   be taken out of a stack on GitHub, so if some are in one that doesn't match
   (e.g. in another order, or ending with a merged pull request that a new
-  one isn't based on), it reports the required rebuild and suggests `--force`,
+  one isn't based on), it reports the required rebuild and suggests `--rebuild-pr-stack`,
   which can't relink a stack that branches out. GitHub doesn't change
   the base of a pull request in a stack either. When a stack is reshaped
   (e.g. a branch is put in its middle), `push`, `sync`, and `prs` refuse to
-  unstack it to change those bases unless given `--force`.
+  unstack it to change those bases unless given `--rebuild-pr-stack`.
+  On `push` and `sync`, pass it with `--prs`.
   Open PRs outside the selected local stacks can block rebuilding.
 
   A rebuild can close a blocking PR if it's your own untracked draft from
   the same repository, without approval, a merge queue entry, or open PRs
-  targeting its head. If you omit `--force`, Git-stack reports what
-  the rebuild would change in a list, with one link per eligible draft.
-  Passing `--force` authorizes closing eligible drafts without a
-  prompt. Git-stack rechecks eligibility before each closure and keeps the
-  branches. Use `git stack prs --dry-run --force` to preview changes
-  to existing PRs. A rebuild can discover blockers after opening new PRs
-  or, during `push --prs --force`, after publishing branches.
+  targeting its head. The rebuild diagnostic lists the changes and links to
+  eligible drafts. Add `--close-blocking-drafts` to `--rebuild-pr-stack` to
+  authorize those closures. Git-stack rechecks eligibility before each closure
+  and keeps the branches. To preview changes to existing PRs, use
+  `git stack prs --dry-run --rebuild-pr-stack --close-blocking-drafts`.
+  A rebuild can discover blockers after opening new PRs or publishing branches.
 
-  Run `prs` to link them again, or use `push --prs --force` to do both
+  Run `prs` to link them again, or use `push --prs --rebuild-pr-stack` to do both
   together.
   Only a stack that's a chain is linked again: one that branches out is left
   unlinked, with description sections, since nothing says yet which path
@@ -1163,17 +1199,17 @@ limit would defer.
   stacks, [gh-stack](https://github.com/github/gh-stack)
   (`gh extension install github/gh-stack`).
 
-  Use `git stack prs --force` to unstack the selected pull requests on
+  Use `git stack prs --rebuild-pr-stack` to unstack the selected pull requests on
   GitHub and create a new stack when the existing stack doesn't match (for a
   stack that's a chain; one that branches out is only unstacked). Merged
   pull requests remain in the old stack. An open pull request outside the
   selected stack blocks unstacking unless it qualifies for closure under
-  `--force`. A closed PR outside the selection is taken out of
+  `--close-blocking-drafts`. A closed PR outside the selection is taken out of
   the stack with the rest, and isn't linked again unless
   it's reopened and a later `prs` links it with its stack. If creating the
   new stack fails, the pull requests remain unstacked; rerun `prs` to retry.
   A stack that matches is never unstacked: new pull requests are added to its
-  top, as without `--force`, so it keeps its number.
+  top, so it keeps its number.
   Add `--dry-run` to see the planned unstack and creation, or additions,
   without changing them.
 
@@ -1371,7 +1407,8 @@ git stack parent --json
   whether it's a `warning`, and fields that depend on its type. For example,
   `untracked` (a merged branch was untracked) has the merged `branch`, the
   `parent` its `children` were moved onto, and `deleted_tip`, the commit the
-  branch pointed at if it was deleted, or `null`.
+  branch pointed at if it was deleted, or `null`. An explicit local deletion by
+  `untrack` emits `local-branch-deleted` with the `branch` and its former `tip`.
 - The last line's `type` is `result`, with what the command did (see below),
   and `events`: everything that happened again, so a script that only reads
   the last line has all of it. If the command fails, the last line is
@@ -1691,7 +1728,11 @@ merged.
 After restacking a branch, `sync` cherry-picks onto it any commits on its
 upstream that it doesn't already have (fast-forwarding when it can). Commits
 that are older versions of your own rebased commits and changes already in the
-parent are skipped. Unseen merge commits require manual integration.
+parent are skipped. When an upstream merge extends the branch and its
+recorded base still belongs to the parent history, `sync` and `pull`
+fast-forward before restacking. They retain the merge's exact tree and record
+the newer parent tip as the base if the upstream already contains it.
+Diverged upstream merges require manual integration.
 
 The configured remote-tracking upstream is used even when it has a different
 name. Changes already in the stack parent aren't replayed.
@@ -1730,10 +1771,7 @@ onto its parent (or its parent's upstream, e.g. `origin/main`), and nothing
 else. It checks the result of replaying each change in a temporary index; if
 the replay conflicts or differs, or either history contains merge commits,
 it stops for you to inspect both histories.
-Likewise, `sync`, `pull`, and a normal `push` refuse unseen upstream merge
-commits, whose merge resolutions cannot be preserved by cherry-picking only
-their non-merge commits.
-`push` does the same, rather than refusing. This only happens if the branch
+`push` also adopts a verified upstream rebase. This only happens if the branch
 hasn't changed since you last pushed it, so no local commit is dropped; if
 it has, pull the remote branch's commits in by hand, or push over them with
 `git stack push --prs --force`.

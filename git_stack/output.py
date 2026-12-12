@@ -96,6 +96,8 @@ def message(event: events.Event) -> str:  # noqa: C901
             if event.deleted_tip is None:
                 return f"{event.branch} was merged into {event.parent}; stopped tracking it{moved}"
             return f"{event.branch} was merged into {event.parent}; deleted it (was {event.deleted_tip[:12]}){moved}"
+        case events.LocalBranchDeleted():
+            return f"deleted local branch {event.branch} (was {event.tip[:12]})"
         case events.RemoteBranchDeleted():
             return f"deleted {event.upstream}"
         case events.RemoteBranchDeleteFailed():

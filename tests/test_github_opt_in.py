@@ -45,7 +45,7 @@ def test_existing_github_ref_checks_prs_by_default(repo: Repo, gh: FakeGitHub, c
 
     denied = repo.stack_process(command, expect_success=False)
     assert "merge queue" in denied.stderr
-    assert "--force" in denied.stderr
+    assert "--override" in denied.stderr
     assert repo.remote_subject("pr3") == "pr3 c1"
     assert gh.calls("api", "graphql")
 

@@ -1,12 +1,15 @@
 from git_stack.commands import (
-    PRProtectionArgs,
+    PRRebuildArgs,
     Subparsers,
     add_allow_shared_argument,
     add_delete_argument,
     add_ignore_revert_argument,
     add_latest_argument,
     add_pr_access_arguments,
+    add_pr_override_argument,
+    add_pr_rebuild_arguments,
     add_stack_arguments,
+    pr_rebuild,
 )
 from git_stack.commands.info import print_tree
 from git_stack.core import Delete
@@ -14,7 +17,7 @@ from git_stack.git import DEFAULT_REMOTE
 from git_stack.stack import StackClient, SyncPreview, SyncResult
 
 
-class Args(PRProtectionArgs):
+class Args(PRRebuildArgs):
     """The arguments register's parser produces."""
 
     branches: list[str]
@@ -41,10 +44,12 @@ def register(subparsers: Subparsers) -> None:
     p.add_argument("-n", "--dry-run", action="store_true", help="preview fetched ref changes without moving refs")
     p.add_argument("--remote", help="only sync branches tracking this remote")
     p.add_argument("--no-verify", action="store_true", help="skip the pre-push hook")
+    add_pr_override_argument(p)
+    add_pr_rebuild_arguments(p)
     p.add_argument(
         "--force",
         action="store_true",
-        help="allow syncing to the remote default branch or updating queued pull requests",
+        help="allow protected destinations and updates, and replacing unexpected remote integration commits",
     )
     add_delete_argument(p)
     add_latest_argument(p)
@@ -63,6 +68,7 @@ def register(subparsers: Subparsers) -> None:
 
 
 def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
+    rebuild = pr_rebuild(args, enabled=args.prs)
     if args.dry_run:
         return stack.preview_sync(
             args.branches,
@@ -85,10 +91,10 @@ def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
         pull_tracked_upstream=args.pull_tracked_upstream,
         rewritten_upstream=args.rewritten_upstream,
         force=args.force,
+        override=args.override,
         prs=args.prs,
-        rebuild_stack=args.prs and args.force,
         no_verify=args.no_verify,
-        close_orphaned_prs=args.prs and args.force,
+        **rebuild,
     )
 
 

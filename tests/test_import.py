@@ -80,10 +80,10 @@ def test_import_marks_a_stack_with_another_contributor_shared(repo: Repo, gh: Fa
         client.restack()
 
 
-def test_import_marks_someone_elses_stack_shared(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+def test_import_marks_someone_elses_stack_shared(repo: Repo, gh: FakeGitHub) -> None:
     open_pr(repo, gh, 1, "pr1", "main", author="alice")
 
-    client.import_stacks(force=True, author="alice")
+    repo.stack("import", "--include-shared", "--author", "alice")
 
     assert repo.config("pr1", "stackOwnership") == "shared"
 
@@ -398,7 +398,7 @@ def test_import_skips_pr_into_someone_elses_branch_without_a_pr(
 
     assert actions(result.steps) == [("pr1", ImportAction.SKIP)]
     assert [(s.branch, s.parent, s.action) for s in result.without_prs] == [("theirs", "main", ImportAction.SKIP)]
-    assert "commits by someone@example.com; import it with -f" in (result.steps[0].reason or "")
+    assert "commits by someone@example.com; import it with --include-shared" in (result.steps[0].reason or "")
     assert repo.git("branch", "--list", "theirs", "pr1") == ""
 
 
@@ -470,7 +470,7 @@ def test_import_needs_force_for_another_authors_prs(repo: Repo, gh: FakeGitHub, 
     steps = client.import_stacks(author="someone").steps
 
     assert [(s.branch, s.action, s.reason) for s in steps] == [
-        ("api", ImportAction.SKIP, "it's someone's pull request; import it with -f")
+        ("api", ImportAction.SKIP, "it's someone's pull request; import it with --include-shared")
     ]
     assert repo.git("branch", "--list", "api") == ""
 

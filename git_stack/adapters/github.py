@@ -302,6 +302,8 @@ class PRProtection:
 
     force: bool = False
     protect: bool = True
+    override_flag: str = "--force"
+    allow_pending_reviews: bool = False
 
     @property
     def fields(self) -> str:
@@ -313,23 +315,24 @@ class PRProtection:
         number = field(pr, "number", int)
         queued = field(pr, "isInMergeQueue", bool)
         on_main = self.protect and not field(pr, "isDraft", bool) and field(pr, "baseRefName", str) == "main"
-        ready = on_main and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        # GitHub's current decision accounts for outstanding review requirements.
+        pending_review = (
+            self.protect
+            and self.allow_pending_reviews
+            and optional_field(pr, "reviewDecision", str) in ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+        )
+        ready = on_main and not pending_review and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        retry = f"retry with {self.override_flag} if authorized"
         if not self.force and on_main and (ready or queued) and new_base is not None and new_base != "main":
             reason = "in the merge queue" if queued else "ready to merge"
-            raise StackError(
-                f"can't retarget PR #{number} away from main: it is {reason}; retry with --force if authorized"
-            )
+            raise StackError(f"can't retarget PR #{number} away from main: it is {reason}; {retry}")
         label = f"{repo}#{number}" if foreign else f"#{number}"
-        consent = self.protect and not self.force
         if queued and not self.force:
-            raise StackError(f"can't {action} PR {label}: it is in the merge queue; retry with --force if authorized")
-        if consent:
+            raise StackError(f"can't {action} PR {label}: it is in the merge queue; {retry}")
+        if self.protect and not self.force and not pending_review:
             status = "approved" if self.has_approvals(pr) else "ready to merge" if ready else None
             if status is not None:
-                raise StackError(
-                    f"can't {action} PR {label}: it is {status} and the change may clear reviews; "
-                    "retry with --force if authorized"
-                )
+                raise StackError(f"can't {action} PR {label}: it is {status} and the change may clear reviews; {retry}")
 
     @staticmethod
     def has_approvals(pr: object) -> bool:
@@ -1413,7 +1416,7 @@ class GitHubAdapter(GitAdapter):
         steps = "\n".join(f"- {step}" for step in [unstack, *actions])
         blockers = self.orphan_blockers(stacks, allowed)
         if not blockers:
-            return f"Retry with --force.\n\n{steps}"
+            return f"Retry with --rebuild-pr-stack.\n\n{steps}"
         refusals: list[str] = []
         try:
             candidates = self.orphan_details(blockers, refusals=refusals)
@@ -1424,7 +1427,7 @@ class GitHubAdapter(GitAdapter):
             problems = "\n".join(refusals)
             eligible = f"\n\nEligible drafts\n{draft_list}" if candidates else ""
             return f"Rebuild blocked. No drafts will close.\n{problems}{eligible}\n\n{steps}"
-        return f"Retry with --force.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
+        return f"Retry with --rebuild-pr-stack --close-blocking-drafts.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
 
     def plan_orphan_closures(self, stacks: Iterable[GitHubStack], allowed: set[int]) -> list[OrphanedPullRequest]:
         blockers = self.orphan_blockers(stacks, allowed)
@@ -1434,7 +1437,7 @@ class GitHubAdapter(GitAdapter):
             f"#{n}" for n in sorted(blockers)
         )
         if not self.close_orphaned_prs:
-            raise StackError(message)
+            raise StackError(f"{message}. Use --close-blocking-drafts to allow closing eligible drafts")
         try:
             return self.orphan_details(blockers)
         except StackError as e:
