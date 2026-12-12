@@ -1742,10 +1742,9 @@ class GitHubAdapter(GitAdapter):
         link_github_stack). The pull requests in such a stack (all of a
         path's, or its bottom ones when linking is off), which GitHub shows
         on each pull request itself, get no section, and the ones they have
-        are removed for ungrouped stacks. For groups with several stacks,
-        each updated pull request's section shows the full group across its
-        roots, including when GitHub shows a linked stack. Branches deferred
-        by the depth limit are shown in descriptions and omitted from linking.
+        are removed. Updated pull requests outside the native stack show the
+        full local group across its roots when the group has several stacks.
+        Branches deferred by the depth limit are shown in descriptions and omitted from linking.
         """
         prs = self.pull_requests()
         to_update = {b: prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
@@ -1839,10 +1838,12 @@ class GitHubAdapter(GitAdapter):
         edits: dict[int, str] = {}
         for branch, number in to_update.items():
             body = field(fields[number], "body", str)
-            if len(stacks.group_bottoms(stacks.bottom(branch))) > 1:
+            if number in linked:
+                new_body = stack_section.remove(body)
+            elif len(stacks.group_bottoms(stacks.bottom(branch))) > 1:
                 section = group_stack_section(branch, stacks, prs, group_history)
                 new_body = stack_section.replace(body, section)
-            elif number in linked or not shown:
+            elif not shown:
                 new_body = stack_section.remove(body)
             else:
                 section = stack_section.render({root: tree}, set(merged.values()), number)

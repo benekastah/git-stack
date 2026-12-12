@@ -72,6 +72,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   drafts. Before protection preflight and draft creation, enforce `stack.maxPrDepth` per
   root-to-leaf path, reserving capacity for existing open PRs. Check live PR protection
   before mutating existing PRs.
+  Use the native GitHub display for linked PRs in a valid stack, including
+  grouped branches. Render the group in the body of PRs outside a native stack.
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
   Read the root tree once to locate its template directories.
@@ -213,7 +215,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   their recorded base are asked together, so a stack whose branches all changed starts the checks'
   processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
   plan before the writes that may change what they read. A read added to `GitClient` that starts a
-  process asks `self.evidence` first.
+  process asks `self.evidence` first. A conflict check and a containment check of the same two commits
+  share one `merge-tree` read, keyed by their full ids (`GitClient._merge_tree_result`).
   `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
   protection, deletions and checkout. The evidence batch shares whole-commit
   patches across overlapping history walks with the same patch settings.

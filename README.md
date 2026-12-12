@@ -1152,17 +1152,18 @@ limit would defer.
   the stack as it was when it merged, with the one it was stacked on, so the
   links lead back through the earlier pull requests. A stack with only one
   pull request, counting that one, gets none unless it belongs to a group
-  with other stacks. In that case, the section shows the full group. Text
+  with other stacks. For a PR in a group with other stacks, the section shows the full group. Text
   you add outside the stack is kept, but edits to the stack itself are overwritten.
 - If the repository has GitHub's
   [stacked pull requests](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests),
   and a stack's open pull requests are a chain, each on the one before, it
   first links them into a stack on GitHub, or adds the new ones to the top
   of the one they're in. GitHub shows its stack on each pull request in it,
-  so those in a stack on GitHub that still fits only get a section in their
-  description if it shows their group. The others (e.g. new ones when linking
-  is off) get a section showing the whole stack. GitHub can link each of a
-  group's linear stacks separately. A stack on GitHub
+  so those in a stack on GitHub that still fits use the native display.
+  Git-stack removes any existing generated section from those PRs, including
+  when the local stack belongs to a group. PRs outside the native stack
+  can still show their local stack or group in the description. GitHub can
+  link each of a group's linear stacks separately. A stack on GitHub
   is kept while its open pull requests are still a path through the local
   stack, from its root, each on the one before (e.g. once a branch is
   added beside one in it): new pull requests, each the only one on the one

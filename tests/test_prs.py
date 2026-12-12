@@ -1110,7 +1110,7 @@ def test_prs_keeps_a_github_stack_whose_bottom_merged_in_a_branching_stack(
     assert stack_section.START in body(gh, 4)
 
 
-def test_prs_keeps_the_github_stack_of_each_stack_in_a_group(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+def test_prs_removes_sections_for_native_stacks_in_a_group(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
     client.branch("x1", group="g")
     repo.commit("a", "x1\n", "x1 c1")
     client.branch("x2")
@@ -1120,17 +1120,34 @@ def test_prs_keeps_the_github_stack_of_each_stack_in_a_group(repo: Repo, gh: Fak
     repo.commit("b", "y1\n", "y1 c1")
     client.branch("y2")
     repo.commit("b", "y2\n", "y2 c1")
+    repo.git("branch", "release", "main")
+    repo.git("push", "--quiet", "--set-upstream", "origin", "release")
+    client.branch("z", group="g", from_branch="release")
+    repo.commit("c", "z\n", "z c1")
     client.push(groups=["g"], prs=True)
+    assert all(stack_section.START in body(gh, n) for n in (1, 2, 3, 4))
+    state = gh.load()
+    state["prs"][0]["body"] = "Authored description\n\n" + body(gh, 1)
+    gh.save(state)
     gh.enable_stacks([1, 2], [3, 4])
 
     client.prs(groups=["g"])
 
     assert gh.stacks() == [[1, 2], [3, 4]]
-    group = ["  - #1", "    - #2", "  - #3", "    - #4"]
-    for number in (1, 2, 3, 4):
-        assert body(gh, number) == stack(
-            "- `main`", *(line + (" 👈" if line.endswith(f"#{number}") else "") for line in group)
-        )
+    assert [body(gh, n) for n in (1, 2, 3, 4)] == ["Authored description", "", "", ""]
+    assert body(gh, 5) == stack("- `main`", "  - #1", "    - #2", "  - #3", "    - #4", "- `release`", "  - #5 👈")
+
+    # Repeating changes nothing; and once GitHub no longer has the native stacks (and git-stack isn't
+    # to link them), the sections come back.
+    client.prs(groups=["g"])
+    assert [body(gh, n) for n in (1, 2, 3, 4)] == ["Authored description", "", "", ""]
+    gh.enable_stacks()
+    repo.git("config", "stack.githubStacks", "false")
+
+    client.prs(groups=["g"])
+
+    assert all(stack_section.START in body(gh, n) for n in (1, 2, 3, 4, 5))
+    assert body(gh, 1).startswith("Authored description")
 
 
 @pytest.mark.parametrize("push", [False, True])
