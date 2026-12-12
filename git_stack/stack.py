@@ -4079,13 +4079,14 @@ class StackClient(StackCore):
         setting = self.git.config_value(MAX_PR_DEPTH_SETTING)
         if setting is None:
             return set()
-        # int() would also take "+3", " 3 " and "1_0", and refuses more than 4300 digits.
+        # Only plain digits are a limit: int() would also take "+3", " 3 " and "1_0" (and refuses more than
+        # 4300 digits). Anything else is the same as no setting.
+        if not (setting.isascii() and setting.isdecimal()):
+            return set()
         try:
-            limit = int(setting) if setting.isascii() and setting.isdecimal() else -1
+            limit = int(setting)
         except ValueError:
-            limit = -1
-        if limit < 0:
-            raise StackError(f"{MAX_PR_DEPTH_SETTING} must be a non-negative integer")
+            return set()
 
         candidates = set(self.branches_for_new_prs(branches, stacks, prs))
         existing = {branch for branch, pr in prs.items() if pr.state is GitHubState.OPEN}
