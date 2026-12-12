@@ -1096,11 +1096,17 @@ git stack ungroup search-ui             # take search-ui's stack back out
   mistake. To merge them, run `git stack group add --move <name> -g <other group>`.
 - `info` shows a group once it has two or more stacks.
 
-### `git stack prs [<branch|glob>...] [-g [<group>]] [--remote <name>] [-n] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [--force]`
+### `git stack prs [<branch|glob>...] [-g [<group>]] [--all] [--remote <name>] [-n] [--override] [--rebuild-pr-stack] [--close-blocking-drafts] [--force]`
 
-Open a draft pull request on GitHub for each branch in the current stack (or
-the ones named, see [Groups](#groups)) that has none, into its stack parent.
-Drafts open bottom-up within the configured depth limit.
+Open a draft pull request on GitHub for each branch that has none, into its
+stack parent, from the bottom of the stack **through the current branch**, or
+through each branch you name (see [Groups](#groups)): a branch's pull request
+never waits on a parent's that was never opened, and the branches above are
+left for later (the output says `not selected`). `--all` opens them for every
+branch of the stack, and `-g` for every branch of the group's stacks. Drafts
+open bottom-up within the configured depth limit, stopping early where a path
+reaches it. Pull requests that already exist, above the selection too, are
+kept up to date.
 
 **When would I use it?** After pushing a new stack, or new branches in one,
 to open their pull requests with the right bases. `git stack push --prs`
@@ -1122,7 +1128,8 @@ have. Drafts count toward the limit.
 git config --local stack.maxPrDepth 9
 ```
 
-`prs`, `push --prs`, and `sync --prs` open drafts from the bottom up,
+`prs`, `push --prs`, and `sync --prs` (which take the same selection; they
+spell `--all` as `--all-prs`) open drafts from the bottom up,
 deferring any that would exceed the limit. Each parallel stack in a group
 has its own allowance. Existing open PRs count toward the limit, and existing
 PRs are kept. As PRs merge, rerun the command to open more. Set the limit to
@@ -1443,7 +1450,7 @@ What each command's result has, besides `type` and `events`:
 | `clean --dry-run` | `plan` summarizes predicted local trunk moves. `actions` lists each merged `branch`, its `parent`, whether to `delete_local`, and the remote branch to `delete_upstream` (or `null`). `stop_reason` explains when removals could not be planned, or is `null` |
 | `push` | `stacks`, `pushed`, the branches it pushed, and with `--prs`, `steps`, as for `prs` (`null` without it, or if it couldn't open pull requests). `error` is why it couldn't, when it pushed but failed, or `null` |
 | `push --dry-run` | `remote`, `destinations` (number of push destinations checked), and `updates` (changed destination branches with `branch`, `action`, and 1-based `destination`) |
-| `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request), `no-commits` (it has no commits of its own), or `depth-limit` (deferred by `stack.maxPrDepth`). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |
+| `prs` | `stacks`, and `steps`, one for each branch: the `branch`, its `parent`, and the `action`: `open`, `exists` (it already has a pull request), `no-commits` (it has no commits of its own), `depth-limit` (deferred by `stack.maxPrDepth`), or `not-selected` (above the branches the command opens pull requests through, with none yet). `title` is an opened pull request's title, and `number` and `url` an opened or existing one's (an existing one has no `url`, and a dry run opens none); each is `null` otherwise |
 | `unrevert` | the `branch` it created, the `parent` it created it on, the `reverts` it reverted, newest first, and the `children` it moved onto it |
 | `parent`, `base` | the `parent` or `base` |
 | `install-skills` | `installed`: each skill's `agent`, `skill`, link `path`, and `action`: `linked`, `replaced` or `unchanged` |

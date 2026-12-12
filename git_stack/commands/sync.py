@@ -30,6 +30,7 @@ class Args(PRRebuildArgs):
     pull_tracked_upstream: bool
     rewritten_upstream: bool
     prs: bool
+    all_prs: bool
     no_verify: bool
     dry_run: bool
 
@@ -64,6 +65,11 @@ def register(subparsers: Subparsers) -> None:
         "--rewritten-upstream", action="store_true", help="pull unseen commits from rewritten upstream history"
     )
     add_pr_access_arguments(p)
+    p.add_argument(
+        "--all-prs",
+        action="store_true",
+        help="with --prs, open pull requests for every branch, not only through the current branch (or the named ones)",
+    )
     p.set_defaults(run=run, show=show)
 
 
@@ -93,6 +99,7 @@ def run(stack: StackClient, args: Args) -> SyncResult | SyncPreview:
         force=args.force,
         override=args.override,
         prs=args.prs,
+        all_prs=args.all_prs,
         no_verify=args.no_verify,
         **rebuild,
     )

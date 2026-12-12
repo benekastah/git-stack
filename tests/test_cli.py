@@ -202,6 +202,12 @@ def stack(autospec_stack: Any) -> Any:
             {"remote": "origin", "delete": None, "latest": False, "push": True, "ignore_reverts": []},
         ),
         (
+            ["sync", "--prs", "--all-prs"],
+            "sync",
+            ([], []),
+            {"remote": "origin", "delete": None, "latest": False, "push": True, "ignore_reverts": []},
+        ),
+        (
             ["sync", "b", "-g", "one", "--group", "two", "--remote", "upstream", "-d", "local", "--latest"],
             "sync",
             (["b"], ["one", "two"]),
@@ -235,6 +241,7 @@ def stack(autospec_stack: Any) -> Any:
         (["push", "--prs", "--force"], "push", ([], []), {"remote": "origin", "force": True, "prs": True}),
         (["push", "--allow-shared"], "push", ([], []), {"remote": "origin", "force": False, "prs": False}),
         (["push", "--prs"], "push", ([], []), {"remote": "origin", "force": False, "prs": True}),
+        (["push", "--prs", "--all-prs"], "push", ([], []), {"remote": "origin", "force": False, "prs": True}),
         (["push", "--pr"], "push", ([], []), {"remote": "origin", "force": False, "prs": True}),
         (["group", "add", "feat", "feat-*", "-g", "old"], "group_add", ("feat", ["feat-*"], ["old"]), {"move": False}),
         (["group", "add", "--move", "feat"], "group_add", ("feat", [], []), {"move": True}),
@@ -244,6 +251,7 @@ def stack(autospec_stack: Any) -> Any:
         (["group", "rename", "old", "new"], "group_rename", ("new",), {"old": "old"}),
         (["ownership", "shared"], "set_ownership", (Ownership.SHARED, [], []), {}),
         (["prs"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": False}),
+        (["prs", "--all"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": False}),
         (["pr", "--force"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": True}),
         (["prs", "--override"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": False}),
         (["prs", "--rebuild-pr-stack"], "prs", ([], []), {"remote": None, "dry_run": False, "rebuild_stack": True}),
@@ -286,6 +294,7 @@ def test_command_calls_its_client_method(
         kwargs = {**kwargs, "force": "--force" in argv, "prs": "--prs" in argv}
     if method == "clean":
         kwargs = {**kwargs, "no_verify": "--no-verify" in argv, "prs": "--prs" in argv}
+    kwargs = {**kwargs, **({"all_branches": "--all" in argv} if method == "prs" else {})}
     legacy_rebuild = "--force" in argv and ("--prs" in argv or argv[0] in ("prs", "pr"))
     rebuild = legacy_rebuild or "--rebuild-pr-stack" in argv
     if argv[0] in ("sync", "push", "prs", "pr"):
@@ -296,12 +305,14 @@ def test_command_calls_its_client_method(
             kwargs = {**kwargs, "no_verify": "--no-verify" in argv}
     if method == "push":
         kwargs = {**kwargs, "only_remote": "--remote" in argv, "override": "--override" in argv}
+        kwargs = {**kwargs, "all_prs": "--all-prs" in argv}
     if method == "sync":
         kwargs = {**kwargs, "pull_tracked_upstream": "--pull-tracked-upstream" in argv}
         kwargs = {**kwargs, "rewritten_upstream": "--rewritten-upstream" in argv}
         kwargs = {**kwargs, "only_remote": "--remote" in argv, "prs": "--prs" in argv}
         if argv[0] == "sync":
             kwargs = {**kwargs, "force": "--force" in argv, "override": "--override" in argv}
+            kwargs = {**kwargs, "all_prs": "--all-prs" in argv}
     getattr(stack, method).assert_called_once_with(*args, **kwargs, **pr_protection_options(method, argv))
 
 

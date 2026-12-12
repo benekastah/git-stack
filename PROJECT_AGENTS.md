@@ -70,7 +70,10 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   draft creation, eligible retargets and description updates in bounded GraphQL
   requests on stdin. Batch commit subject reads for the branches that need
   drafts. Before protection preflight and draft creation, enforce `stack.maxPrDepth` per
-  root-to-leaf path, reserving capacity for existing open PRs. Check live PR protection
+  root-to-leaf path, reserving capacity for existing open PRs. `prs`, `push --prs` and `sync --prs`
+  open drafts through one selection (`StackCore.pull_request_scope`, kept in `StackClient.new_pr_scope`
+  for the command): the current or named branches and every branch below them, or all with `--all` /
+  `--all-prs` or a group, so a draft never waits on a parent's that was never opened. Check live PR protection
   before mutating existing PRs.
   Use the native GitHub display for linked PRs in a valid stack, including
   grouped branches. Render the group in the body of PRs outside a native stack.
