@@ -86,7 +86,7 @@ def test_prs_opens_drafts_for_the_whole_stack_into_stack_parents(
     client.push()
     repo.git("switch", "--quiet", "pr2")
 
-    result = client.prs()
+    result = client.prs(all_branches=True)
 
     assert result.steps == [
         PullRequestStep("pr1", "main", PullRequestAction.OPEN, "pr1 c1", 1, "https://github.com/acme/widgets/pull/1"),
@@ -161,6 +161,126 @@ def test_prs_retargets_existing_pull_requests(
 
     assert events.PullRequestRetargeted("pr2", 7, "pr1") in emitted
     assert gh.load()["prs"][0]["baseRefName"] == "pr1"
+
+
+def heads(gh: FakeGitHub) -> list[str]:
+    return [pr["headRefName"] for pr in gh.load()["prs"]]
+
+
+@pytest.mark.parametrize("command", ["prs", "push", "sync"])
+def test_pull_requests_open_through_the_current_branch_by_default(
+    repo: Repo, gh: FakeGitHub, client: StackClient, command: str
+) -> None:
+    repo.make_stack()
+    client.push()
+    if command == "sync":
+        # So that it has something to push.
+        repo.git("switch", "--quiet", "pr1")
+        repo.commit("a", "more\n", "pr1 c3")
+    repo.git("switch", "--quiet", "pr2")
+
+    repo.stack(*{"prs": ["prs"], "push": ["push", "--prs"], "sync": ["sync", "--prs"]}[command])
+
+    assert heads(gh) == ["pr1", "pr2"]
+
+
+@pytest.mark.parametrize("command", ["prs", "push", "sync"])
+def test_pull_requests_open_through_the_named_branch_and_all_opens_every_branch(
+    repo: Repo, gh: FakeGitHub, client: StackClient, command: str
+) -> None:
+    repo.make_stack()
+    client.push()
+    if command == "sync":
+        # So that it has something to push.
+        repo.git("switch", "--quiet", "pr1")
+        repo.commit("a", "more\n", "pr1 c3")
+    repo.git("switch", "--quiet", "pr3")
+    named = {"prs": ["prs"], "push": ["push", "--prs"], "sync": ["sync", "--prs"]}[command]
+    everything = {"prs": ["--all"], "push": ["--all-prs"], "sync": ["--all-prs"]}[command]
+
+    repo.stack(*named, "pr1")
+    assert heads(gh) == ["pr1"]
+
+    if command == "sync":
+        # It opens pull requests for the branches it pushes, so give it something to push again.
+        repo.git("switch", "--quiet", "pr1")
+        repo.commit("a", "again\n", "pr1 c4")
+        repo.git("switch", "--quiet", "pr3")
+    repo.stack(*named, *everything)
+    assert heads(gh) == ["pr1", "pr2", "pr3"]
+
+
+def test_prs_reports_the_branches_it_left_for_later(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("switch", "--quiet", "pr1")
+
+    result = repo.stack("prs")
+
+    assert "skipping pr2: not selected" in result.stdout
+    assert "skipping pr3: not selected" in result.stdout
+    assert "--all" in result.stdout
+    assert heads(gh) == ["pr1"]
+
+
+def test_prs_through_a_branch_stops_early_at_the_depth_limit(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("config", "stack.maxPrDepth", "1")
+
+    steps = client.prs(["pr3"]).steps
+
+    assert [(step.branch, step.action.value) for step in steps] == [
+        ("pr1", "open"),
+        ("pr2", "depth-limit"),
+        ("pr3", "depth-limit"),
+    ]
+    assert heads(gh) == ["pr1"]
+
+
+def test_prs_through_a_branch_opens_only_its_ancestors_in_a_branching_stack(
+    repo: Repo, gh: FakeGitHub, client: StackClient
+) -> None:
+    repo.make_stack()
+    repo.git("switch", "--quiet", "pr1")
+    client.branch("sibling")
+    repo.commit("a", "sibling\n", "sibling c1")
+    client.push()
+
+    client.prs(["pr2"])
+
+    assert heads(gh) == ["pr1", "pr2"]
+
+
+def test_prs_keeps_the_pull_requests_above_the_selection_up_to_date(
+    repo: Repo, gh: FakeGitHub, client: StackClient
+) -> None:
+    repo.make_stack()
+    client.push()
+    gh.add_pr(
+        number=7,
+        state="OPEN",
+        headRefName="pr3",
+        headRefOid=repo.git("rev-parse", "pr3"),
+        baseRefName="main",
+        mergeCommit=None,
+    )
+
+    steps = {step.branch: step for step in client.prs(["pr1"]).steps}
+
+    assert steps["pr3"].action is PullRequestAction.EXISTS
+    assert {pr["headRefName"]: pr["baseRefName"] for pr in gh.load()["prs"]} == {"pr3": "pr2", "pr1": "main"}
+
+
+def test_prs_for_a_group_opens_every_branch_of_its_stacks(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+    repo.make_stack()
+    client.group_add("work", ["pr1"])
+    client.push()
+    repo.git("switch", "--quiet", "main")
+
+    client.prs(groups=["work"])
+
+    assert heads(gh) == ["pr1", "pr2", "pr3"]
 
 
 @pytest.mark.parametrize("push", [False, True], ids=["prs", "push"])
@@ -787,7 +907,7 @@ def test_prs_opens_pull_requests_for_the_stacks_named(repo: Repo, gh: FakeGitHub
     client.push()
     repo.git("switch", "--quiet", "main")
 
-    client.prs(["pr2"])
+    client.prs(["pr2"], all_branches=True)
 
     assert [head for head, *_ in opened(gh)] == ["pr1", "pr2", "pr3"]
 
@@ -1002,7 +1122,7 @@ def test_prs_doesnt_link_a_branching_stack_on_github(repo: Repo, gh: FakeGitHub,
     repo.commit("c", "pr2b\n", "pr2b c1")
     client.push()
 
-    client.prs()
+    client.prs(all_branches=True)
 
     assert gh.stacks() == []
     assert body(gh, 1) == stack("- `main`", "  - #1 👈", "    - #2", "    - #3")
@@ -1032,7 +1152,7 @@ def test_prs_adds_only_children_to_the_top_of_a_github_stack_in_a_branching_stac
 ) -> None:
     gh.enable_stacks()
     repo.make_stack()
-    client.push(prs=True)
+    client.push(prs=True, all_prs=True)
     repo.git("switch", "--quiet", "pr1")
     client.branch("pr2b")  # #7, off the GitHub stack
     repo.commit("b", "pr2b\n", "pr2b c1")
@@ -1046,7 +1166,7 @@ def test_prs_adds_only_children_to_the_top_of_a_github_stack_in_a_branching_stac
     repo.commit("c", "pr5b\n", "pr5b c1")
     client.push()
 
-    client.prs()
+    client.prs(all_branches=True)
 
     assert gh.stacks() == [[1, 2, 3, 4]]
     assert [body(gh, n) for n in (1, 2, 3, 4)] == ["", "", "", ""]
@@ -1074,7 +1194,7 @@ def test_prs_keeps_a_github_stack_in_a_branching_stack_when_linking_is_turned_of
 ) -> None:
     gh.enable_stacks()
     repo.make_stack()
-    client.push(prs=True)
+    client.push(prs=True, all_prs=True)
     repo.git("config", "stack.githubStacks", "false")
     client.branch("pr4")  # #4, which would join the stack's top
     repo.commit("c", "pr4\n", "pr4 c1")
@@ -1082,7 +1202,7 @@ def test_prs_keeps_a_github_stack_in_a_branching_stack_when_linking_is_turned_of
     client.branch("pr3b")  # #5
     repo.commit("b", "pr3b\n", "pr3b c1")
 
-    client.push(prs=True)
+    client.push(prs=True, all_prs=True)
 
     assert gh.stacks() == [[1, 2, 3]]
     # GitHub still shows its stack on those in it.
@@ -1230,12 +1350,12 @@ def test_prs_shows_a_merged_parent_on_each_root_where_it_had_children(
     repo.commit("b", "b\n", "b")
     client.branch("c", from_branch="a")
     repo.commit("c", "c\n", "c")
-    client.push(prs=True)
+    client.push(prs=True, all_prs=True)
     merge(repo, gh, client, "a", 1)
     client.restack(onto="release")
     client.push()
 
-    client.prs(["b"])
+    client.prs(["b"], all_branches=True)
 
     assert body(gh, 2) == stack(
         "- `main`", "  - #1 (merged)", "    - #2 👈", "- `release`", "  - #1 (merged)", "    - #3"
@@ -1247,7 +1367,7 @@ def test_push_unstacks_a_github_stack_that_no_longer_fits_a_branching_stack(
 ) -> None:
     gh.enable_stacks()
     repo.make_stack()
-    client.push(prs=True)
+    client.push(prs=True, all_prs=True)
     repo.git("switch", "--quiet", "pr2")
     client.branch("pr3b")
     repo.commit("b", "pr3b\n", "pr3b c1")
@@ -1258,10 +1378,10 @@ def test_push_unstacks_a_github_stack_that_no_longer_fits_a_branching_stack(
     client.restack(onto="pr2b")
 
     with pytest.raises(StackError, match="--rebuild-pr-stack"):
-        client.push(prs=True)
+        client.push(prs=True, all_prs=True)
     assert gh.stacks() == [[1, 2, 3]]
 
-    client.push(prs=True, rebuild_stack=True)
+    client.push(prs=True, all_prs=True, rebuild_stack=True)
 
     # Which path of the tree to link is up to the user (see docs/roadmap.md).
     assert gh.stacks() == []

@@ -276,6 +276,7 @@ class PullRequestAction(enum.Enum):
     EXISTS = "exists"  # it already has a pull request, open or merged
     NO_COMMITS = "no-commits"  # GitHub won't open a pull request without changes
     DEPTH_LIMIT = "depth-limit"
+    NOT_SELECTED = "not-selected"  # above the branches selected: no pull request yet
 
 
 @dataclass(frozen=True)
@@ -479,6 +480,10 @@ class StackClient(StackCore):
     Like StackCore's, they run git in the current directory, report progress
     and warnings through on_event, and raise StackError when they fail.
     """
+
+    # The branches the running command may give a new pull request (see pull_request_scope), or None for
+    # any. Each command that opens pull requests sets it as it starts.
+    new_pr_scope: frozenset[str] | None = None
 
     @snapshot
     def get_ownership(self, branches: Sequence[str] = (), groups: Sequence[str] = ()) -> tuple[Ownership, list[str]]:
@@ -2373,6 +2378,7 @@ class StackClient(StackCore):
         prs: bool = False,
         *,
         override: bool = False,
+        all_prs: bool = False,
     ) -> SyncResult:
         """Fetch, untrack the merged branches in the current stack, or in the
         stacks of the branches that branches and groups name (see named), deleting what
@@ -2411,6 +2417,10 @@ class StackClient(StackCore):
         stacks = self.stacks()
         selection = self.refresh_selection(branches, groups, stacks, command.value)
         self.ensure_owned(selection.branches, stacks, allow_shared, command.value)
+        # With prs, pull requests open as `prs` does (see pull_request_scope).
+        self.new_pr_scope = (
+            self.pull_request_scope(selection.branches, branches, groups, stacks, everything=all_prs) if prs else None
+        )
         selection, upstream_remotes = self.sync_selection(selection, stacks, remote, only_remote, command)
         expected = self.preflight_integrations(selection, stacks)
         stack = selection.branches
@@ -3664,6 +3674,7 @@ class StackClient(StackCore):
         close_orphaned_prs: bool = False,
         *,
         override: bool = False,
+        all_prs: bool = False,
     ) -> PushResult:
         """Force-push (with lease) every unmerged branch in the current stack, or
         in the stacks of the branches that branches and groups name (see named), then let
@@ -3695,6 +3706,10 @@ class StackClient(StackCore):
             stacks = self.stacks()
             selected = self.selected_stacks(branches, groups, stacks, "push")
             self.ensure_owned(selected, stacks, allow_shared, "push")
+            # Every branch is pushed; with prs, pull requests open as `prs` does (see pull_request_scope).
+            self.new_pr_scope = (
+                self.pull_request_scope(selected, branches, groups, stacks, everything=all_prs) if prs else None
+            )
             stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
             remotes = self.upstream_remotes(stack)
             if not stack or len(remotes) > 1 or (remotes and push_remote not in remotes):
@@ -4071,8 +4086,14 @@ class StackClient(StackCore):
     def branches_for_new_prs(
         self, branches: Iterable[str], stacks: Stacks, prs: Mapping[str, PullRequest]
     ) -> Iterable[str]:
-        """Branches without a PR that have their own commits."""
-        return (b for b in branches if b not in prs and self.git.tip(b) != self.recorded_base(b, stacks.parent(b)))
+        """Branches without a PR that have their own commits, and that the command may open one for."""
+        return (
+            b
+            for b in branches
+            if b not in prs
+            and (self.new_pr_scope is None or b in self.new_pr_scope)
+            and self.git.tip(b) != self.recorded_base(b, stacks.parent(b))
+        )
 
     def deferred_pull_requests(self, branches: list[str], stacks: Stacks, prs: Mapping[str, PullRequest]) -> set[str]:
         """Drafts that would add a PR to a path already at its open PR limit."""
@@ -4437,10 +4458,14 @@ class StackClient(StackCore):
         rebuild_stack: bool = False,
         protection: PRProtection = DEFAULT_PR_PROTECTION,
         close_orphaned_prs: bool = False,
+        all_branches: bool = False,
     ) -> PrsResult:
         """Open a draft pull request into its stack parent for each unmerged
-        branch in the current stack (or in the stacks of the branches that
-        branches and groups name, see named) that has none, bottom-up. Its title is the
+        branch that has none, bottom-up, from the bottom of its stack through the
+        current branch, or through each of the branches that branches name (see
+        pull_request_scope): a branch's pull request never waits on a parent's
+        that was never opened, and branches above are left for later. With
+        all_branches, or groups, every branch of those stacks (see named). Its title is the
         branch's oldest commit's subject, and its body the repository's pull
         request template. Points the other open ones at their stack parents, as
         push does, in case one was opened or retargeted elsewhere since. Then
@@ -4457,6 +4482,7 @@ class StackClient(StackCore):
         self.settle_all()
         stacks = self.stacks()
         stack = self.selected_stacks(branches, groups, stacks, "open pull requests for")
+        self.new_pr_scope = self.pull_request_scope(stack, branches, groups, stacks, everything=all_branches)
         remote = remote or self.default_remote(stack, stacks)
         adapter = ensure_github(make_adapter(self, remote, fetch=True), remote)
         adapter.ensure_available()
@@ -4484,6 +4510,10 @@ class StackClient(StackCore):
         self.ensure_on_remote(branches, sorted({stacks.root(b) for b in branches}), remote)
         prs = adapter.pull_requests()
         deferred = self.deferred_pull_requests(branches, stacks, prs)
+        # Branches above the ones selected, with no pull request yet (see pull_request_scope).
+        unselected = {
+            b for b in branches if b not in prs and self.new_pr_scope is not None and b not in self.new_pr_scope
+        }
         allowed = {prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
         if not dry_run:
             adapter.protect_retargets(branches, stacks)
@@ -4500,12 +4530,13 @@ class StackClient(StackCore):
             {
                 branch: functools.partial(self.pull_request_title, branch, stacks.parent(branch))
                 for branch in branches
-                if branch not in prs and branch not in deferred
+                if branch not in prs and branch not in deferred and branch not in unselected
             },
         )
         steps = {b: PullRequestStep(b, stacks.parent(b), PullRequestAction.DEPTH_LIMIT) for b in deferred}
+        steps.update({b: PullRequestStep(b, stacks.parent(b), PullRequestAction.NOT_SELECTED) for b in unselected})
         opening: list[tuple[str, str, str]] = []
-        for b in (branch for branch in branches if branch not in deferred):
+        for b in (branch for branch in branches if branch not in deferred and branch not in unselected):
             parent = stacks.parent(b)
             pr = prs.get(b)
             if pr is not None:
