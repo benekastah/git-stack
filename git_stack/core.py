@@ -356,6 +356,42 @@ class StackCore:
                 result.update(dict.fromkeys(stacks.stack_of(branch, groups=False)))
         return list(result)
 
+    def pull_request_scope(
+        self,
+        selected: Sequence[str],
+        branches: Sequence[str],
+        groups: Sequence[str],
+        stacks: Stacks,
+        *,
+        everything: bool,
+    ) -> frozenset[str]:
+        """The branches of selected (what the command works on) that may be given a new pull request: each
+        branch that branches name, or the current one, and every branch below it in its stack, so a
+        branch's pull request never waits on a parent's that was never opened. All of selected with
+        everything, with groups, or when the current branch isn't in a stack (an integration's)."""
+        if everything or groups:
+            return frozenset(selected)
+        current = self.git.current_branch()
+        names: list[str] = [current] if current is not None and current in stacks else []
+        if branches:
+            names = []
+            for selector in branches:
+                try:
+                    names += self.named([selector], (), stacks)
+                except StackError:
+                    # A name that isn't in a stack (an integration's), which the command already checked
+                    # is a branch: it adds nothing to the scope.
+                    continue
+        if not names:
+            return frozenset(selected)
+        scope: set[str] = set()
+        for name in names:
+            branch = name
+            while branch in stacks and branch not in scope:
+                scope.add(branch)
+                branch = stacks.parent(branch)
+        return frozenset(scope)
+
     def selected_bottoms(
         self, branches: Sequence[str], groups: Sequence[str], stacks: Stacks, command: str
     ) -> list[str]:

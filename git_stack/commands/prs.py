@@ -19,19 +19,25 @@ class Args(PRRebuildArgs):
     groups: list[str]
     remote: str | None
     dry_run: bool
+    all: bool
 
 
 def register(subparsers: Subparsers) -> None:
     p = subparsers.add_parser(
         "prs",
         aliases=["pr"],
-        help="open a draft pull request on GitHub for each branch in the current "
-        "stack (or the named ones) that has none, into its stack parent",
+        help="open a draft pull request on GitHub for each branch from the bottom of the current "
+        "stack through the current branch (or the named ones) that has none, into its stack parent",
     )
     add_stack_arguments(p, "open pull requests for", optional_group=True)
     p.add_argument("--remote")
     p.add_argument(
         "-n", "--dry-run", action="store_true", help="print the pull requests it would open, without opening them"
+    )
+    p.add_argument(
+        "--all",
+        action="store_true",
+        help="open pull requests for every branch of the stack, not only through the current one",
     )
     add_pr_override_argument(p)
     add_pr_rebuild_arguments(p)
@@ -49,6 +55,7 @@ def run(stack: StackClient, args: Args) -> PrsResult:
         args.groups,
         remote=args.remote,
         dry_run=args.dry_run,
+        all_branches=args.all,
         **pr_rebuild(args),
         **pr_protection(args),
     )
@@ -67,6 +74,8 @@ def show_steps(stack: StackClient, steps: list[PullRequestStep], branches: list[
     for step in steps:
         if step.action is PullRequestAction.NO_COMMITS:
             print(f"skipping {step.branch}: it has no commits of its own")
+        elif step.action is PullRequestAction.NOT_SELECTED:
+            print(f"skipping {step.branch}: not selected (--all opens every branch's pull request)")
         elif step.action is PullRequestAction.DEPTH_LIMIT:
             print(f"skipping {step.branch}: {MAX_PR_DEPTH_SETTING} reached")
         elif step.action is PullRequestAction.OPEN:

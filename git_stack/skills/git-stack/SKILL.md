@@ -73,7 +73,8 @@ that already happened before deciding whether to retry.
 ## PR access and publishing flags
 
 - Use `--prs` with `info` or `restack` for PR information. With `push`,
-  `--prs` also opens missing draft PRs.
+  `--prs` also opens missing draft PRs, from the bottom of the stack through
+  the current branch (`--all-prs` for every branch), as `prs` does.
 - Use `--prs` for PR access with `pull`, `sync`, `clean`, `push`,
   `integrate`, or `unrevert`. GitHub-backed publication checks PR protection
   even without `--prs`.
