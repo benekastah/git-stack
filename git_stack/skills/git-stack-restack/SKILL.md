@@ -25,8 +25,9 @@ local rewrites, including with `--latest`, and follow the open-PR checks in
   `git-stack-rearrange` to check affected PRs before moving them.
 - A branch that needs restacking in another worktree is skipped along with
   its descendants. Coordinate with whoever is using the worktree before
-  retrying. Ask before overriding protections with `--allow-shared` or
-  `--force`. See `git-stack-integrate` for a stopped integration build.
+  retrying. Ask before using `--allow-shared` or replacing an explicitly
+  named integration's tip with `--force`. See `git-stack-integrate` for a
+  stopped integration build.
 
 ## Finish a stopped rebase
 

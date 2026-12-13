@@ -44,25 +44,27 @@ def register(subparsers: Subparsers) -> None:
         "-n",
         "--dry-run",
         action="store_true",
-        help="print what it would do with -f, without changing anything (besides fetching)",
+        help="preview what --include-shared would import (fetches only)",
     )
     mode.add_argument(
+        "--include-shared",
         "-f",
         "--force",
+        dest="force",
         action="store_true",
         help="also import branches of someone else's pull requests, or with their commits",
     )
     p.set_defaults(run=run, show=show)
 
 
-def needs_force(by: str, other_authors: list[str]) -> str:
+def needs_include_shared(by: str, other_authors: list[str]) -> str:
     """What a dry run says of a branch with other_authors: by them is how
     they're involved (as the pull request's author, or of commits)."""
-    return f", {by} {', '.join(other_authors)}, needs -f" if other_authors else ""
+    return f", {by} {', '.join(other_authors)}, needs --include-shared" if other_authors else ""
 
 
 def describe(step: ImportStep, remote: str, dry_run: bool) -> str:
-    pr = f"#{step.number}{needs_force('by', step.other_authors) if dry_run else ''}"
+    pr = f"#{step.number}{needs_include_shared('by', step.other_authors) if dry_run else ''}"
     match step.action:
         case ImportAction.CREATE:
             verb = "would create" if dry_run else "created"
@@ -90,7 +92,7 @@ def describe_without_pr(step: ImportStepWithoutPr, remote: str) -> str:
         return f"would create {step.branch} from {remote}/{step.branch} as a shared root"
     return (
         f"would create {step.branch} from {remote}/{step.branch}, tracking it on {step.parent} "
-        f"(no pull request{needs_force('commits by', step.other_authors)})"
+        f"(no pull request{needs_include_shared('commits by', step.other_authors)})"
     )
 
 

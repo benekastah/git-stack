@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import urllib.parse
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import batched
@@ -302,6 +302,8 @@ class PRProtection:
 
     force: bool = False
     protect: bool = True
+    override_flag: str = "--force"
+    allow_pending_reviews: bool = False
 
     @property
     def fields(self) -> str:
@@ -313,23 +315,24 @@ class PRProtection:
         number = field(pr, "number", int)
         queued = field(pr, "isInMergeQueue", bool)
         on_main = self.protect and not field(pr, "isDraft", bool) and field(pr, "baseRefName", str) == "main"
-        ready = on_main and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        # GitHub's current decision accounts for outstanding review requirements.
+        pending_review = (
+            self.protect
+            and self.allow_pending_reviews
+            and optional_field(pr, "reviewDecision", str) in ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+        )
+        ready = on_main and not pending_review and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        retry = f"retry with {self.override_flag} if authorized"
         if not self.force and on_main and (ready or queued) and new_base is not None and new_base != "main":
             reason = "in the merge queue" if queued else "ready to merge"
-            raise StackError(
-                f"can't retarget PR #{number} away from main: it is {reason}; retry with --force if authorized"
-            )
+            raise StackError(f"can't retarget PR #{number} away from main: it is {reason}; {retry}")
         label = f"{repo}#{number}" if foreign else f"#{number}"
-        consent = self.protect and not self.force
         if queued and not self.force:
-            raise StackError(f"can't {action} PR {label}: it is in the merge queue; retry with --force if authorized")
-        if consent:
+            raise StackError(f"can't {action} PR {label}: it is in the merge queue; {retry}")
+        if self.protect and not self.force and not pending_review:
             status = "approved" if self.has_approvals(pr) else "ready to merge" if ready else None
             if status is not None:
-                raise StackError(
-                    f"can't {action} PR {label}: it is {status} and the change may clear reviews; "
-                    "retry with --force if authorized"
-                )
+                raise StackError(f"can't {action} PR {label}: it is {status} and the change may clear reviews; {retry}")
 
     @staticmethod
     def has_approvals(pr: object) -> bool:
@@ -1413,7 +1416,7 @@ class GitHubAdapter(GitAdapter):
         steps = "\n".join(f"- {step}" for step in [unstack, *actions])
         blockers = self.orphan_blockers(stacks, allowed)
         if not blockers:
-            return f"Retry with --force.\n\n{steps}"
+            return f"Retry with --rebuild-pr-stack.\n\n{steps}"
         refusals: list[str] = []
         try:
             candidates = self.orphan_details(blockers, refusals=refusals)
@@ -1424,7 +1427,7 @@ class GitHubAdapter(GitAdapter):
             problems = "\n".join(refusals)
             eligible = f"\n\nEligible drafts\n{draft_list}" if candidates else ""
             return f"Rebuild blocked. No drafts will close.\n{problems}{eligible}\n\n{steps}"
-        return f"Retry with --force.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
+        return f"Retry with --rebuild-pr-stack --close-blocking-drafts.\n\nDrafts to close (keep branches)\n{draft_list}\n\n{steps}"
 
     def plan_orphan_closures(self, stacks: Iterable[GitHubStack], allowed: set[int]) -> list[OrphanedPullRequest]:
         blockers = self.orphan_blockers(stacks, allowed)
@@ -1434,7 +1437,7 @@ class GitHubAdapter(GitAdapter):
             f"#{n}" for n in sorted(blockers)
         )
         if not self.close_orphaned_prs:
-            raise StackError(message)
+            raise StackError(f"{message}. Use --close-blocking-drafts to allow closing eligible drafts")
         try:
             return self.orphan_details(blockers)
         except StackError as e:
@@ -1707,7 +1710,13 @@ class GitHubAdapter(GitAdapter):
         return {number: queries.select(fields, lambda value: value, number=number) for number in sorted(set(numbers))}
 
     def update_stack_sections(
-        self, branches: list[str], stacks: Stacks, rebuild_stack: bool = False, dry_run: bool = False
+        self,
+        branches: list[str],
+        stacks: Stacks,
+        rebuild_stack: bool = False,
+        dry_run: bool = False,
+        *,
+        deferred: Collection[str] = (),
     ) -> None:
         """Make the stack section at the end of the description of each open
         pull request of branches, a stack parent-before-child, show the stack,
@@ -1724,9 +1733,9 @@ class GitHubAdapter(GitAdapter):
         link_github_stack). The pull requests in such a stack (all of a
         path's, or its bottom ones when linking is off), which GitHub shows
         on each pull request itself, get no section, and the ones they have
-        are removed for ungrouped stacks. For groups with several stacks,
-        each updated pull request's section shows the full group across its
-        roots, including when GitHub shows a linked stack.
+        are removed. Updated pull requests outside the native stack show the
+        full local group across its roots when the group has several stacks.
+        Branches deferred by the depth limit are shown in descriptions and omitted from linking.
         """
         prs = self.pull_requests()
         to_update = {b: prs[b].number for b in branches if b in prs and prs[b].state is GitHubState.OPEN}
@@ -1752,6 +1761,7 @@ class GitHubAdapter(GitAdapter):
                     merged,
                     rebuild_stack,
                     dry_run,
+                    deferred,
                 )
             )
         if edits:
@@ -1778,6 +1788,7 @@ class GitHubAdapter(GitAdapter):
         group_history: dict[int, int],
         rebuild_stack: bool,
         dry_run: bool,
+        deferred: Collection[str],
     ) -> dict[int, str]:
         root = stacks.root(branches[0])
         selected = set(branches)
@@ -1799,10 +1810,11 @@ class GitHubAdapter(GitAdapter):
             n: GitHubStack.from_json(stack) if (stack := optional_field(fields[n], "stack", dict)) is not None else None
             for n in to_update.values()
         }
-        paths = github_stack_paths(branches, stacks, root, to_update, github_stacks)
+        linkable = [b for b in branches if b not in deferred]
+        paths = github_stack_paths(linkable, stacks, root, to_update, github_stacks)
         # Only a linear stack is linked again once a retarget unstacks it, as
         # nothing else is left to say which path to link.
-        chain = [to_update[b] for b in branches] if paths == [branches] else []
+        chain = [to_update[b] for b in linkable] if paths == [linkable] else []
         if dry_run and rebuild_stack and self.plan_retargets(to_update, prs, stacks, github_stacks, chain):
             return {}
         linked = (
@@ -1817,10 +1829,12 @@ class GitHubAdapter(GitAdapter):
         edits: dict[int, str] = {}
         for branch, number in to_update.items():
             body = field(fields[number], "body", str)
-            if len(stacks.group_bottoms(stacks.bottom(branch))) > 1:
+            if number in linked:
+                new_body = stack_section.remove(body)
+            elif len(stacks.group_bottoms(stacks.bottom(branch))) > 1:
                 section = group_stack_section(branch, stacks, prs, group_history)
                 new_body = stack_section.replace(body, section)
-            elif number in linked or not shown:
+            elif not shown:
                 new_body = stack_section.remove(body)
             else:
                 section = stack_section.render({root: tree}, set(merged.values()), number)
@@ -1847,7 +1861,8 @@ class GitHubAdapter(GitAdapter):
         failed: list[int] = []
         errors: list[str] = []
         for number, write in writes.items():
-            if write.done and write.error is None and updates[number].base in (None, write.get().base):
+            result = write.get() if write.done and write.error is None else None
+            if result is not None and result.number == number and updates[number].base in (None, result.base):
                 yield number
                 continue
             failed.append(number)

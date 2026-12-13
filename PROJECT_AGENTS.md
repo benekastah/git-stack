@@ -25,10 +25,13 @@ command, and whose `sudo` may ask for a password (see `git_stack/profiler.py`).
 
 ## GitHub access
 
-GitHub-backed `push`, `sync`, and remote `clean` consult live PR state before
-changing refs. Other commands access GitHub only with `--prs` or when they are
-GitHub-specific. The Git adapter never starts `gh`. Protected writes require
-`--force`, and tests must cover approved and queued PRs and unavailable checks.
+GitHub-backed `push`, `sync`, and remote deletions by `clean` or `untrack`
+consult live PR state before changing refs. Other commands access GitHub only with `--prs` or when they are
+GitHub-specific. The Git adapter never starts `gh`. `--override` grants PR write
+consent. Push and sync use GitHub's current decision for publication when a
+PR still needs review. Remote deletions and draft closures protect individual
+approvals. Queue protection still applies. Preserve the legacy `--force`
+behavior. Tests must cover approved and queued PRs and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
 check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
 same query checkpoint. The adapter checks the results before syncing writes or publishing.
@@ -68,12 +71,21 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   Recheck known GitHub stacks before unstacking them for retargets. Batch
   draft creation, eligible retargets and description updates in bounded GraphQL
   requests on stdin. Batch commit subject reads for the branches that need
-  drafts. Check live PR protection before mutating existing PRs.
+  drafts. Before protection preflight and draft creation, enforce `stack.maxPrDepth` per
+  root-to-leaf path, reserving capacity for existing open PRs. `prs`, `push --prs` and `sync --prs`
+  open drafts through one selection (`StackCore.pull_request_scope`, kept in `StackClient.new_pr_scope`
+  for the command): the current or named branches and every branch below them, or all with `--all` /
+  `--all-prs` or a group, so a draft never waits on a parent's that was never opened. Check live PR protection
+  before mutating existing PRs.
+  Use the native GitHub display for linked PRs in a valid stack, including
+  grouped branches. Render the group in the body of PRs outside a native stack.
   Record confirmed creations and retargets even if another mutation failed. The
   first draft uses the repository's default-branch template even on first push.
   Read the root tree once to locate its template directories.
-  Close blocking drafts only with explicit authorization from `--force`
-  and a fresh check of authorship, stack membership, PR protection and open dependents.
+  `--rebuild-pr-stack` authorizes a rebuild. `--close-blocking-drafts`
+  separately authorizes eligible closures, after a fresh check of authorship,
+  stack membership, PR protection and open dependents. Legacy `--force` with
+  PR management authorizes both.
   Batch the orphan checks and do read-only rebuild preflight before the live
   push protection checks. Keep live protection ahead of writes.
   Push scopes PR discovery to the selection, including group members needed
@@ -106,11 +118,17 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   overlapping work: that's for nodes of the command's plan (docs/plan-port.md).
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
+- Sync fast-forwards an upstream with unseen merges before restacking when
+  it extends the local branch on the same parent history. A pending record
+  settles the base and pulled upstream only once the exact upstream commit
+  belongs to the local branch. Diverged merges still need manual integration.
 - `git_stack/stacks.py` (`Stacks`) holds the tracked branches as trees, with
   the rules for groups and ownership, without touching the repository.
   `StackCore.stacks()` reads it, a command changes it in memory, and
   `StackCore.save()` writes only what changed. Walk and change the tree through
   it rather than with a `{branch: parent}` map of your own.
+  Explicit local deletion by `untrack` requires selecting the children and
+  applies the selection child-first. A merged removal can reparent children.
 - `git_stack/integrations.py` keeps integration roots out of `Stacks`. Its branch config
   records exact tips, merge evidence, build inputs and pending publication. Group
   integrations also record the group selector and resolve its current leaves at refresh.
@@ -145,7 +163,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   history, as the tip its parent was rebased to, found in the parent's reflog, which is exact
   however far the parent has moved on since (a commit on it, an amend). A branch git-stack can't put in a chain (merge commits, another worktree, no commits of its
   own, another branch pointing into the range, which `--update-refs` would move) goes through
-  `restack_branch` one at a time.
+  `restack_branch` one at a time. That path uses `Rebase(rebase_merges=True)` for
+  clean two-parent merges whose parents descend from the recorded base or are
+  already reachable from the new base. It uses the same pending restack recovery.
   Restack consults GitHub merge evidence only with `--prs`. The initial PR lookup
   for restack, pull and sync, when enabled, is scoped to their selected work. Live push protection
   also checks PRs that target a ref being changed.
@@ -200,10 +220,15 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   their recorded base are asked together, so a stack whose branches all changed starts the checks'
   processes once, not per branch. A `Map` is taken to read and write nothing, so checks are added to a
   plan before the writes that may change what they read. A read added to `GitClient` that starts a
-  process asks `self.evidence` first.
+  process asks `self.evidence` first. A conflict check and a containment check of the same two commits
+  share one `merge-tree` read, keyed by their full ids (`GitClient._merge_tree_result`).
   `clean` uses one command Plan for fetch, trunk updates, merge evidence, PR
   protection, deletions and checkout. The evidence batch shares whole-commit
   patches across overlapping history walks with the same patch settings.
+  For large literal path sets on bounded linear ranges, merge and revert
+  checks use batched raw diffs to select commits before hashing whole patches.
+  Keep the original walk order for revert detection. Use Git's path history
+  for ranges with merges, where pruning depends on the selected paths.
   Its checkpoints apply removals parent first
   and recheck a changed parent or upstream. Independent leaf deletions share a
   leased, non-atomic push per remote and a local branch deletion. A partial

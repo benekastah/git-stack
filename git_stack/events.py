@@ -212,6 +212,14 @@ class Untracked:
 
 
 @dataclass(frozen=True)
+class LocalBranchDeleted:
+    event_type: ClassVar[str] = "local-branch-deleted"
+
+    branch: str
+    tip: str
+
+
+@dataclass(frozen=True)
 class RemoteBranchDeleted:
     event_type: ClassVar[str] = "remote-branch-deleted"
 
@@ -475,6 +483,7 @@ type Event = (
     | NotDeletedInOtherWorktree
     | SkippedMerged
     | Untracked
+    | LocalBranchDeleted
     | RemoteBranchDeleted
     | RemoteBranchDeleteFailed
     | RetryGroupNotRecorded
