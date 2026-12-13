@@ -35,6 +35,8 @@ behavior. Tests must cover approved and queued PRs and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
 check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
 same query checkpoint. The adapter checks the results before syncing writes or publishing.
+Use bounded `GitHubQueries.select` batches for numbered PR fields and orphan checks.
+Read the draft repository ID and default branch together with their typed query nodes.
 A pull request's retarget or description change is py-git-client's `UpdatePullRequest`
 (`GitHubAdapter.update_pull_requests`), given the pull request as read with `LIVE_PR_FIELDS`
 beside the live protection check, in an error boundary as the push is; a batch's changes GitHub

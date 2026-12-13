@@ -28,6 +28,26 @@ def test_github_repo_needs_no_git_process_for_a_configured_url(
     assert git_calls == []
 
 
+def test_pull_request_fields_batch_through_plan(repo: Repo, gh: FakeGitHub) -> None:
+    adapter = github.GitHubAdapter(repo.client, "origin", "github.com", "acme", "widgets", fetch=False)
+    numbers = range(1, 22)
+    for number in numbers:
+        gh.add_pr(number=number, state="OPEN")
+
+    assert adapter.pull_request_fields(numbers, "number state") == {
+        number: {"number": number, "state": "OPEN"} for number in numbers
+    }
+    requests = gh.calls("api", "graphql")
+    assert len(requests) == 2
+    assert [
+        next(arg for arg in call if arg.startswith("query=")).count("pullRequest(number:") for call in requests
+    ] == [
+        20,
+        1,
+    ]
+    assert all("--input" in call for call in requests)
+
+
 @pytest.mark.parametrize("endpoint", ["direct", "rewritten", "pushurl", "push-rewritten", "multiple"])
 def test_push_reuses_github_default_only_for_a_direct_remote(
     repo: Repo, gh: FakeGitHub, monkeypatch: pytest.MonkeyPatch, endpoint: str
@@ -477,7 +497,7 @@ def test_rebuild_unstacks_before_batching_ready_retargets(
 
     assert bases(gh) == {1: "main", 2: "main" if fail else "pr2"}
     assert len(gh.calls("api", "--hostname", "github.com", "-X", "POST", "repos/acme/widgets/stacks/1000/unstack")) == 1
-    assert len(gh.calls("api", "graphql", "--hostname", "github.com", "--input", "-")) == 1
+    assert len(gh.mutations()) == 1
     assert gh.stacks() == ([] if fail else [[1, 2]])
     if fail:
         assert "couldn't retarget #2" in result.stderr
