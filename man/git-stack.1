@@ -1308,13 +1308,14 @@ The error identifies any protected PRs.
 \f[CR]push\f[R], \f[CR]sync\f[R], and \f[CR]prs\f[R], and remote
 deletions affecting protected PRs on \f[CR]clean\f[R] and
 \f[CR]untrack\f[R].
-You can publish with \f[CR]push\f[R] or \f[CR]sync\f[R] while GitHub
-still requires review or records requested changes, even with earlier
+For \f[CR]push\f[R] and \f[CR]sync\f[R], a PR requires
+\f[CR]\-\-override\f[R] when it is queued or GitHub reports it is ready
+to merge.
+You can publish updates to an unqueued PR while it has conflicts,
+failing checks, or still needs review, even with earlier approvals.
+Standalone \f[CR]prs\f[R] and remote deletions also protect individual
 approvals.
-Queue entries still require consent, and individual approvals still
-protect a PR with no current review decision.
-Remote deletions still protect PRs with individual approvals.
-Git leases still protect against concurrent branch updates.
+Git leases protect against concurrent branch updates.
 .PP
 \f[CR]\-\-force\f[R] retains its previous behavior for scripts.
 On \f[CR]clean\f[R] and \f[CR]untrack\f[R] it grants PR consent.

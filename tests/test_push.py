@@ -176,11 +176,16 @@ def test_update_commands_list_pr_details_only_on_request(
 
 
 @pytest.mark.parametrize("queued", [False, True])
-def test_push_protects_approved_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
+def test_push_protects_ready_and_queued_prs_without_prs_flag(repo: Repo, gh: FakeGitHub, queued: bool) -> None:
     repo.make_stack()
     repo.stack("push", "--prs")
     state = gh.load()
-    state["prs"][-1].update(isInMergeQueue=queued, reviewDecision="REVIEW_REQUIRED" if queued else "APPROVED")
+    state["prs"][-1].update(
+        isDraft=False,
+        isInMergeQueue=queued,
+        reviewDecision="REVIEW_REQUIRED" if queued else "APPROVED",
+        mergeStateStatus="BLOCKED" if queued else "CLEAN",
+    )
     gh.save(state)
     repo.commit("c", "updated\n", "new change")
     blocked = repo.stack("push", expect_success=False)
@@ -216,7 +221,7 @@ def test_push_lists_all_protected_prs_before_updating_refs(repo: Repo, gh: FakeG
     repo.stack("push", "--prs")
     state = gh.load()
     for pr in state["prs"]:
-        pr.update(reviewDecision="APPROVED")
+        pr.update(isDraft=False, reviewDecision="APPROVED", mergeStateStatus="CLEAN")
     gh.save(state)
     repo.git("switch", "--quiet", "pr1")
     repo.commit("a", "new parent\n", "updated first")
@@ -1142,8 +1147,8 @@ def test_push_skips_reverted_branch_and_its_children(
     [
         (True, (), "merge queue"),
         (True, ("--force",), None),
-        (False, (), "approved"),
-        (False, ("--force",), None),
+        (False, (), "ready to merge"),
+        (False, ("--override",), None),
     ],
 )
 def test_pr_protection_on_head_updates(
@@ -1159,6 +1164,7 @@ def test_pr_protection_on_head_updates(
         headRefOid=repo.git("rev-parse", "pr3"),
         mergeCommit=None,
         reviewDecision="APPROVED",
+        mergeStateStatus="BLOCKED" if queued else "HAS_HOOKS",
         isInMergeQueue=queued,
     )
     repo.commit("c", "update\n", "advance pr3")
@@ -1232,6 +1238,8 @@ def test_push_batches_retargets_to_published_bases(repo: Repo, gh: FakeGitHub, f
             baseRefName="main",
             headRefOid=repo.git("rev-parse", f"refs/heads/pr{number}"),
             mergeCommit=None,
+            reviewDecision="APPROVED",
+            mergeStateStatus="BLOCKED",
         )
     if failed:
         gh.fail_editing(2)
@@ -1309,12 +1317,21 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
 
 
 @pytest.mark.parametrize(
-    ("decision", "allowed"),
-    [(None, False), ("APPROVED", False), ("REVIEW_REQUIRED", True), ("CHANGES_REQUESTED", True)],
+    ("decision", "merge_state", "draft", "allowed"),
+    [
+        (None, "CLEAN", False, False),
+        ("APPROVED", "CLEAN", True, True),
+        ("APPROVED", "DIRTY", False, True),
+        ("APPROVED", "BLOCKED", False, True),
+        ("APPROVED", "UNSTABLE", False, True),
+        ("APPROVED", "UNKNOWN", False, True),
+        ("REVIEW_REQUIRED", "CLEAN", False, True),
+        ("CHANGES_REQUESTED", "CLEAN", False, True),
+    ],
 )
 @pytest.mark.parametrize("command", ["push", "sync"])
-def test_push_checks_current_review_decision_before_individual_approvals(
-    repo: Repo, gh: FakeGitHub, decision: str | None, allowed: bool, command: str
+def test_publication_protects_merge_ready_prs(
+    repo: Repo, gh: FakeGitHub, decision: str | None, merge_state: str, draft: bool, allowed: bool, command: str
 ) -> None:
     repo.make_stack()
     repo.stack("push")
@@ -1325,15 +1342,17 @@ def test_push_checks_current_review_decision_before_individual_approvals(
         baseRefName="pr2",
         headRefOid=repo.git("rev-parse", "pr3"),
         mergeCommit=None,
+        isDraft=draft,
         reviewDecision=decision,
-        latestOpinionatedReviews=["APPROVED"],
+        mergeStateStatus=merge_state,
+        latestOpinionatedReviews=[] if decision is None else ["APPROVED"],
     )
     repo.commit("c", "update\n", "advance pr3")
 
     result = repo.stack(command, expect_success=allowed)
 
     if not allowed:
-        assert "PR #3: it is approved" in result.stderr
+        assert "PR #3: it is ready to merge" in result.stderr
     assert repo.remote_subject("pr3") == ("advance pr3" if allowed else "pr3 c1")
 
 
@@ -1350,7 +1369,8 @@ def test_protected_prs_leaves_queued_description_alone(repo: Repo, gh: FakeGitHu
     assert gh.load()["prs"][0]["body"] == ""
 
 
-def test_protected_push_preserves_approved_pr_on_a_changed_base(repo: Repo, gh: FakeGitHub) -> None:
+@pytest.mark.parametrize("merge_state", ["CLEAN", "DIRTY"])
+def test_push_checks_merge_readiness_on_a_changed_base(repo: Repo, gh: FakeGitHub, merge_state: str) -> None:
     repo.client.branch("base")
     repo.commit("a", "base contribution\n", "publish base")
     repo.stack("push")
@@ -1362,13 +1382,16 @@ def test_protected_push_preserves_approved_pr_on_a_changed_base(repo: Repo, gh: 
         headRefOid=repo.git("rev-parse", "base"),
         mergeCommit=None,
         reviewDecision="APPROVED",
+        mergeStateStatus=merge_state,
     )
     repo.commit("a", "base rewritten\n", "update base")
 
-    result = repo.stack("push", expect_success=False)
+    ready = merge_state == "CLEAN"
+    result = repo.stack("push", expect_success=not ready)
 
-    assert "the base of PR #7" in result.stderr
-    assert repo.remote_subject("base") == "publish base"
+    if ready:
+        assert "the base of PR #7: it is ready to merge" in result.stderr
+    assert repo.remote_subject("base") == ("publish base" if ready else "update base")
 
 
 def test_fork_pr_requires_consent_scoped_to_its_base_repo(repo: Repo, gh: FakeGitHub) -> None:
@@ -1489,6 +1512,7 @@ def test_bare_pr_consent_cannot_authorize_a_different_push_repository(repo: Repo
         mergeCommit=None,
         baseRepository="acme/mirror",
         reviewDecision="APPROVED",
+        mergeStateStatus="CLEAN",
     )
     repo.commit("c", "advance\n", "update mirror")
 

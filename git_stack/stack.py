@@ -2440,7 +2440,7 @@ class StackClient(StackCore):
         adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
         self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
         if push:
-            protection = replace(protection, override_flag="--override", allow_pending_reviews=True)
+            protection = replace(protection, override_flag="--override", merge_ready_only=True)
         protection = self.configure_pr_protection(adapter, protection, force or override)
         known_default = (
             adapter.default_branch_for_push() if push and not force and isinstance(adapter, GitHubAdapter) else None
@@ -3729,7 +3729,7 @@ class StackClient(StackCore):
             )
             adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force)
             self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
-            protection = replace(protection, override_flag="--override", allow_pending_reviews=True)
+            protection = replace(protection, override_flag="--override", merge_ready_only=True)
             protection = self.configure_pr_protection(adapter, protection, force or override)
             github = adapter if prs and isinstance(adapter, GitHubAdapter) else None
             branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force, plan)
@@ -4174,11 +4174,11 @@ class StackClient(StackCore):
             # An empty lease can only create a branch. A no-op under a
             # nonempty lease can't change the ref in any destination.
             if old and old != (self.git.rev(source) if source else None):
-                heads = deleted if not source and protection.allow_pending_reviews and not protection.force else changed
+                heads = deleted if not source and protection.merge_ready_only and not protection.force else changed
                 heads.add(target.removeprefix("refs/heads/"))
         if deleted:
-            # Deletions keep the individual approval guard even while review is pending.
-            self.protect_remote_heads(remote, adapter, replace(protection, allow_pending_reviews=False), deleted, urls)
+            # Deletions also protect PRs with individual approvals.
+            self.protect_remote_heads(remote, adapter, replace(protection, merge_ready_only=False), deleted, urls)
         self.protect_remote_heads(remote, adapter, protection, changed, urls)
 
     def protect_remote_heads(
@@ -4241,7 +4241,7 @@ class StackClient(StackCore):
         self.protect_remote_heads(
             deletion.remote,
             adapter,
-            replace(protection, allow_pending_reviews=False),
+            replace(protection, merge_ready_only=False),
             {deletion.ref.removeprefix("refs/heads/")},
             self.git.push_urls(deletion.remote),
             primary_remote=deletion.remote == primary_remote,

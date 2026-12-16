@@ -933,11 +933,11 @@ or `untrack` check PRs before updating or deleting their head or base branches.
 The error identifies any protected PRs. `--override` authorizes protected PR
 updates on `push`, `sync`, and `prs`, and remote deletions affecting protected
 PRs on `clean` and `untrack`.
-You can publish with `push` or `sync` while GitHub still requires review or
-records requested changes, even with earlier approvals. Queue entries still
-require consent, and individual approvals still protect a PR with no current
-review decision. Remote deletions still protect PRs with individual approvals.
-Git leases still protect against concurrent branch updates.
+For `push` and `sync`, a PR requires `--override` when it is queued or
+GitHub reports it is ready to merge. You can publish updates to an unqueued PR
+while it has conflicts, failing checks, or still needs review, even with earlier
+approvals. Standalone `prs` and remote deletions also protect individual
+approvals. Git leases protect against concurrent branch updates.
 
 `--force` retains its previous behavior for scripts. On `clean` and `untrack`
 it grants PR consent. On `prs` (and on `push` and `sync` with `--prs`) it also
