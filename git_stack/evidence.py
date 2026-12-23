@@ -28,6 +28,7 @@ from typing import Any, Protocol, cast
 
 from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanState, WithGit
 
+from git_stack.errors import StackError
 from git_stack.performance import record_phase
 
 
@@ -51,6 +52,10 @@ class Client(Protocol):
 
     @evidence.setter
     def evidence(self, current: Evidence | None) -> None: ...
+
+    def stopping(self) -> bool:
+        """Whether the command is stopping (a Ctrl-C as its plan runs: see git_stack.handoff)."""
+        ...
 
 
 class Evidence:
@@ -211,6 +216,10 @@ def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> 
     evidence = Evidence(in_boundary=True)
 
     def run() -> T | Node[T]:
+        if client.stopping():
+            # Its reads may have been refused or stopped, which are no answers to decide on, and what acts
+            # on the decision mustn't run once the command is stopping.
+            raise StackError("the command is stopping")
         client.evidence = evidence
         try:
             with record_phase("callback", "stage.decide"):

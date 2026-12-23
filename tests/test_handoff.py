@@ -11,7 +11,7 @@ from git_client import Git, RefUpdate, Revisions
 from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse, UpdateRef
 
 from git_stack.handoff import ROUND_REFUSAL, HandOff
-from tests.helpers import Repo
+from tests.helpers import PROCESS_TIMEOUT, Repo
 
 
 @pytest.fixture
@@ -319,8 +319,8 @@ def test_a_ctrl_c_as_a_round_runs_starts_no_more_of_its_git_and_runs_the_unwindi
 
     def interrupted() -> None:
         _thread.interrupt_main()
-        # Time for the command to see it, before the round's next node would start.
-        time.sleep(0.3)
+        # Till the command has seen it, before the round's next node would start.
+        wait_until(lambda: hand_off.git.stopping is not None and hand_off.git.stopping())
 
     def command(plan: Plan) -> None:
         try:
@@ -336,3 +336,34 @@ def test_a_ctrl_c_as_a_round_runs_starts_no_more_of_its_git_and_runs_the_unwindi
         hand_off.run(command)
     assert unwound == [main]
     assert repo.git("branch", "--list", "after-the-interrupt") == ""
+
+
+def test_a_ctrl_c_as_a_round_runs_stops_its_git_again_at_each_ctrl_c(
+    repo: Repo, sigint_raises: Callable[[type[BaseException]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For a git that ignores one: py-git-client kills what it asks to stop once it has had its time."""
+    sigint_raises(KeyboardInterrupt)
+    hand_off = HandOff(Git(repo.path))
+    stops: list[int] = []
+    monkeypatch.setattr(hand_off.git, "stop_running", lambda: stops.append(len(stops)))
+
+    def interrupted_twice() -> None:
+        _thread.interrupt_main()
+        wait_until(lambda: len(stops) == 1)
+        _thread.interrupt_main()
+        wait_until(lambda: len(stops) == 2)
+
+    def command(plan: Plan) -> None:
+        plan.add(Map(interrupted_twice))
+        plan.execute()
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert stops == [0, 1]
+
+
+def wait_until(condition: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + PROCESS_TIMEOUT
+    while not condition():
+        assert time.monotonic() < deadline, "waited too long"
+        time.sleep(0.01)

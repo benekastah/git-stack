@@ -514,6 +514,13 @@ class GitClient:
         config: Mapping[str, str] | None = None,
         backend: Backend = Backend.SMART,
     ) -> Git:
+        base = self._git
+
+        def stopping() -> bool:
+            # The client it's made from's, whatever that is when asked (git_stack.handoff gives one while a
+            # command runs).
+            return base.stopping is not None and base.stopping()
+
         return Git(
             self.directory,
             program=self._git.program,
@@ -522,7 +529,14 @@ class GitClient:
             literal_history=literal_history,
             config=config,
             backend=backend,
+            stopping=stopping,
         )
+
+    def stopping(self) -> bool:
+        """Whether this client's git starts nothing more: a command handed off, after a Ctrl-C as its plan
+        runs (see git_stack.handoff)."""
+        stopping = self._git.stopping
+        return stopping is not None and stopping()
 
     def _ran(self, args: tuple[str, ...]) -> None:
         """Forget the ref snapshot if `git <args>`, which just ran, may have

@@ -4,8 +4,8 @@ import functools
 from collections.abc import Callable
 
 import pytest
-from git_client import Revisions
-from git_client.plan import Plan, RevCount, RevParse
+from git_client import Git, Revisions
+from git_client.plan import ExecutionException, Map, Plan, RevCount, RevParse
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
@@ -319,3 +319,33 @@ def test_checks_asked_together_leave_out_one_that_raises(repo: Repo, client: Sta
         )
 
     assert found == {"tip": repo.git("rev-parse", "pr2"), "ancestry": True}
+
+
+def test_a_stage_whose_client_is_stopping_decides_nothing(repo: Repo) -> None:
+    """After a Ctrl-C, its reads were refused or stopped, which are no answers to decide on."""
+
+    class Stopping:
+        evidence: Evidence | None = None
+
+        def __init__(self) -> None:
+            self.stop = False
+
+        def stopping(self) -> bool:
+            return self.stop
+
+    client = Stopping()
+    decided: list[str] = []
+    acted: list[str] = []
+
+    def stop() -> None:
+        client.stop = True
+
+    plan = Plan(Git(repo.path))
+    decision = stage(client, lambda: decided.append("decided"), Map(stop))
+    plan.add(Map(lambda _: acted.append("acted"), decision))
+    with pytest.raises(ExecutionException):
+        plan.execute()
+
+    assert decided == acted == []
+    assert isinstance(decision.error, StackError)
+    assert "stopping" in str(decision.error)

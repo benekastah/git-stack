@@ -12,10 +12,13 @@ threads runs at a time, so the command's code is what it was, and the plan's rou
 Not overlapping work, then, which is for nodes of a plan: one thread waits on the other. The command
 keeps the calling thread (the main one, for the command line) so a Ctrl-C, which Python delivers there,
 reaches its code where it is, as before: in another client's plan it runs itself (an integration build
-in its worktree), or as it waits for a round. Then it waits for the round to end (the Ctrl-C reaches
-that round's git too, as a terminal's process group), through another Ctrl-C, so nothing of the
-execution runs beside it as it unwinds; what it runs from then on runs in plans of their own. What
-stops the execution in the plan's thread (a misused plan) is raised in the command's where it waits.
+in its worktree), or as it waits for a round. Then the round starts no more git (the client's
+`stopping` says so, and the clients copied from it ask it, `GitClient._git_with`), what it has running
+is stopped (`stop_running`, as Plan.execute does for a Ctrl-C, and again for each one after), a stage
+decides nothing on what its reads answered then (`evidence.stage`), and the command waits for the
+round to end, through another Ctrl-C, so nothing of the execution runs beside it as it unwinds; what
+it runs from then on runs in plans of their own, its git started again. What stops the execution in
+the plan's thread (a misused plan) is raised in the command's where it waits.
 """
 
 import contextvars
