@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+import re
 import shlex
 import sys
 from collections.abc import Iterable, Sequence
@@ -11,6 +12,7 @@ from typing import Any
 import pytest
 from git_client import ConfigSet, ConfigUnset, PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
+from git_client.plan import Plan
 
 from git_stack import events
 from git_stack.errors import StackError
@@ -1536,9 +1538,11 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
 
     repo.stack("push")
 
-    checks = [call for call in gh.calls("api", "graphql") if any("ref0:" in arg for arg in call)]
+    checks = [call for call in gh.calls("api", "graphql") if any("associatedPullRequests" in arg for arg in call)]
     assert len(checks) == 1
-    assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
+    # Each branch's head ref and its name as a base.
+    refs = [arg.partition("=")[2] for arg in checks[0] if re.fullmatch(r"q\d+=.*", arg)]
+    assert sorted(refs) == sorted([*branches, *(f"refs/heads/{branch}" for branch in branches)])
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
 
 
@@ -1620,3 +1624,28 @@ def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_th
     assert result.stdout.count("HOOK-STDOUT") == 1
     assert "refs/heads" not in result.stdout
     assert "pr3 -> pr3 (stale info)" in result.stderr
+
+
+def test_push_executes_its_plan_a_bounded_number_of_times(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Phase D (docs/plan-port.md) takes push to one execution of its plan; each step lowers this.
+    repo.make_stack()
+    client.push(prs=True)
+    repo.git("switch", "--quiet", "pr2")
+    repo.git("commit", "--quiet", "--amend", "-m", "pr2 amended")
+    client.restack()
+    executions = 0
+    execute = Plan.execute
+
+    def count(plan: Plan, *, dry_run: bool = False) -> None:
+        nonlocal executions
+        executions += not dry_run
+        execute(plan, dry_run=dry_run)
+
+    monkeypatch.setattr(Plan, "execute", count)
+
+    client.push(prs=True)
+
+    assert repo.remote_subject("pr2") == "pr2 amended"
+    assert executions == 30

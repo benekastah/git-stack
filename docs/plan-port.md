@@ -371,12 +371,17 @@ as one of its own):
 and about a dozen GitHub reads still run `gh` directly, outside any plan (`repository_query`,
 `pull_request_fields`, the paginated lookups). Each step is a commit of its own, its tests unchanged
 but for process-count pins, which go down; a new test counts push's executions (patching
-`Plan.execute`), its number lowered with each step, ending at one:
+`Plan.execute`), its number lowered with each step, ending at one
+(`test_push_executes_its_plan_a_bounded_number_of_times`). It counts 30 after step 1: the GitHub
+reads that joined the plan there are checkpoints of their own until the later steps fold them in.
 
 1. **GitHub reads as nodes.** The numbered PR field reads, draft-creation repository metadata,
    and orphan rebuild checks now use typed nodes. The viewer and dependent-PR selections share a
    batch with the numbered fields where all inputs are known. Requests batch at most 20 selections.
-   Still to convert: the paginated reads in `open_pull_requests`, `merged_heads` and `source_landings`
+   Push's adapter takes the command plan, so its pull request lookup and the live protection pages
+   are nodes too (`look_up_pull_request_pages`, `protect_ref_pages`), and push runs no `gh` outside
+   its plan. Still to convert, for the commands that use them: the paginated reads in
+   `open_pull_requests` (import), `merged_heads` (sync) and `source_landings` (integrations),
    following `protect_ref_pages`. A refused selection fails the request, so the current
    `update_stack_sections` retry without `STACK_FIELDS` runs in a separate error boundary. It becomes
    an expanding `Map` when that checkpoint is folded into the single execution.

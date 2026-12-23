@@ -1,6 +1,7 @@
 """git stack prs, with tests/fake_gh.py standing in for gh."""
 
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -725,7 +726,8 @@ def test_prs_shows_no_merged_pull_request_for_a_branch_moved_off_an_open_one(
     if push:
         gh.clear_calls()
         client.push(prs=True)
-        assert any("b0=pr1" in call for call in gh.calls("api", "graphql")) == (not merged_at)
+        lookups = [call for call in gh.calls("api", "graphql") if any("headRefName: $" in arg for arg in call)]
+        assert any(re.fullmatch(r"q\d+=pr1", arg) for call in lookups for arg in call) == (not merged_at)
     else:
         client.prs()
 

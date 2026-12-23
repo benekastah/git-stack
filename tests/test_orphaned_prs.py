@@ -471,7 +471,7 @@ def test_blocked_push_diagnoses_rebuild_before_checking_write_protection(repo: R
     assert "Retry with --rebuild-pr-stack --close-blocking-drafts." in result.stderr
     assert "https://github.com/acme/widgets/pull/2" in result.stderr
     calls = gh.calls("api", "graphql")
-    assert any("ref0:" in arg for call in calls for arg in call)
+    assert any("associatedPullRequests" in arg for call in calls for arg in call)
     assert any("viewer { login }" in arg for call in calls for arg in call)
     assert gh.closed() == []
     assert not repo.git("branch", "--list", "new-parent", cwd=repo.origin)

@@ -3727,7 +3727,7 @@ class StackClient(StackCore):
             selection = RefreshSelection(
                 stack, {root: config for root in sorted(roots) if (config := integrations.read(root)) is not None}
             )
-            adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force)
+            adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force, plan=plan)
             self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
             protection = replace(protection, override_flag="--override", merge_ready_only=True)
             protection = self.configure_pr_protection(adapter, protection, force or override)
