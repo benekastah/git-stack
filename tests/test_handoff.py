@@ -150,7 +150,7 @@ def test_a_node_reading_an_earlier_rounds_node_is_refused_where_it_is_added(repo
         plan.add(Map(lambda tip: tip, first))
         plan.execute()
 
-    with pytest.raises(PlanError, match="an earlier checkpoint"):
+    with pytest.raises(PlanError, match="only nodes of its own round"):
         hand_off.run(command)
 
 
@@ -204,15 +204,18 @@ def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(
     assert reached == ["interrupted"]
 
 
-@pytest.mark.parametrize("through", ["map", "input"])
+@pytest.mark.parametrize("through", ["map", "input", "expansion"])
 def test_a_node_reading_an_earlier_rounds_node_at_any_depth_is_refused(repo: Repo, through: str) -> None:
     hand_off = HandOff(Git(repo.path))
 
     def command(plan: Plan) -> None:
         first = RevParse("main")
         if through == "input":
-            # The earlier round ran first as a Map's input, never added itself.
+            # The earlier round ran it as a Map's input, never added itself.
             plan.add(Map(lambda tip: tip, first))
+        elif through == "expansion":
+            # The earlier round's Map added it.
+            plan.add(Map(lambda: first, adds_writes=True))
         else:
             plan.add(first)
         plan.execute()
@@ -220,5 +223,53 @@ def test_a_node_reading_an_earlier_rounds_node_at_any_depth_is_refused(repo: Rep
         plan.add(Map(lambda tip: tip, Map(lambda tip: tip, first)))
         plan.execute()
 
-    with pytest.raises(PlanError, match="an earlier checkpoint"):
+    with pytest.raises(PlanError, match="only nodes of its own round"):
         hand_off.run(command)
+
+
+def test_a_node_an_earlier_round_ran_is_not_added_again(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> str | None:
+        first = RevParse("main")
+        plan.add(Map(lambda tip: tip, first))
+        plan.execute()
+        # As a plan takes a node it has, whether it was added or read.
+        plan.add(first)
+        plan.execute()
+        return first.get()
+
+    assert hand_off.run(command) == repo.git("rev-parse", "main")
+
+
+def test_a_second_interrupt_while_the_command_is_told_to_stop_still_waits_for_it(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hand_off = HandOff(Git(repo.path))
+    unwound = threading.Event()
+    put = hand_off._to_command.put  # pyright: ignore[reportPrivateUsage] -- where the second interrupt lands
+    interrupted = False
+
+    def interrupted_once(item: object) -> None:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt
+        put(item)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(hand_off._to_command, "put", interrupted_once)  # pyright: ignore[reportPrivateUsage]
+
+    def stopping() -> None:
+        raise KeyboardInterrupt
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        finally:
+            time.sleep(0.2)
+            unwound.set()
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert interrupted and unwound.is_set()

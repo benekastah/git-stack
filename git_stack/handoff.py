@@ -19,11 +19,18 @@ import contextvars
 import queue
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, cast, override
 
 from git_client import Git
 from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanError, PlanState, WithGit
+
+# What a PlanError the execution raised says, where a node of the command's read another round's.
+ROUND_ERROR = (
+    "a command handed off checkpoints its plan in rounds, each a plan of its own (an ErrorBoundary's body), so a "
+    "node may read only nodes of its own round: carry an earlier answer as Value(node.get())"
+)
 
 # How often a waiting thread wakes to let a Ctrl-C through: on Windows, a lock's wait isn't
 # interrupted by one.
@@ -52,20 +59,6 @@ class _Stopped:
     error: BaseException
 
 
-def _reachable(node: Node[object] | WithGit) -> list[Node[object]]:
-    """node (or a WithGit's nodes) and every node it reads, however indirectly: what a plan adds with it."""
-    found: dict[int, Node[object]] = {}
-    left: list[Node[object] | WithGit] = [node]
-    while left:
-        each = left.pop()
-        if isinstance(each, WithGit):
-            left.extend(each.nodes)
-        elif id(each) not in found:
-            found[id(each)] = each
-            left.extend(each.inputs())
-    return list(found.values())
-
-
 def _wait[T](channel: queue.Queue[T]) -> T:
     while True:
         try:
@@ -80,27 +73,24 @@ class HandedOffPlan(Plan):
     where one failed, as `Plan.execute` does; a dry run is a plan of its own. It's never executed
     itself; its nodes belong to the execution's plan.
 
-    Each execution is a round of its own, in an ErrorBoundary: a node reads only nodes of its own
-    round (a node belongs to one plan, here the round's body), and `add` refuses one that reads a
-    node an earlier round, or a dry run, ran (carry its answer as `Value(node.get())`, as from one plan to the
-    next). A round stops at its first failure, as a boundary's body does, so a read after it in
-    the same round doesn't run, where Plan.execute would run it."""
+    Each execution is a round of its own, in an ErrorBoundary: a node may read only nodes of its own
+    round (a node belongs to one plan, here the round's body), so an answer an earlier round (or a
+    dry run) gave is carried as `Value(node.get())`, as from one plan to the next; py-git-client
+    refuses one that reads another round's node, which the command raises as ROUND_ERROR says. A node
+    already run isn't added again. A round stops at its first failure, as a boundary's body does, so
+    a read after it in the same round doesn't run, where Plan.execute would run it."""
 
     def __init__(self, git: Git, hand_off: HandOff) -> None:
         super().__init__(git)
         self._hand_off = hand_off
         self._pending: list[Node[object] | WithGit] = []
-        # Every node added, kept (not only its id, which a freed node's successor may be given), and
-        # those an earlier round ran.
+        # Every node added, kept (not only its id, which a freed node's successor may be given).
         self._added: dict[int, Node[object] | WithGit] = {}
-        self._earlier: dict[int, Node[object]] = {}
 
     @override
     def add[N: Node[object] | WithGit](self, node: N) -> N:  # pyright: ignore[reportIncompatibleMethodOverride]
-        # As a plan does, a node already in it isn't added again.
-        if id(node) not in self._added:
-            if (read := next((each for each in _reachable(node) if id(each) in self._earlier), None)) is not None:
-                raise PlanError(f"{node!r} reads {read!r}, which an earlier checkpoint ran: give it Value(read.get())")
+        # As a plan does, a node already in it, or already run, isn't added again.
+        if id(node) not in self._added and not (isinstance(node, Node) and node.done):
             self._added[id(node)] = node
             self._pending.append(node)
         return node
@@ -110,8 +100,6 @@ class HandedOffPlan(Plan):
         nodes, self._pending = tuple(self._pending), []
         if not nodes:
             return
-        # With all they read; a dry run's nodes belong to a plan of their own, so they're earlier too.
-        self._earlier.update((id(each), each) for node in nodes for each in _reachable(node))
         if dry_run:
             # Dry runs come before a plan's real one, and a boundary (an Effect) doesn't run in one: the
             # nodes to dry-run (a preview's) are a plan of their own, dry-run once, in this thread.
@@ -165,6 +153,11 @@ class HandOff:
             # Once the command has finished, what stopped the execution (a late Ctrl-C) is raised too.
             if finished is None and thread.is_alive():
                 self._stop(error)
+                # The command's account of a misused plan says what it did (see ROUND_ERROR).
+                with suppress(queue.Empty):
+                    message = self._to_plan.get_nowait()
+                    if isinstance(message, _Finished) and isinstance(message.error, PlanError):
+                        raise message.error from None
             raise
         assert finished is not None
         if finished.error is not None:
@@ -196,6 +189,8 @@ class HandOff:
         state = _wait(self._to_command)
         if isinstance(state, _Stopped):
             self._stop_raised = True
+            if isinstance(state.error, PlanError):
+                raise PlanError(f"{state.error}: {ROUND_ERROR}") from state.error
             raise state.error
         if state.failed:
             first = next(iter(state.failed))
