@@ -394,9 +394,11 @@ checkpoints of their own until the later steps fold them in, and 18 after step 2
    settlement decisions, are one; settling writes config, which it defers (`deferring_writes`), so
    a `Map` (`adds_writes`) adds the writes as nodes (`config_writes`), and a second stage after them
    reads the selection again. Each later step is stages and the `Map`s acting on them, the same way.
-3. **Destination checks.** The default-branch probe as an `LsRemote` node and its cache write as a
-   `WriteConfig` node, the decision a `Map` (`ensure_sync_destination`, `protected_push_defaults`).
-   The probes' thread goes with it.
+3. **Destination checks.** Done for push (`StackClient.destination_check`): `ensure_sync_destination`
+   is a stage, its probes of the default branches (`LsRemote`, each push destination's too) asked in
+   one round (`GitClient.read_together`), and the cache of what they found an optional write the
+   `Map` after it adds (`DeferredWrites.optional`: a cache's failed write leaves the command to go
+   on). A command plan never took the probes' thread; sync's and clean's conversions remove it.
 4. **Classification.** `merge_states` adds `Evidence`'s checks to the command plan (`add_checks`)
    without executing: `skip_merged` and the upstream-rebase checks read their results in a `Map`.
    `ask(plan=...)` goes.

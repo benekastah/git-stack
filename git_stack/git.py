@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Generator, Hashable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple, Self, TextIO, cast, override
 
 from git_client import (
@@ -109,7 +109,7 @@ from git_client.plan import Sequence as SequenceNode
 from git_client.plan import Status as StatusNode
 
 from git_stack.errors import StackError
-from git_stack.evidence import Evidence
+from git_stack.evidence import Evidence, NeedsEvidence
 from git_stack.git_command import ProcessEnv, find_git
 from git_stack.performance import active_timeline, record_phase
 
@@ -295,8 +295,24 @@ class _EvidenceContext(threading.local):
     current: Evidence | None = None
 
 
+@dataclass
+class DeferredWrites:
+    """The branch settings a step decided to write (see GitClient.deferring_writes): those that must be
+    made, and the caches, whose failure leaves the command to go on."""
+
+    required: list[ConfigSet | ConfigUnset] = field(default_factory=list[ConfigSet | ConfigUnset])
+    optional: list[ConfigSet | ConfigUnset] = field(default_factory=list[ConfigSet | ConfigUnset])
+
+    def nodes(self, git: GitClient) -> list[Node[None]]:
+        """The writes, as nodes for the command's plan: the required first, in order."""
+        return [
+            *([git.config_writes(self.required)] if self.required else []),
+            *([git.config_writes(self.optional, optional=True)] if self.optional else []),
+        ]
+
+
 class _DeferredWrites(threading.local):
-    current: list[ConfigSet | ConfigUnset] | None = None
+    current: DeferredWrites | None = None
 
 
 class GitClient:
@@ -383,6 +399,21 @@ class GitClient:
             yield plan
         finally:
             self._command_plan = previous
+
+    @staticmethod
+    def read_together[T](reads: Sequence[Callable[[], T]]) -> list[T]:
+        """Each read's answer, where a step (see evidence.stage) asks what they all want in one round
+        rather than one round each: each that wants something not answered yet still runs the rest."""
+        answers: list[T] = []
+        missing = False
+        for read in reads:
+            try:
+                answers.append(read())
+            except NeedsEvidence:
+                missing = True
+        if missing:
+            raise NeedsEvidence
+        return answers
 
     def run_step[T](self, node: Node[T]) -> T:
         """A step of the command (see evidence.stage), added to its plan and executed: its result, or
@@ -699,8 +730,8 @@ class GitClient:
                     branches[branch, name] = values[-1] or ""
             self._config, self._branch_config = entries, branches
             self._config_contents, self._config_read = contents, True
-        if deferred := self._deferred_writes.current:
-            return _with_writes(self._branch_config, deferred)
+        if (deferred := self._deferred_writes.current) is not None and deferred.required:
+            return _with_writes(self._branch_config, deferred.required)
         return self._branch_config
 
     def config_value(self, key: str) -> str | None:
@@ -748,11 +779,12 @@ class GitClient:
         """Unset a branch setting, optionally only if it still has the given value."""
         self._write_configs([ConfigUnset(f"branch.{branch}.{key}", value)])
 
-    def _write_configs(self, changes: Sequence[ConfigSet | ConfigUnset]) -> None:
+    def _write_configs(self, changes: Sequence[ConfigSet | ConfigUnset], *, optional: bool = False) -> None:
         """Write branch settings in order through one plan execution, as config_writes does. While
-        writes are deferred (see deferring_writes), they're kept for the caller to write instead."""
+        writes are deferred (see deferring_writes), they're kept for the caller to write instead,
+        with the optional ones (a cache's) apart."""
         if (deferred := self._deferred_writes.current) is not None:
-            deferred.extend(changes)
+            (deferred.optional if optional else deferred.required).extend(changes)
             return
         writes = {WriteConfig(change): change for change in changes}
         if not writes:
@@ -770,15 +802,21 @@ class GitClient:
             raise error from None
         self._config_writes_done(writes, None)
 
-    def config_writes(self, changes: Sequence[ConfigSet | ConfigUnset]) -> Node[None]:
+    def config_writes(self, changes: Sequence[ConfigSet | ConfigUnset], *, optional: bool = False) -> Node[None]:
         """Branch settings written in order, as nodes for a plan: together, retrying while the config
-        file is locked; the first that fails leaves the rest unmade, and fails the node, after the cache
-        has forgotten what the writes may have changed. They run inside an ErrorBoundary, so a failed
-        write isn't run again when the command's plan executes later."""
+        file is locked; the first that fails leaves the rest unmade, and fails the node (unless they're
+        optional, a cache's), after the cache has forgotten what the writes may have changed. They run
+        inside an ErrorBoundary, so a failed write isn't run again when the command's plan executes
+        later."""
         writes = {WriteConfig(change): change for change in changes}
-        return cast("Node[None]", Map(functools.partial(self._config_writes_done, writes), ErrorBoundary(writes)))
+        return cast(
+            "Node[None]",
+            Map(functools.partial(self._config_writes_done, writes, optional=optional), ErrorBoundary(writes)),
+        )
 
-    def _config_writes_done(self, writes: Mapping[WriteConfig, ConfigSet | ConfigUnset], _: object) -> None:
+    def _config_writes_done(
+        self, writes: Mapping[WriteConfig, ConfigSet | ConfigUnset], _: object, *, optional: bool = False
+    ) -> None:
         # Unless git says it changed nothing (an unset of a setting that isn't
         # there, or of one with several values), assume it changed something.
         # An unset git found nothing for, though the cache has the setting,
@@ -793,6 +831,8 @@ class GitClient:
             ]
         )
         error = next((write.error for write in writes if write.error is not None), None)
+        if optional:
+            return
         if isinstance(error, NoAnswerError):
             raise StackError(str(error)) from error
         if not isinstance(error, GitError):
@@ -816,13 +856,13 @@ class GitClient:
                 self._forget_refs(worktrees=False)
 
     @contextmanager
-    def deferring_writes(self) -> Generator[list[ConfigSet | ConfigUnset]]:
+    def deferring_writes(self) -> Generator[DeferredWrites]:
         """Keep the branch settings written in this thread, unwritten, in the list given, for a step that
         decides what to write without writing it (see evidence.stage), whose caller then writes them
         (config_writes). branch_config, and so config_get, sees them in the block as if written; the
         cache is unchanged."""
         previous = self._deferred_writes.current
-        self._deferred_writes.current = deferred = []
+        self._deferred_writes.current = deferred = DeferredWrites()
         try:
             yield deferred
         finally:
@@ -1284,7 +1324,8 @@ class GitClient:
             # This is a cache: a busy config lock should not prevent an otherwise safe push.
             with suppress(StackError):
                 self._write_configs(
-                    [ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)}))]
+                    [ConfigSet(key, json.dumps({"destination": identity, "branches": sorted(defaults)}))],
+                    optional=True,
                 )
         return defaults
 
@@ -1367,6 +1408,13 @@ class GitClient:
         if fetch_url is not None and self._url_is_rewritten(fetch_url, "insteadof"):
             fetch_url = None
         distinct = [url for url in dict.fromkeys(push_urls) if url != fetch_url]
+        if self.evidence is not None:
+            # In a step, every probe is asked in one round.
+            default, *branches = self.read_together(
+                [functools.partial(self.remote_default_branch, remote, known=known)]
+                + [functools.partial(self._default_at_resolved_url, url) for url in distinct]
+            )
+            return self._combine_defaults(default, branches)
         if self._command_plan is not None or not distinct or (len(distinct) == 1 and known is not None):
             default = self.remote_default_branch(remote, known=known)
             return self._combine_defaults(default, map(self._default_at_resolved_url, distinct))

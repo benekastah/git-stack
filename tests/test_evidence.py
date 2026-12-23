@@ -4,13 +4,14 @@ import functools
 from collections.abc import Callable
 
 import pytest
-from git_client import ConfigSet, ConfigUnset, Revisions
+from git_client import Revisions
 from git_client.plan import RevCount, RevParse
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, stage
+from git_stack.git import DeferredWrites
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
 from tests.helpers import Repo
@@ -261,7 +262,7 @@ def test_deferred_writes_are_read_as_written_and_written_once_given_to_the_plan(
     repo.make_stack()
     git = client.git
 
-    def decide() -> list[ConfigSet | ConfigUnset]:
+    def decide() -> DeferredWrites:
         with git.deferring_writes() as writes:
             git.config_set("pr2", "stackNote", "new")
             git.config_unset("pr3", "stackParent")
@@ -273,7 +274,7 @@ def test_deferred_writes_are_read_as_written_and_written_once_given_to_the_plan(
     with git.snapshot(), git.use_command_plan():
         writes = git.run_step(stage(git, decide))
         assert repo.git("config", "branch.pr3.stackParent") == "pr2"
-        git.run_step(git.config_writes(writes))
+        git.run_step(git.config_writes(writes.required))
         assert git.config_get("pr2", "stackNote") == "new"
 
     assert repo.git("config", "branch.pr2.stackNote") == "new"

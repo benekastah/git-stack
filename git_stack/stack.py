@@ -10,8 +10,8 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Concatenate
 
-from git_client import ConfigSet, ConfigUnset, PushStatus
 from git_client import PushResult as GitPushResult
+from git_client import PushStatus
 from git_client.plan import Map, Node, Plan
 from git_client.plan.github import GitHubQueryError
 
@@ -49,7 +49,7 @@ from git_stack.core import (
 )
 from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
 from git_stack.evidence import Evidence, ask, stage
-from git_stack.git import DEFAULT_REMOTE, LineCountTrees
+from git_stack.git import DEFAULT_REMOTE, DeferredWrites, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
 from git_stack.performance import active_timeline
@@ -2320,6 +2320,32 @@ class StackClient(StackCore):
                 f"rerun `git stack {command} --force` to allow pushing to it"
             )
 
+    def destination_check(
+        self,
+        branches: list[str],
+        roots: set[str],
+        remote: str,
+        force: bool,
+        command: str,
+        *,
+        known_default: str | None,
+        check_default: bool,
+    ) -> Node[list[None]]:
+        """ensure_sync_destination as a step of the command's plan: the probes of the remote's default
+        branches in one round, and the cache of what they found written after."""
+
+        def check() -> DeferredWrites:
+            with self.git.deferring_writes() as writes:
+                self.ensure_sync_destination(
+                    branches, roots, remote, force, command, known_default=known_default, check_default=check_default
+                )
+            return writes
+
+        def write(writes: DeferredWrites) -> list[Node[None]]:
+            return writes.nodes(self.git)
+
+        return Map(write, stage(self.git, check), adds_writes=True)
+
     def sync_roots_to_update(
         self, selection: RefreshSelection, roots: set[str], remote: str, only_remote: bool
     ) -> set[str]:
@@ -3761,7 +3787,7 @@ class StackClient(StackCore):
         """Push's first step: the checks and reads before anything else, in one round, and a restack
         or pull finished by hand recorded (see settle) before the selection is read again."""
 
-        def settled() -> tuple[str, list[ConfigSet | ConfigUnset]]:
+        def settled() -> tuple[str, DeferredWrites]:
             self.ensure_no_operation_in_progress()
             stacks = self.stacks()
             selected = self.selected_stacks(branches, groups, stacks, "push")
@@ -3775,8 +3801,8 @@ class StackClient(StackCore):
                     self.settle_all()
             return push_remote, writes
 
-        def write(decision: tuple[str, list[ConfigSet | ConfigUnset]]) -> list[Node[None]]:
-            return [self.git.config_writes(decision[1])] if decision[1] else []
+        def write(decision: tuple[str, DeferredWrites]) -> list[Node[None]]:
+            return decision[1].nodes(self.git)
 
         def start() -> PushStart:
             push_remote, _ = decided.get()
@@ -3830,8 +3856,10 @@ class StackClient(StackCore):
             adapter.fetch_dry_run = preview
         self.ensure_adapter_available(adapter)
         known_default = adapter.default_branch_for_push() if not force and isinstance(adapter, GitHubAdapter) else None
-        self.ensure_sync_destination(
-            selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
+        self.git.run_step(
+            self.destination_check(
+                selection.branches, roots, remote, force, "push", known_default=known_default, check_default=not preview
+            )
         )
         # After the destination checks, whose errors come first. It reads the
         # checkout, which GitHub discovery leaves alone; it could overlap with

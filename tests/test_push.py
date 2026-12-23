@@ -1654,7 +1654,7 @@ def test_push_executes_its_plan_a_bounded_number_of_times(
     client.push(prs=True)
 
     assert repo.remote_subject("pr2") == "pr2 amended"
-    assert executions == 18
+    assert executions == 16
 
 
 def test_push_records_a_restack_finished_by_hand_before_pushing(repo: Repo, client: StackClient) -> None:

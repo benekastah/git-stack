@@ -96,7 +96,7 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication. Push batches commit history reads and patch reads for replay
+  publication; push's are nodes of its plan, asked in one round (`destination_check`). Push batches commit history reads and patch reads for replay
   comparisons before adopting upstream rebases. Adoption proceeds parent
   first, choosing the fork from the current refs and reusing the results for
   the exact commit ranges it verifies. A checkout update invalidates batched
