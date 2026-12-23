@@ -52,9 +52,18 @@ class _Stopped:
     error: BaseException
 
 
-def _nodes_of(node: Node[object] | WithGit) -> list[Node[object]]:
-    """node, or the nodes of a WithGit."""
-    return [node] if isinstance(node, Node) else [each for held in node.nodes for each in _nodes_of(held)]
+def _reachable(node: Node[object] | WithGit) -> list[Node[object]]:
+    """node (or a WithGit's nodes) and every node it reads, however indirectly: what a plan adds with it."""
+    found: dict[int, Node[object]] = {}
+    left: list[Node[object] | WithGit] = [node]
+    while left:
+        each = left.pop()
+        if isinstance(each, WithGit):
+            left.extend(each.nodes)
+        elif id(each) not in found:
+            found[id(each)] = each
+            left.extend(each.inputs())
+    return list(found.values())
 
 
 def _wait[T](channel: queue.Queue[T]) -> T:
@@ -90,11 +99,8 @@ class HandedOffPlan(Plan):
     def add[N: Node[object] | WithGit](self, node: N) -> N:  # pyright: ignore[reportIncompatibleMethodOverride]
         # As a plan does, a node already in it isn't added again.
         if id(node) not in self._added:
-            for each in _nodes_of(node):
-                if any(id(read) in self._earlier for read in each.inputs()):
-                    raise PlanError(
-                        f"{each!r} reads a node an earlier checkpoint ran: give it Value(node.get()) instead"
-                    )
+            if (read := next((each for each in _reachable(node) if id(each) in self._earlier), None)) is not None:
+                raise PlanError(f"{node!r} reads {read!r}, which an earlier checkpoint ran: give it Value(read.get())")
             self._added[id(node)] = node
             self._pending.append(node)
         return node
@@ -104,8 +110,8 @@ class HandedOffPlan(Plan):
         nodes, self._pending = tuple(self._pending), []
         if not nodes:
             return
-        # A dry run's nodes belong to a plan of their own, so they're earlier too.
-        self._earlier.update((id(each), each) for node in nodes for each in _nodes_of(node))
+        # With all they read; a dry run's nodes belong to a plan of their own, so they're earlier too.
+        self._earlier.update((id(each), each) for node in nodes for each in _reachable(node))
         if dry_run:
             # Dry runs come before a plan's real one, and a boundary (an Effect) doesn't run in one: the
             # nodes to dry-run (a preview's) are a plan of their own, dry-run once, in this thread.
@@ -200,12 +206,18 @@ class HandOff:
         another Ctrl-C too: the command holds the repository's lock and snapshot (StackCore.exclusive)
         till it's done, so they're released only after it. Its git, run as it unwinds, gets a Ctrl-C
         as a terminal's process group does."""
-        self._stopped = error
-        self._to_command.put(_Stopped(error))
         thread = self._command_thread
         assert thread is not None
-        while thread.is_alive():
+        told = False
+        while True:
+            # All of it in the try, so another Ctrl-C wherever it lands only waits on.
             try:
-                thread.join(WAKE_SECONDS)
+                if not told:
+                    self._stopped = error
+                    self._to_command.put(_Stopped(error))
+                    told = True
+                while thread.is_alive():
+                    thread.join(WAKE_SECONDS)
             except KeyboardInterrupt, SystemExit:
                 continue
+            return

@@ -1,8 +1,10 @@
 """git_stack.handoff: a command's code, its plan executed once."""
 
 import _thread
+import signal
 import threading
 import time
+from collections.abc import Callable, Iterator
 
 import pytest
 from git_client import Git, Revisions
@@ -10,6 +12,23 @@ from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, 
 
 from git_stack.handoff import HandOff
 from tests.helpers import Repo
+
+
+@pytest.fixture
+def sigint_raises() -> Iterator[Callable[[type[BaseException]], None]]:
+    """Make a SIGINT (which _thread.interrupt_main sends) raise what the test says, so the interrupt tests
+    test something where they run with SIGINT ignored (under nohup, in a background job)."""
+    previous = signal.getsignal(signal.SIGINT)
+
+    def raising(stop: type[BaseException]) -> None:
+        def handler(signum: int, frame: object) -> None:
+            del signum, frame
+            raise stop
+
+        signal.signal(signal.SIGINT, handler)
+
+    yield raising
+    signal.signal(signal.SIGINT, previous)
 
 
 def counting_executions(monkeypatch: pytest.MonkeyPatch) -> list[Plan]:
@@ -137,9 +156,10 @@ def test_a_node_reading_an_earlier_rounds_node_is_refused_where_it_is_added(repo
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
 def test_the_command_finishes_unwinding_before_run_raises_even_if_interrupted_again(
-    repo: Repo, stop: type[BaseException]
+    repo: Repo, stop: type[BaseException], sigint_raises: Callable[[type[BaseException]], None]
 ) -> None:
-    """A second Ctrl-C while the command unwinds (still holding the lock) doesn't leave it running."""
+    """A second Ctrl-C (or exit) while the command unwinds, still holding the lock, doesn't leave it running."""
+    sigint_raises(stop)
     hand_off = HandOff(Git(repo.path))
     unwound = threading.Event()
 
@@ -160,7 +180,10 @@ def test_the_command_finishes_unwinding_before_run_raises_even_if_interrupted_ag
     assert unwound.is_set()
 
 
-def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(repo: Repo) -> None:
+def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(
+    repo: Repo, sigint_raises: Callable[[type[BaseException]], None]
+) -> None:
+    sigint_raises(KeyboardInterrupt)
     hand_off = HandOff(Git(repo.path))
     reached: list[str] = []
 
@@ -179,3 +202,23 @@ def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(re
     with pytest.raises(KeyboardInterrupt):
         hand_off.run(command)
     assert reached == ["interrupted"]
+
+
+@pytest.mark.parametrize("through", ["map", "input"])
+def test_a_node_reading_an_earlier_rounds_node_at_any_depth_is_refused(repo: Repo, through: str) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> None:
+        first = RevParse("main")
+        if through == "input":
+            # The earlier round ran first as a Map's input, never added itself.
+            plan.add(Map(lambda tip: tip, first))
+        else:
+            plan.add(first)
+        plan.execute()
+        # Read through a Map of this round.
+        plan.add(Map(lambda tip: tip, Map(lambda tip: tip, first)))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="an earlier checkpoint"):
+        hand_off.run(command)
