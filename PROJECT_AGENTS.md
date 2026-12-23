@@ -96,7 +96,8 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication; push's are nodes of its plan, asked in one round (`destination_check`). Push batches commit history reads and patch reads for replay
+  publication; push's and sync's are nodes of their plan, asked in one round (`destination_check`,
+  `protected_destinations`). Push batches commit history reads and patch reads for replay
   comparisons before adopting upstream rebases. Adoption proceeds parent
   first, choosing the fork from the current refs and reusing the results for
   the exact commit ranges it verifies. A checkout update invalidates batched
@@ -118,10 +119,10 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   pull run Git operations through Plan nodes, including reads outside the batched
   merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
   reference caches live in `GitClient`. git-stack starts no threads of its own for
-  overlapping work: that's for nodes of the command's plan (docs/plan-port.md). Push's, sync's and
-  clean's code runs on a thread of its own (`GitClient.run_command`, `git_stack/handoff.py`), which
-  never runs beside the plan's: it hands its nodes to the one execution of its plan and waits for
-  them.
+  overlapping work: that's for nodes of the command's plan (docs/plan-port.md). The one execution of
+  push's, sync's and clean's plan runs on a thread of its own (`GitClient.run_command`,
+  `git_stack/handoff.py`), which never runs beside the command's: its code, in the thread it's called
+  in (where a Ctrl-C lands), hands its nodes to the execution and waits for them.
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - Sync fast-forwards an upstream with unseen merges before restacking when

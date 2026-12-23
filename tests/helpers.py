@@ -496,9 +496,9 @@ def assert_chain_stacked(repo: Repo, chain: list[str]) -> None:
         assert repo.config(branch, "stackParent") == parent
 
 
-def plan_ran(plan: Plan) -> list[Node[object]]:
-    """What plan ran, in order, with what a command handed off ran in each of its rounds in place of the
-    round (git_stack.handoff): its checkpoints' nodes, as a plan executed in checkpoints ran them."""
+def plan_rounds(plan: Plan) -> list[list[Node[object]]]:
+    """What plan ran, as its rounds: for a command handed off (git_stack.handoff), what each of its
+    checkpoints ran; for any other plan, one round of all it ran."""
     ran = plan.state().ran
     rounds = {
         id(round_)
@@ -506,14 +506,20 @@ def plan_ran(plan: Plan) -> list[Node[object]]:
         if isinstance(node, Map) and getattr(node.fn, "__qualname__", "").endswith("HandOff.run.<locals>.resume")
         for round_ in node.inputs()
     }
-    found: list[Node[object]] = []
+    if not rounds:
+        return [list(ran)]
+    found: list[list[Node[object]]] = []
     for node in ran:
         if id(node) in rounds:
             assert isinstance(node, ErrorBoundary)
-            found.extend(node.get().ran)
-        elif not (isinstance(node, Map) and "HandOff.run.<locals>" in getattr(node.fn, "__qualname__", "")):
-            found.append(node)
+            found.append(list(node.get().ran))
     return found
+
+
+def plan_ran(plan: Plan) -> list[Node[object]]:
+    """What plan ran, in order, with what a command handed off ran in each of its rounds in place of the
+    round (git_stack.handoff): its checkpoints' nodes, as a plan executed in checkpoints ran them."""
+    return [node for round_ in plan_rounds(plan) for node in round_]
 
 
 def count_executions(monkeypatch: pytest.MonkeyPatch) -> list[Plan]:

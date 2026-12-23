@@ -370,16 +370,19 @@ def test_revs_resolves_what_the_snapshot_cant_answer_in_one_execution(
 ) -> None:
     git = GitClient(repo.path, process_env=ProcessEnv())
     main = repo.git("rev-parse", "main")
-    execute = Plan.execute
-    executed: list[Plan] = []
+    executions = 0
 
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        executed.append(plan)
-        execute(plan, dry_run=dry_run)
-
-    with git.use_command_plan() as plan, git.snapshot():
+    def command(plan: Plan) -> None:
         git.local_branches()
-        monkeypatch.setattr(Plan, "execute", record)
+        # From here, each time the command's code would execute its plan: a round of the one execution.
+        execute = plan.execute
+
+        def count(*, dry_run: bool = False) -> None:
+            nonlocal executions
+            executions += 1
+            execute(dry_run=dry_run)
+
+        monkeypatch.setattr(plan, "execute", count)
 
         assert git.revs(["refs/heads/main", "refs/remotes/origin/nope", "HEAD", main, "main~5"]) == {
             "refs/heads/main": main,
@@ -388,10 +391,13 @@ def test_revs_resolves_what_the_snapshot_cant_answer_in_one_execution(
             main: main,
             "main~5": None,
         }
-        assert executed.count(plan) == 1
+        assert executions == 1
         # An object id, once found, is known.
         assert git.rev(main) == main
-        assert executed.count(plan) == 1
+        assert executions == 1
+
+    with git.snapshot():
+        git.run_command(command)
 
 
 def test_snapshot_can_resolve_a_branch_it_did_not_list(repo: Repo, git_calls: list[GitCall]) -> None:

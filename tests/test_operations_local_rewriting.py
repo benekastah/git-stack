@@ -157,7 +157,7 @@ PUSH_REWRITTEN = {1: 7, 3: 7, 10: 7}
 PUSH_AFTER_REMOTE_REBASE = {1: 19, 3: 30, 10: 65}
 # `push --group` of 2 and 5 stacks of two branches, each pushed before `main` moved on: each stack's
 # bottom branch is classified against the new `main`.
-PUSH_GROUP_MAIN_MOVED = {2: 17, 5: 26}
+PUSH_GROUP_MAIN_MOVED = {2: 16, 5: 22}
 
 
 def test_push_after_a_local_rewrite(repo: Repo, chain: list[str]) -> None:

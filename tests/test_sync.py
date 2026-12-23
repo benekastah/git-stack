@@ -1,11 +1,11 @@
 """git stack sync."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Push, Rebase, UpdateRef
+from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, LsRemote, Merge, Node, Push, Rebase, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -15,7 +15,7 @@ from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
 from git_stack.stacks import Ownership
 from tests.git_support import GitCall
-from tests.helpers import FakeGitHub, Repo, count_executions, install_command, plan_ran
+from tests.helpers import FakeGitHub, Repo, count_executions, install_command, plan_ran, plan_rounds
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -1620,3 +1620,31 @@ def test_sync_leaves_a_branch_blocked_by_another_worktree_and_what_is_on_it(repo
     repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
     assert repo.config("pr2", "stackParent") == "pr1"
     assert repo.config("pr2", "stackBase") != repo.git("rev-parse", "pr1")
+
+
+def test_sync_probes_every_push_destination_in_one_round(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.branch("feature")
+    repo.commit("a", "feature\n", "feature")
+    client.push()
+    for name in ("mirror-one.git", "mirror-two.git"):
+        mirror = repo.origin.with_name(name)
+        repo.git("clone", "--bare", "--quiet", str(repo.origin), str(mirror))
+        repo.git("config", "--add", "remote.origin.pushurl", str(mirror))
+    repo.commit("a", "local advance\n", "advance")
+    executed = count_executions(monkeypatch)
+
+    client.sync()
+
+    def within(nodes: Iterable[Node[object]]) -> Iterator[Node[object]]:
+        # A stage asks its reads in boundaries of its own, inside the round's.
+        for node in nodes:
+            yield node
+            if isinstance(node, ErrorBoundary):
+                yield from within(node.get().ran)
+
+    [plan] = dict.fromkeys(executed)
+    probes = [[node for node in within(round_) if isinstance(node, LsRemote)] for round_ in plan_rounds(plan)]
+    # The fetch remote's default branch and each push destination's, asked together.
+    assert [len(round_) for round_ in probes if round_] == [3]

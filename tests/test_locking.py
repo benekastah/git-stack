@@ -350,13 +350,12 @@ def test_a_step_gives_up_on_an_optional_write_once_config_stays_locked(
     (repo.path / ".git" / "config.lock").touch()
     git = client.git
 
-    with git.use_command_plan():
-        node = git.config_writes([ConfigSet("remote.origin.stackDefaultBranchCache", "{}")], optional=optional)
-        if optional:
-            git.run_step(node)
-        else:
-            with pytest.raises(StackError, match="could not lock config file"):
-                git.run_step(node)
+    node = git.config_writes([ConfigSet("remote.origin.stackDefaultBranchCache", "{}")], optional=optional)
+    if optional:
+        git.run_command(lambda _: git.run_step(node))
+    else:
+        with pytest.raises(StackError, match="could not lock config file"):
+            git.run_command(lambda _: git.run_step(node))
 
     assert repo.git("config", "--default", "", "remote.origin.stackDefaultBranchCache") == ""
 

@@ -235,3 +235,21 @@ def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> 
         return run()
 
     return cast("Node[T]", Map(lambda *_: run(), *inputs, adds_writes=True))
+
+
+def asked_together[K, T](checks: dict[K, Callable[[], T]], *, errors: tuple[type[Exception], ...]) -> dict[K, T]:
+    """In a step (see stage), each check's result, every check's reads asked in each round, as ask does in
+    a plan of its own: one that raises one of errors is left out, for its caller to run alone when it's
+    its turn, which raises what it raises then."""
+    found: dict[K, T] = {}
+    missing = False
+    for key, check in checks.items():
+        try:
+            found[key] = check()
+        except NeedsEvidence:
+            missing = True
+        except errors:
+            continue
+    if missing:
+        raise NeedsEvidence
+    return found

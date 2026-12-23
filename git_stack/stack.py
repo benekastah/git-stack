@@ -49,7 +49,7 @@ from git_stack.core import (
     is_glob,
 )
 from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
-from git_stack.evidence import Evidence, NeedsEvidence, ask, stage
+from git_stack.evidence import Evidence, ask, asked_together, stage
 from git_stack.git import DEFAULT_REMOTE, DeferredWrites, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
@@ -1419,7 +1419,22 @@ class StackClient(StackCore):
         if plan is not None:
             adapter.prefetch()
             root_results = None
-            details = {branch: branch_details(branch) for branch in branches}
+
+            # Every branch's reads in each round: one whose check raises is checked alone below.
+            details = (
+                git.run_step(
+                    stage(
+                        git,
+                        lambda: asked_together(
+                            {branch: functools.partial(branch_details, branch) for branch in branches},
+                            errors=(StackError,),
+                        ),
+                    )
+                )
+                if len(branches) > 1
+                else {}
+            )
+            details.update((branch, branch_details(branch)) for branch in branches if branch not in details)
         else:
             with ThreadPoolExecutor(initializer=active_timeline.set, initargs=(active_timeline.get(),)) as pool:
                 prefetched = pool.submit(adapter.prefetch)
@@ -2360,6 +2375,26 @@ class StackClient(StackCore):
 
         return Map(write, stage(self.git, check), adds_writes=True)
 
+    def protected_destinations(
+        self, branches: list[str], roots: set[str], remote: str, *, known_default: str | None
+    ) -> Node[set[str]]:
+        """protected_sync_destinations as a step of the command's plan, as destination_check is: the probes
+        in one round, and the cache of what they found written after."""
+
+        def find() -> tuple[set[str], DeferredWrites]:
+            with self.git.deferring_writes() as writes:
+                found = self.protected_sync_destinations(branches, roots, remote, known_default=known_default)
+            return found, writes
+
+        def write(decided: tuple[set[str], DeferredWrites]) -> list[Node[None]]:
+            return decided[1].nodes(self.git)
+
+        def protected(decided: tuple[set[str], DeferredWrites], _: object) -> set[str]:
+            return decided[0]
+
+        found = stage(self.git, find)
+        return Map(protected, found, Map(write, found, adds_writes=True))
+
     def sync_roots_to_update(
         self, selection: RefreshSelection, roots: set[str], remote: str, only_remote: bool
     ) -> set[str]:
@@ -2495,8 +2530,7 @@ class StackClient(StackCore):
             roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
             root_remotes = self.upstream_remotes(roots_to_update)
             push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
-            network_plan = plan
-            adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
+            adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=plan)
             self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
             if push:
                 protection = replace(protection, override_flag="--override", merge_ready_only=True)
@@ -2507,8 +2541,8 @@ class StackClient(StackCore):
             destinations = [*stack, *selection.integrations]
             protected_roots = roots | ordinary_roots
             protected = (
-                self.protected_sync_destinations(
-                    destinations, protected_roots, push_remote, known_default=known_default
+                self.git.run_step(
+                    self.protected_destinations(destinations, protected_roots, push_remote, known_default=known_default)
                 )
                 if push and not force
                 else set[str]()
@@ -2516,7 +2550,7 @@ class StackClient(StackCore):
             original = self.current_checkout()
             remotes = {push_remote} | upstream_remotes | root_remotes
             for name in sorted(remotes, key=lambda name: (name != remote, name)):
-                self.fetch(name, plan=network_plan)
+                self.fetch(name, plan=plan)
             # Fetch may reveal a newer fork before the local trunk moves.
             self.check_sync_trunk_bases(stack, adapter, roots_to_update)
             if self.move_off_deleted_parents(stack, stacks, adapter, push_remote, selection, expected):
@@ -2526,15 +2560,17 @@ class StackClient(StackCore):
                 destinations = [*stack, *selection.integrations]
                 roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
                 for name in sorted(self.upstream_remotes(roots_to_update) - remotes):
-                    self.fetch(name, plan=network_plan)
+                    self.fetch(name, plan=plan)
                 if push and not force:
-                    protected = self.protected_sync_destinations(
-                        destinations, protected_roots, push_remote, known_default=known_default
+                    protected = self.git.run_step(
+                        self.protected_destinations(
+                            destinations, protected_roots, push_remote, known_default=known_default
+                        )
                     )
             integration_leases = self.integration_leases(selection, push_remote, force, protected_roots) if push else {}
             # A group's stacks can be on different roots.
             self.preflight_integration_worktrees(selection, expected, roots_to_update)
-            self.fast_forward_trunks(sorted(roots_to_update), plan=network_plan)
+            self.fast_forward_trunks(sorted(roots_to_update), plan=plan)
 
             state = SyncState(
                 original,
@@ -2555,7 +2591,7 @@ class StackClient(StackCore):
             state.protected_deletes = self.integration_deletion_refs(delete, roots, push_remote)
             state.check_delete = lambda deletion: self.protect_deletion(deletion, adapter, protection, push_remote)
             self.refresh_and_push(
-                selection, expected, adapter, state, integration_leases, rebuild_stack, protection, network_plan
+                selection, expected, adapter, state, integration_leases, rebuild_stack, protection, plan
             )
             if push and state.blocked:
                 raise StackError(
@@ -2628,7 +2664,7 @@ class StackClient(StackCore):
         leases: dict[str, tuple[str, str | None]],
         rebuild_stack: bool,
         protection: PRProtection,
-        network_plan: Plan,
+        plan: Plan,
     ) -> None:
         integrations = Integrations(self)
         pending: dict[str, QueuedRemoteDeletion] = {}
@@ -2645,8 +2681,8 @@ class StackClient(StackCore):
             state.defer_delete = defer
         published: set[str] = set()
         try:
-            with self.git.use_sync_plan(network_plan):
-                verified = self.sync_selected(selection, expected, adapter, state, network_plan)
+            with self.git.use_sync_plan(plan):
+                verified = self.sync_selected(selection, expected, adapter, state, plan)
             self.restore_checkout(state.original)
             failed = [b for b in dict.fromkeys([*state.blocked, *state.broken]) if state.stacks.root(b) in leases]
             if failed:
@@ -2656,7 +2692,7 @@ class StackClient(StackCore):
                 for name, (target, remote_tip) in leases.items()
             ]
             deletions = self.ready_remote_deletions(pending, state, adapter)
-            with self.git.use_sync_plan(network_plan):
+            with self.git.use_sync_plan(plan):
                 self.push_branches(
                     state.pushable,
                     state.stacks,
@@ -3989,18 +4025,10 @@ class StackClient(StackCore):
         """In a step (see evidence.stage), the merge state of each (branch, parent) pair, their reads
         asked together, a round at a time: a pair whose check fails is left out, for skip_merged to
         ask when it's its turn and raise what it raises then (as ask_merge_states does)."""
-        found: dict[tuple[str, str], MergeState] = {}
-        missing = False
-        for branch, parent in pairs:
-            try:
-                found[branch, parent] = adapter.merge_state(branch, parent)
-            except NeedsEvidence:
-                missing = True
-            except StackError:
-                continue
-        if missing:
-            raise NeedsEvidence
-        return found
+        return asked_together(
+            {(branch, parent): functools.partial(adapter.merge_state, branch, parent) for branch, parent in pairs},
+            errors=(StackError,),
+        )
 
     def restack_work_for_push(self, branches: list[str], stacks: Stacks) -> None:
         """Ensure every selected work branch includes its newly generated base."""
