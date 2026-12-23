@@ -2,26 +2,28 @@
 
 A command reads and writes through `GitClient`, which adds nodes to the command's plan and executes it
 wherever the code needs an answer: a plan executed in checkpoints. py-git-client runs a plan for real
-once, so `HandOff.run` executes the plan once, and the command runs on a thread of its own, in strict
-hand-off with the plan's: where the command would execute its plan, the plan it was given
-(`HandedOffPlan`) hands the nodes added since to the execution, which adds them, in an ErrorBoundary,
-as the result of a `Map`, and waits; once they've run, a `Map` after them gives the command what they
-did and waits for its next nodes, or its result. Only one of the two threads runs at a time, so the
-command's code is what it was, and the plan's rounds are its checkpoints.
+once, so `HandOff.run` executes the plan once, on a thread of its own, in strict hand-off with the
+command's, which stays the thread it was called in: where the command would execute its plan, the plan
+it was given (`HandedOffPlan`) hands the nodes added since to the execution, which adds them, in an
+ErrorBoundary, as the result of a `Map`, and the command waits; once they've run, a `Map` after them
+gives the command what they did and waits for its next nodes, or for it to finish. Only one of the two
+threads runs at a time, so the command's code is what it was, and the plan's rounds are its checkpoints.
 
-Not overlapping work, then, which is for nodes of a plan: one thread waits on the other. What stops
-the execution (a Ctrl-C, which Python delivers to the plan's thread, or a misused plan) is raised in
-the command's thread too, where it waits next, so the command unwinds as it would have; nodes it adds
-from then on run in plans of their own, as before, and `run` raises it once the command has finished.
+Not overlapping work, then, which is for nodes of a plan: one thread waits on the other. The command
+keeps the calling thread (the main one, for the command line) so a Ctrl-C, which Python delivers there,
+reaches its code where it is, as before: in another client's plan it runs itself (an integration build
+in its worktree), or as it waits for a round. Then it waits for the round to end (the Ctrl-C reaches
+that round's git too, as a terminal's process group), through another Ctrl-C, so nothing of the
+execution runs beside it as it unwinds; what it runs from then on runs in plans of their own. What
+stops the execution in the plan's thread (a misused plan) is raised in the command's where it waits.
 """
 
 import contextvars
 import queue
 import threading
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, cast, override
+from typing import Any, override
 
 from git_client import Git
 from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanError, PlanState, WithGit
@@ -46,12 +48,8 @@ class _Nodes:
     nodes: tuple[Node[object] | WithGit, ...]
 
 
-@dataclass(frozen=True)
 class _Finished:
-    """The command's result, or what it raised."""
-
-    result: object
-    error: BaseException | None
+    """The command has finished, or stopped waiting: the execution ends."""
 
 
 @dataclass(frozen=True)
@@ -105,16 +103,14 @@ class HandedOffPlan(Plan):
         if dry_run:
             # Dry runs come before a plan's real one, and a boundary (an Effect) doesn't run in one: the
             # nodes to dry-run (a preview's) are a plan of their own, dry-run once, in this thread.
-            plan = Plan(self._hand_off.git)
-            for node in nodes:
-                plan.add(node)
-            plan.execute(dry_run=True)
+            self._hand_off.run_alone(nodes, dry_run=True)
             return
         self._hand_off.run_nodes(nodes)
 
 
 class HandOff:
-    """One execution of one Plan for a command's code (see the module): `run` is the execution."""
+    """One execution of one Plan for a command's code (see the module): `run` runs the command, the
+    execution on a thread of its own."""
 
     def __init__(self, git: Git) -> None:
         self.git = git
@@ -123,18 +119,17 @@ class HandOff:
         self._to_plan: queue.Queue[_Nodes | _Finished] = queue.Queue()
         self._to_command: queue.Queue[PlanState | _Stopped] = queue.Queue()
         self._command_thread: threading.Thread | None = None
-        self._stopped: BaseException | None = None
-        self._stop_raised = False
+        self._plan_thread: threading.Thread | None = None
+        # Once the execution has ended (the command stopped waiting, or a misused plan stopped it), the
+        # command's nodes run in plans of their own.
+        self._ended = False
 
     def run[T](self, command: Callable[[Plan], T]) -> T:
         """command's result, its plan (`handed`) executed as one execution of `plan`; or what it raised."""
-        finished: _Finished | None = None
 
         def drive() -> Node[Any] | None:
-            nonlocal finished
             message = _wait(self._to_plan)
             if isinstance(message, _Finished):
-                finished = message
                 return None
             # A round's nodes are its own: each belongs to one plan, the body of its round's boundary.
             return Map(resume, ErrorBoundary(message.nodes), adds_writes=True)
@@ -143,58 +138,39 @@ class HandOff:
             self._to_command.put(state)
             return drive()
 
-        self.plan.add(Map(drive, adds_writes=True))
-        thread = self._command_thread = threading.Thread(
-            target=contextvars.copy_context().run, args=(self._command, command), name="git-stack command", daemon=True
-        )
-        try:
-            # In the try, so a Ctrl-C as soon as the command starts stops it too.
-            thread.start()
-            self.plan.execute()
-        except BaseException as error:
-            # Once the command has finished, what stopped the execution (a late Ctrl-C) is raised too.
-            if finished is None and thread.is_alive():
-                self._stop(error)
-                # The command's account of a misused plan says what it did (see ROUND_ERROR).
-                with suppress(queue.Empty):
-                    message = self._to_plan.get_nowait()
-                    if (
-                        isinstance(message, _Finished)
-                        and message.error is not None
-                        and message.error.__cause__ is error
-                    ):
-                        raise message.error from error
-            raise
-        assert finished is not None
-        if finished.error is not None:
-            raise finished.error
-        return cast("T", finished.result)
+        def execute() -> None:
+            try:
+                self.plan.execute()
+            except BaseException as error:  # noqa: BLE001 -- raised in the command's thread, where it waits
+                self._ended = True
+                self._to_command.put(_Stopped(error))
 
-    def _command(self, command: Callable[[Plan], object]) -> None:
+        self._command_thread = threading.current_thread()
+        self.plan.add(Map(drive, adds_writes=True))
+        self._plan_thread = threading.Thread(
+            target=contextvars.copy_context().run, args=(execute,), name="git-stack plan", daemon=True
+        )
+        self._plan_thread.start()
         try:
-            result = command(self.handed)
-        except BaseException as error:  # noqa: BLE001 -- raised again by run, in the plan's thread
-            self._to_plan.put(_Finished(None, error))
-        else:
-            self._to_plan.put(_Finished(result, None))
+            return command(self.handed)
+        finally:
+            self._end()
 
     def run_nodes(self, nodes: Sequence[Node[object] | WithGit]) -> None:
-        """In the command's thread: run nodes as part of the execution (or, once it stopped, in a plan of
+        """In the command's thread: run nodes as a round of the execution (or, once it ended, in a plan of
         their own), raising ExecutionException as a plan does where one failed."""
-        assert threading.current_thread() is self._command_thread, "a command's plan runs in its own thread"
-        if self._stopped is not None:
-            if not self._stop_raised:
-                self._stop_raised = True
-                raise self._stopped
-            plan = Plan(self.git)
-            for node in nodes:
-                plan.add(node)
-            plan.execute()
+        assert threading.current_thread() is self._command_thread, "a command's plan is handed off in its thread"
+        if self._ended:
+            self.run_alone(nodes)
             return
         self._to_plan.put(_Nodes(tuple(nodes)))
-        state = _wait(self._to_command)
+        try:
+            state = _wait(self._to_command)
+        except BaseException:
+            # A Ctrl-C as the round runs, which reaches its git too: the command unwinds once it's over.
+            self._end()
+            raise
         if isinstance(state, _Stopped):
-            self._stop_raised = True
             if isinstance(state.error, PlanError) and ROUND_REFUSAL in str(state.error):
                 raise PlanError(f"{state.error}: {ROUND_ERROR}") from state.error
             raise state.error
@@ -202,20 +178,26 @@ class HandOff:
             first = next(iter(state.failed))
             raise ExecutionException(first, [first], state)
 
-    def _stop(self, error: BaseException) -> None:
-        """The execution stopped: let the command unwind, as it would have, and wait for it, through
-        another Ctrl-C too: the command holds the repository's lock and snapshot (StackCore.exclusive)
-        till it's done, so they're released only after it. Its git, run as it unwinds, gets a Ctrl-C
-        as a terminal's process group does."""
-        thread = self._command_thread
+    def run_alone(self, nodes: Sequence[Node[object] | WithGit], *, dry_run: bool = False) -> None:
+        """Run nodes in a plan of their own, in this thread."""
+        plan = Plan(self.git)
+        for node in nodes:
+            plan.add(node)
+        plan.execute(dry_run=dry_run)
+
+    def _end(self) -> None:
+        """End the execution and wait for it, through another Ctrl-C too: the command holds the repository's
+        lock and snapshot (StackCore.exclusive) till it has unwound, and nothing of the execution may run
+        beside what it does as it unwinds."""
+        thread = self._plan_thread
         assert thread is not None
         told = False
         while True:
             # All of it in the try, so another Ctrl-C wherever it lands only waits on.
             try:
                 if not told:
-                    self._stopped = error
-                    self._to_command.put(_Stopped(error))
+                    self._ended = True
+                    self._to_plan.put(_Finished())
                     told = True
                 while thread.is_alive():
                     thread.join(WAKE_SECONDS)
