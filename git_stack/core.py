@@ -2,14 +2,15 @@ import enum
 import fnmatch
 import functools
 import shlex
+import threading
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
-from git_client import Revisions
-from git_client.plan import CompareReplayedTrees, ErrorBoundary, IsAncestor, Map, Node, Plan, RevList, RevParse
+from git_client import Commit, Revisions
+from git_client.plan import CompareReplayedTrees, IsAncestor, Map, Node, Plan, RevList, RevParse
 
 from git_stack import events
 from git_stack.check_cache import CheckCache
@@ -85,6 +86,19 @@ GROUP_KEY = "stackGroup"
 CURRENT_GROUP = "\0"
 # Ownership is stored on every tracked branch so it survives stack splits.
 OWNERSHIP_KEY = "stackOwnership"
+
+
+class _HeldEvents(threading.local):
+    current: list[events.Event] | None = None
+
+
+def replay_comparison(
+    git: GitClient, fork: str, ours: Sequence[Commit], theirs: Sequence[Commit]
+) -> CompareReplayedTrees:
+    """A fresh node of GitClient.replay_comparison's, for histories it's known to compare."""
+    node = git.replay_comparison(fork, ours, theirs)
+    assert node is not None
+    return node
 
 
 @dataclass(frozen=True)
@@ -216,6 +230,8 @@ class StackCore:
         self._unpulled: dict[tuple[str, ...], tuple[str, ...]] = {}
         # How many exclusive blocks this client is in, so they can nest.
         self._exclusive_depth = 0
+        # The events a step holds while it decides (see holding_events).
+        self._held_events = _HeldEvents()
 
     @contextmanager
     def exclusive(self) -> Generator[None]:
@@ -262,8 +278,21 @@ class StackCore:
         return self._checks
 
     def emit(self, event: events.Event) -> None:
-        if self.on_event is not None:
+        if (held := self._held_events.current) is not None:
+            held.append(event)
+        elif self.on_event is not None:
             self.on_event(event)
+
+    @contextmanager
+    def holding_events(self) -> Generator[list[events.Event]]:
+        """Keep the events emitted in this thread in the list given, unemitted, for a step that decides
+        what to report without reporting it (see evidence.stage): the Map acting on it emits them."""
+        previous = self._held_events.current
+        self._held_events.current = held = []
+        try:
+            yield held
+        finally:
+            self._held_events.current = previous
 
     def stacks(self) -> Stacks:
         """Every tracked branch that still exists, read from git config."""
@@ -1214,15 +1243,11 @@ class StackCore:
         if not walks:
             return UpstreamRebaseChecks({}, {})
 
-        plan = git.plan()
-        reads = {walk: RevList(walk) for walk in walks}
-        plan.add(ErrorBoundary(reads.values()))
-        git.execute_plan(plan)
-        histories = {walk: node.get() for walk, node in reads.items() if node.done}
+        histories = git.read_each({walk: (("rev-list-all", walk), functools.partial(RevList, walk)) for walk in walks})
         # Moving even an unchecked-out branch can change the tree Git reads attributes from.
         if git.uses_tree_attributes():
             return UpstreamRebaseChecks(histories, {})
-        comparisons: dict[tuple[Revisions, Revisions], CompareReplayedTrees] = {}
+        comparisons: dict[tuple[Revisions, Revisions], tuple[Hashable, Callable[[], CompareReplayedTrees]]] = {}
         for (local_walk, upstream_walk), fork in forks_by_range.items():
             ours, theirs = histories.get(local_walk), histories.get(upstream_walk)
             if (
@@ -1231,13 +1256,13 @@ class StackCore:
                 or any(len(commit.parents) > 1 for history in (ours, theirs) for commit in history)
             ):
                 continue
-            if (node := git.replay_comparison(fork, ours[::-1], theirs[::-1])) is not None:
-                comparisons[local_walk, upstream_walk] = node
-        if comparisons:
-            plan.add(ErrorBoundary(comparisons.values()))
-            git.execute_plan(plan)
+            if git.replay_comparison(fork, ours[::-1], theirs[::-1]) is not None:
+                comparisons[local_walk, upstream_walk] = (
+                    ("replay", fork, local_walk, upstream_walk),
+                    functools.partial(replay_comparison, git, fork, ours[::-1], theirs[::-1]),
+                )
         # Leave any failed check to the parent-first adoption, so errors surface in order.
-        return UpstreamRebaseChecks(histories, {walks: node.get() for walks, node in comparisons.items() if node.done})
+        return UpstreamRebaseChecks(histories, git.read_each(comparisons) if comparisons else {})
 
     def upstream_rebase_ranges(
         self, branches: Sequence[str], stacks: Stacks, remote: str

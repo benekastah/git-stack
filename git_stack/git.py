@@ -415,6 +415,29 @@ class GitClient:
             raise NeedsEvidence
         return answers
 
+    def read_each[K, T](self, reads: Mapping[K, tuple[Hashable, Callable[[], Node[T]]]]) -> dict[K, T]:
+        """The answer to each read (its evidence key, and its node), leaving out those that fail: in a
+        step (see evidence.stage), asked together through its Evidence; else in one execution, in an
+        ErrorBoundary, so a failed read isn't run again when the command's plan executes later."""
+        if self.evidence is not None:
+            found: dict[K, T] = {}
+            missing = False
+            for name, (key, node) in reads.items():
+                try:
+                    found[name] = self._read(node(), evidence_key=key)
+                except NeedsEvidence:
+                    missing = True
+                except StackError:
+                    continue
+            if missing:
+                raise NeedsEvidence
+            return found
+        nodes = {name: node() for name, (_, node) in reads.items()}
+        plan = self.plan()
+        plan.add(ErrorBoundary(nodes.values()))
+        self.execute_plan(plan)
+        return {name: node.get() for name, node in nodes.items() if node.done}
+
     def run_step[T](self, node: Node[T]) -> T:
         """A step of the command (see evidence.stage), added to its plan and executed: its result, or
         its error raised. Each is an execution of the plan of its own, until phase D's last step puts

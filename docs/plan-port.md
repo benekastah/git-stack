@@ -399,9 +399,14 @@ checkpoints of their own until the later steps fold them in, and 18 after step 2
    one round (`GitClient.read_together`), and the cache of what they found an optional write the
    `Map` after it adds (`DeferredWrites.optional`: a cache's failed write leaves the command to go
    on). A command plan never took the probes' thread; sync's and clean's conversions remove it.
-4. **Classification.** `merge_states` adds `Evidence`'s checks to the command plan (`add_checks`)
-   without executing: `skip_merged` and the upstream-rebase checks read their results in a `Map`.
-   `ask(plan=...)` goes.
+4. **Classification.** Done for push (`StackClient.push_classification`): a stage runs every
+   branch's merge-state check with their reads asked together, a round at a time
+   (`merge_states_together`, as `Evidence.ask` does), then `skip_merged` on a copy of the stacks,
+   its events held (`holding_events`), and the upstream-rebase reads (`upstream_rebase_checks`,
+   through `read_each`); the `Map` after it emits the events and drops the merged branches. A
+   check's error is raised there, after the events before it, as it was. Adopting an upstream
+   rebase (`take_upstream_rebase`) writes, so it waits for the push's step. `ask(plan=...)` stays
+   for sync's classification.
 5. **The push.** `push_refspecs`' tip reads and `unpulled_commits`' reads as nodes; a `Map` builds
    the leases and refspecs and adds the `Push` nodes, still in an `ErrorBoundary` so a rejection is
    read rather than raised. `retarget_before_push`'s GitHub writes come before them in the same

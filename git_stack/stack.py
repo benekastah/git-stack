@@ -45,10 +45,11 @@ from git_stack.core import (
     StackCore,
     SyncCommand,
     TrunkUpstream,
+    UpstreamRebaseChecks,
     is_glob,
 )
 from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
-from git_stack.evidence import Evidence, ask, stage
+from git_stack.evidence import Evidence, NeedsEvidence, ask, stage
 from git_stack.git import DEFAULT_REMOTE, DeferredWrites, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
@@ -170,6 +171,19 @@ class RefreshSelection:
         for branch in self.branches:
             (sources if stacks.bottom(branch) in source_bottoms else remaining).append(branch)
         return sources, remaining
+
+
+@dataclass(frozen=True)
+class PushClassification:
+    """What push's classification found (see StackClient.push_classification): the branches it pushes,
+    the upstream-rebase reads, the events it held, the merged branches to drop from the stacks, and the
+    error a check raised, reported after the events before it."""
+
+    remaining: list[str]
+    checks: UpstreamRebaseChecks | None
+    events: list[events.Event]
+    dropped: list[str]
+    error: StackError | None
 
 
 @dataclass(frozen=True)
@@ -3743,7 +3757,7 @@ class StackClient(StackCore):
             protection = replace(protection, override_flag="--override", merge_ready_only=True)
             protection = self.configure_pr_protection(adapter, protection, force or override)
             github = adapter if prs and isinstance(adapter, GitHubAdapter) else None
-            branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force, plan)
+            branches, integration_pushes = self.prepare_push(selection, stacks, adapter, push_remote, force)
             pushed = self.push_branches(
                 branches,
                 stacks,
@@ -3870,11 +3884,11 @@ class StackClient(StackCore):
         return adapter
 
     def prepare_push(
-        self, selection: RefreshSelection, stacks: Stacks, adapter: GitAdapter, remote: str, force: bool, plan: Plan
+        self, selection: RefreshSelection, stacks: Stacks, adapter: GitAdapter, remote: str, force: bool
     ) -> tuple[list[str], list[IntegrationPush]]:
         """Prepare selected work and any generated bases for a single push."""
         if not selection.integrations:
-            return self.take_branches_for_push(selection.branches, stacks, adapter, remote, force, plan), []
+            return self.take_branches_for_push(selection.branches, stacks, adapter, remote, force), []
         expected = self.preflight_integrations(selection, stacks)
         self.preflight_integration_worktrees(selection, expected)
         roots = {stacks.root(branch) for branch in selection.branches}
@@ -3883,9 +3897,9 @@ class StackClient(StackCore):
         self.fetch_missing_integration_upstreams(selection.integrations, remote)
         leases = self.integration_leases(selection, remote, force, protected)
         sources, remaining = selection.ordered(stacks)
-        source_branches = self.take_branches_for_push(sources, stacks, adapter, remote, force, plan)
+        source_branches = self.take_branches_for_push(sources, stacks, adapter, remote, force)
         verified = self.refresh_integrations(selection, remote, expected, fetch=False)
-        work_branches = self.take_branches_for_push(remaining, stacks, adapter, remote, force, plan)
+        work_branches = self.take_branches_for_push(remaining, stacks, adapter, remote, force)
         integrated_work = [b for b in work_branches if stacks.root(b) in selection.integrations]
         self.restack_work_for_push(integrated_work, stacks)
         return [*source_branches, *work_branches], [
@@ -3893,17 +3907,63 @@ class StackClient(StackCore):
         ]
 
     def take_branches_for_push(
-        self, branches: list[str], stacks: Stacks, adapter: GitAdapter, remote: str, force: bool, plan: Plan
+        self, branches: list[str], stacks: Stacks, adapter: GitAdapter, remote: str, force: bool
     ) -> list[str]:
-        known = self.merge_states(
-            [(branch, stacks.parent(branch)) for branch in branches], lambda _: adapter, plan=plan
-        )
-        remaining = self.skip_merged(branches, stacks, adapter, known)
-        if not force:
-            checks = self.upstream_rebase_checks(remaining, stacks, remote)
+        remaining, checks = self.git.run_step(self.push_classification(branches, stacks, adapter, remote, force))
+        if checks is not None:
             for branch in remaining:
                 self.take_upstream_rebase(branch, stacks.parent(branch), remote, checks=checks)
         return remaining
+
+    def push_classification(
+        self, branches: list[str], stacks: Stacks, adapter: GitAdapter, remote: str, force: bool
+    ) -> Node[tuple[list[str], UpstreamRebaseChecks | None]]:
+        """skip_merged as a step of the command's plan: every branch's merge state asked together, and
+        unless force, the reads that decide whether a branch's upstream is its commits rebased (see
+        take_upstream_rebase). The Map after it reports what was skipped and drops it from stacks."""
+
+        def classify() -> PushClassification:
+            pairs = [(branch, stacks.parent(branch)) for branch in branches]
+            known = self.merge_states_together(pairs, adapter)
+            decided = stacks.copy()
+            with self.holding_events() as held:
+                try:
+                    remaining = self.skip_merged(branches, decided, adapter, known)
+                except StackError as error:
+                    return PushClassification([], None, held, [], error)
+            dropped = [branch for branch in branches if branch in stacks and branch not in decided]
+            checks = None if force else self.upstream_rebase_checks(remaining, decided, remote)
+            return PushClassification(remaining, checks, held, dropped, None)
+
+        def act(found: PushClassification) -> tuple[list[str], UpstreamRebaseChecks | None]:
+            for event in found.events:
+                self.emit(event)
+            if found.error is not None:
+                raise found.error
+            for branch in found.dropped:
+                stacks.drop(branch)
+            return found.remaining, found.checks
+
+        return Map(act, stage(self.git, classify))
+
+    def merge_states_together(
+        self, pairs: Sequence[tuple[str, str]], adapter: GitAdapter
+    ) -> dict[tuple[str, str], MergeState]:
+        """In a step (see evidence.stage), the merge state of each (branch, parent) pair, their reads
+        asked together, a round at a time: a pair whose check fails is left out, for skip_merged to
+        ask when it's its turn and raise what it raises then (as ask_merge_states does)."""
+        found: dict[tuple[str, str], MergeState] = {}
+        missing = False
+        for branch, parent in pairs:
+            try:
+                found[branch, parent] = adapter.merge_state(branch, parent)
+            except NeedsEvidence:
+                missing = True
+            except StackError:
+                continue
+        if missing:
+            raise NeedsEvidence
+        return found
 
     def restack_work_for_push(self, branches: list[str], stacks: Stacks) -> None:
         """Ensure every selected work branch includes its newly generated base."""

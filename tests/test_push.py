@@ -15,6 +15,7 @@ from git_client import PushResult as GitPushResult
 from git_client.plan import Plan
 
 from git_stack import events
+from git_stack.adapters.git import GitAdapter
 from git_stack.errors import StackError
 from git_stack.git import GIT_VARIABLE, GitClient, split_command
 from git_stack.git_command import ProcessEnv
@@ -886,6 +887,33 @@ def test_push_takes_a_rebase_from_the_remote(repo: Repo, client: StackClient) ->
 
     assert repo.git("rev-parse", "pr1") == rebased == repo.git("rev-parse", "pr1", cwd=repo.origin)
     assert repo.config("pr1", "stackBase") == repo.git("rev-parse", "origin/main")
+
+
+def test_push_classifies_and_reads_its_upstream_rebases_in_one_execution(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edit_near_on_main_then_rebase_on_forge(repo, client)
+    repo.git("fetch", "--quiet")
+    git = client.git
+    with git.snapshot(), git.use_command_plan() as plan:
+        stacks = client.stacks()
+        executions = 0
+        execute = plan.execute
+
+        def count(*, dry_run: bool = False) -> None:
+            nonlocal executions
+            executions += 1
+            execute(dry_run=dry_run)
+
+        monkeypatch.setattr(plan, "execute", count)
+        remaining, checks = git.run_step(
+            client.push_classification(["pr1"], stacks, GitAdapter(client), "origin", force=False)
+        )
+
+    assert remaining == ["pr1"]
+    # The merge state, the histories, and the replay they lead to.
+    assert checks is not None and list(checks.replays.values()) == [True]
+    assert executions == 1
 
 
 def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_behind(
