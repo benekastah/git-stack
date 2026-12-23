@@ -441,13 +441,13 @@ def test_pr_depth_limit_opens_more_drafts_after_a_merge(repo: Repo, gh: FakeGitH
     assert [pr["headRefName"] for pr in gh.load()["prs"] if pr["state"] == "OPEN"] == ["pr2", "pr3"]
 
 
-def test_depth_limited_push_can_publish_above_an_approved_pr(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
+def test_depth_limited_push_can_publish_above_a_merge_ready_pr(repo: Repo, gh: FakeGitHub, client: StackClient) -> None:
     client.branch("lower")
     repo.commit("a", "lower\n", "lower work")
     repo.git("config", "stack.maxPrDepth", "1")
     client.push(prs=True)
     state = gh.load()
-    state["prs"][0]["reviewDecision"] = "APPROVED"
+    state["prs"][0].update(isDraft=False, reviewDecision="APPROVED", mergeStateStatus="CLEAN")
     gh.save(state)
     client.branch("upper")
     repo.commit("b", "upper\n", "upper work")

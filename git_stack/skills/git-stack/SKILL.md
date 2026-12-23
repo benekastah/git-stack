@@ -78,9 +78,11 @@ that already happened before deciding whether to retry.
 - Use `--prs` for PR access with `pull`, `sync`, `clean`, `push`,
   `integrate`, or `unrevert`. GitHub-backed publication checks PR protection
   even without `--prs`.
-- Use `--override` when the user explicitly authorizes a protected PR update.
-  For `clean` and `untrack`, it applies to remote deletions selected by `-d`.
-  Git leases, remote history checks, and destination checks still apply.
+- On `push` and `sync`, git-stack requires `--override` for updates to queued
+  or merge-ready PRs. Use the flag only with the user's explicit approval and
+  follow the open-PR rules above. For `clean`, `untrack`, and `sync`, remote
+  deletions selected by `-d` also protect PRs with individual approvals. Git
+  leases, remote history checks, and destination checks still apply.
 - Use `--rebuild-pr-stack` after the user approves rebuilding GitHub stack
   membership. On `push` and `sync`, pass it with `--prs`. To preview a rebuild
   and its eligible closures, use

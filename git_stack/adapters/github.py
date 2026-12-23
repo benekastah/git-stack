@@ -303,7 +303,7 @@ class PRProtection:
     force: bool = False
     protect: bool = True
     override_flag: str = "--force"
-    allow_pending_reviews: bool = False
+    merge_ready_only: bool = False
 
     @property
     def fields(self) -> str:
@@ -314,14 +314,20 @@ class PRProtection:
             return
         number = field(pr, "number", int)
         queued = field(pr, "isInMergeQueue", bool)
-        on_main = self.protect and not field(pr, "isDraft", bool) and field(pr, "baseRefName", str) == "main"
+        non_draft = self.protect and not field(pr, "isDraft", bool)
+        on_main = non_draft and field(pr, "baseRefName", str) == "main"
         # GitHub's current decision accounts for outstanding review requirements.
         pending_review = (
             self.protect
-            and self.allow_pending_reviews
+            and self.merge_ready_only
             and optional_field(pr, "reviewDecision", str) in ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
         )
-        ready = on_main and not pending_review and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        ready = (
+            non_draft
+            and (self.merge_ready_only or on_main)
+            and not pending_review
+            and field(pr, "mergeStateStatus", str) in ("CLEAN", "HAS_HOOKS")
+        )
         retry = f"retry with {self.override_flag} if authorized"
         if not self.force and on_main and (ready or queued) and new_base is not None and new_base != "main":
             reason = "in the merge queue" if queued else "ready to merge"
@@ -329,8 +335,10 @@ class PRProtection:
         label = f"{repo}#{number}" if foreign else f"#{number}"
         if queued and not self.force:
             raise StackError(f"can't {action} PR {label}: it is in the merge queue; {retry}")
-        if self.protect and not self.force and not pending_review:
-            status = "approved" if self.has_approvals(pr) else "ready to merge" if ready else None
+        if self.protect and not self.force:
+            status = "ready to merge" if ready else None
+            if not self.merge_ready_only and self.has_approvals(pr):
+                status = "approved"
             if status is not None:
                 raise StackError(f"can't {action} PR {label}: it is {status} and the change may clear reviews; {retry}")
 
