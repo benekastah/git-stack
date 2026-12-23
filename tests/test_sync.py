@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Plan, Push, Rebase, UpdateRef
+from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Push, Rebase, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -15,7 +15,7 @@ from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
 from git_stack.stacks import Ownership
 from tests.git_support import GitCall
-from tests.helpers import FakeGitHub, Repo, install_command
+from tests.helpers import FakeGitHub, Repo, count_executions, install_command, plan_ran
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -96,22 +96,16 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
     repo.git("push", "--quiet", "--set-upstream", "mirror", "pr1", "pr2", "pr3")
     repo.commit("a", "local work\n", "local work")
     repo.commit_on_forge("main", "trunk-only", "upstream\n", "advance trunk")
-    execute = Plan.execute
-    network_plans: list[Plan] = []
-
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in network_plans:
-            network_plans.append(plan)
-
-    monkeypatch.setattr(Plan, "execute", record)
+    executed = count_executions(monkeypatch)
 
     client.sync(latest=True)
 
-    [plan] = network_plans
-    assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
+    [plan] = [plan for plan in dict.fromkeys(executed) if any(isinstance(node, Fetch) for node in plan_ran(plan))]
+    assert [node.remote.get() for node in plan_ran(plan) if isinstance(node, Fetch)] == ["origin", "mirror"]
 
-    ran = list(plan.state().ran)
+    ran = plan_ran(plan)
+    # From the fetches on: the command's whole plan begins with its checks.
+    ran = ran[next(i for i, node in enumerate(ran) if isinstance(node, Fetch)) :]
     [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
     classification, *later = [node for node in ran if isinstance(node, ErrorBoundary)]
     assert ran.index(trunk_update) < ran.index(classification)
@@ -418,22 +412,14 @@ def test_sync_keeps_github_landing_and_protection_on_the_command_plan(
             number=number, state="CLOSED", headRefName="pr3", baseRefName="pr2", headRefOid=head, mergeCommit=None
         )
     repo.commit("c", "updated\n", "update pr3")
-    execute = Plan.execute
-    plans: set[Plan] = set()
-
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) for node in plan.state().ran):
-            plans.add(plan)
-
-    monkeypatch.setattr(Plan, "execute", record)
+    executed = count_executions(monkeypatch)
 
     client.sync()
 
-    [plan] = plans
+    [plan] = [plan for plan in dict.fromkeys(executed) if any(isinstance(node, Fetch) for node in plan_ran(plan))]
     batches = [
         [query.describe() for query in node.get().ran if query.describe().startswith("GitHub ")]
-        for node in plan.state().ran
+        for node in plan_ran(plan)
         if isinstance(node, ErrorBoundary)
     ]
     assert any(sum("headRefName=pr3" in query for query in batch) == 2 for batch in batches)

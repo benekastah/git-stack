@@ -3,7 +3,6 @@
 import json
 
 import pytest
-from git_client import Git
 
 import git_stack.git as git_module
 from git_stack import events
@@ -12,7 +11,7 @@ from git_stack.errors import StackError
 from git_stack.output import message
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
-from tests.helpers import Repo
+from tests.helpers import Repo, count_executions
 
 
 def test_clean_untracks_merged_branches_in_every_stack_without_restacking(
@@ -89,15 +88,7 @@ def test_clean_batches_checks_and_deletions_on_one_plan(
     git_calls: list[GitCall],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_plan = git_module.Plan
-    plans: list[git_module.Plan] = []
-
-    def record_plan(git: Git) -> git_module.Plan:
-        plan = original_plan(git)
-        plans.append(plan)
-        return plan
-
-    monkeypatch.setattr(git_module, "Plan", record_plan)
+    executed = count_executions(monkeypatch)
     git_calls.clear()
 
     client.clean(delete=Delete.BOTH)
@@ -105,7 +96,7 @@ def test_clean_batches_checks_and_deletions_on_one_plan(
     assert sum(call[0] == "patch-id" for call in git_calls) == 1
     assert sum(call[0] == "push" for call in git_calls) == 1
     assert sum(call[0] == "branch" and "-D" in call for call in git_calls) == 1
-    assert len(plans) == 1
+    assert len(executed) == 1
     for branch in merged_leaves:
         assert repo.git("branch", "--list", branch) == ""
         assert repo.git("branch", "--list", branch, cwd=repo.origin) == ""

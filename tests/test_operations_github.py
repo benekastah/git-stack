@@ -32,7 +32,7 @@ SYNC_NOTHING = {1: (7, 1), 3: (7, 1), 10: (7, 1)}
 # The bottom merged, as GitHub reports it (the merge commit and the head it had): the rest are
 # restacked onto main and pushed again. The fake supplies the GitHub merge evidence.
 # With --prs, sync also updates descriptions and links the surviving PRs.
-SYNC_BOTTOM_MERGED = {1: (28, 1), 3: (47, 13), 10: (61, 13)}
+SYNC_BOTTOM_MERGED = {1: (22, 1), 3: (30, 13), 10: (30, 13)}
 # gh is asked twice, however many pull requests there are.
 IMPORT = {1: (9, 2), 3: (13, 2), 10: (27, 2)}
 # info asks GitHub about all the branches in one request.

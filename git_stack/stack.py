@@ -2453,109 +2453,121 @@ class StackClient(StackCore):
         Override consents to protected PR updates and remote deletions already
         selected by delete. Destination and upstream history checks still apply.
         """
-        # Without push, it's `git stack pull`, which its messages must suggest
-        # rerunning rather than sync, which would push.
-        command = SyncCommand.SYNC if push else SyncCommand.PULL
-        self.ensure_no_operation_in_progress()
-        self.ensure_clean_worktree()
-        Integrations(self).restore_pending_checkout()
-        stacks = self.stacks()
-        if only_remote:
-            initial = self.refresh_selection(branches, groups, stacks, command.value)
-            initial, _ = self.sync_selection(initial, stacks, remote, only_remote, command)
-            for branch in initial.branches:
-                self.settle(branch)
-        else:
-            self.settle_all()
-        stacks = self.stacks()
-        selection = self.refresh_selection(branches, groups, stacks, command.value)
-        self.ensure_owned(selection.branches, stacks, allow_shared, command.value)
-        # With prs, pull requests open as `prs` does (see pull_request_scope).
-        self.new_pr_scope = (
-            self.pull_request_scope(selection.branches, branches, groups, stacks, everything=all_prs) if prs else None
-        )
-        selection, upstream_remotes = self.sync_selection(selection, stacks, remote, only_remote, command)
-        expected = self.preflight_integrations(selection, stacks)
-        stack = selection.branches
-        retired = {
-            branch
-            for config in selection.integrations.values()
-            for branch in config.get("retired_sources", {})
-            if branch not in stacks
-        }
-        self.ensure_ignorable_reverts(ignore_reverts, [*stack, *retired], "the stacks being synced")
-        roots = {stacks.root(b) for b in stack} | selection.integrations.keys()
-        ordinary_roots = {config["root"] for config in selection.integrations.values()}
-        roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
-        root_remotes = self.upstream_remotes(roots_to_update)
-        push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
-        network_plan = self.git.plan()
-        adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
-        self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
-        if push:
-            protection = replace(protection, override_flag="--override", merge_ready_only=True)
-        protection = self.configure_pr_protection(adapter, protection, force or override)
-        known_default = (
-            adapter.default_branch_for_push() if push and not force and isinstance(adapter, GitHubAdapter) else None
-        )
-        destinations = [*stack, *selection.integrations]
-        protected_roots = roots | ordinary_roots
-        protected = (
-            self.protected_sync_destinations(destinations, protected_roots, push_remote, known_default=known_default)
-            if push and not force
-            else set[str]()
-        )
-        original = self.current_checkout()
-        remotes = {push_remote} | upstream_remotes | root_remotes
-        for name in sorted(remotes, key=lambda name: (name != remote, name)):
-            self.fetch(name, plan=network_plan)
-        # Fetch may reveal a newer fork before the local trunk moves.
-        self.check_sync_trunk_bases(stack, adapter, roots_to_update)
-        if self.move_off_deleted_parents(stack, stacks, adapter, push_remote, selection, expected):
+
+        # The command's work, with its plan executed once (see git_stack.handoff).
+        def sync_on(plan: Plan) -> SyncResult:
+            nonlocal protection
+            # Without push, it's `git stack pull`, which its messages must suggest
+            # rerunning rather than sync, which would push.
+            command = SyncCommand.SYNC if push else SyncCommand.PULL
+            self.ensure_no_operation_in_progress()
+            self.ensure_clean_worktree()
+            Integrations(self).restore_pending_checkout()
+            stacks = self.stacks()
+            if only_remote:
+                initial = self.refresh_selection(branches, groups, stacks, command.value)
+                initial, _ = self.sync_selection(initial, stacks, remote, only_remote, command)
+                for branch in initial.branches:
+                    self.settle(branch)
+            else:
+                self.settle_all()
+            stacks = self.stacks()
+            selection = self.refresh_selection(branches, groups, stacks, command.value)
+            self.ensure_owned(selection.branches, stacks, allow_shared, command.value)
+            # With prs, pull requests open as `prs` does (see pull_request_scope).
+            self.new_pr_scope = (
+                self.pull_request_scope(selection.branches, branches, groups, stacks, everything=all_prs)
+                if prs
+                else None
+            )
+            selection, upstream_remotes = self.sync_selection(selection, stacks, remote, only_remote, command)
+            expected = self.preflight_integrations(selection, stacks)
+            stack = selection.branches
+            retired = {
+                branch
+                for config in selection.integrations.values()
+                for branch in config.get("retired_sources", {})
+                if branch not in stacks
+            }
+            self.ensure_ignorable_reverts(ignore_reverts, [*stack, *retired], "the stacks being synced")
             roots = {stacks.root(b) for b in stack} | selection.integrations.keys()
             ordinary_roots = {config["root"] for config in selection.integrations.values()}
-            protected_roots = roots | ordinary_roots
-            destinations = [*stack, *selection.integrations]
             roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
-            for name in sorted(self.upstream_remotes(roots_to_update) - remotes):
-                self.fetch(name, plan=network_plan)
-            if push and not force:
-                protected = self.protected_sync_destinations(
+            root_remotes = self.upstream_remotes(roots_to_update)
+            push_remote = remote if only_remote else self.stack_remote(upstream_remotes, root_remotes)
+            network_plan = plan
+            adapter = self.checked_adapter(push_remote, lookup_branches=stack, plan=network_plan)
+            self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
+            if push:
+                protection = replace(protection, override_flag="--override", merge_ready_only=True)
+            protection = self.configure_pr_protection(adapter, protection, force or override)
+            known_default = (
+                adapter.default_branch_for_push() if push and not force and isinstance(adapter, GitHubAdapter) else None
+            )
+            destinations = [*stack, *selection.integrations]
+            protected_roots = roots | ordinary_roots
+            protected = (
+                self.protected_sync_destinations(
                     destinations, protected_roots, push_remote, known_default=known_default
                 )
-        integration_leases = self.integration_leases(selection, push_remote, force, protected_roots) if push else {}
-        # A group's stacks can be on different roots.
-        self.preflight_integration_worktrees(selection, expected, roots_to_update)
-        self.fast_forward_trunks(sorted(roots_to_update), plan=network_plan)
-
-        state = SyncState(
-            original,
-            stacks,
-            push_remote,
-            delete,
-            latest,
-            push,
-            frozenset(ignore_reverts),
-            pull_tracked_upstream,
-            rewritten_upstream,
-            frozenset(stack),
-            frozenset(protected),
-            command,
-            no_verify,
-        )
-        state.prs = push and prs
-        state.protected_deletes = self.integration_deletion_refs(delete, roots, push_remote)
-        state.check_delete = lambda deletion: self.protect_deletion(deletion, adapter, protection, push_remote)
-        self.refresh_and_push(
-            selection, expected, adapter, state, integration_leases, rebuild_stack, protection, network_plan
-        )
-        if push and state.blocked:
-            raise StackError(
-                f"didn't push {', '.join(state.blocked)}: checked out in another worktree, or stacked on a branch "
-                f"that is"
+                if push and not force
+                else set[str]()
             )
-        shown = self.branch_infos(stacks.restricted(stack), adapter, selection.integrations, show_prs=prs)
-        return SyncResult(state.unpushed, shown)
+            original = self.current_checkout()
+            remotes = {push_remote} | upstream_remotes | root_remotes
+            for name in sorted(remotes, key=lambda name: (name != remote, name)):
+                self.fetch(name, plan=network_plan)
+            # Fetch may reveal a newer fork before the local trunk moves.
+            self.check_sync_trunk_bases(stack, adapter, roots_to_update)
+            if self.move_off_deleted_parents(stack, stacks, adapter, push_remote, selection, expected):
+                roots = {stacks.root(b) for b in stack} | selection.integrations.keys()
+                ordinary_roots = {config["root"] for config in selection.integrations.values()}
+                protected_roots = roots | ordinary_roots
+                destinations = [*stack, *selection.integrations]
+                roots_to_update = self.sync_roots_to_update(selection, roots, remote, only_remote)
+                for name in sorted(self.upstream_remotes(roots_to_update) - remotes):
+                    self.fetch(name, plan=network_plan)
+                if push and not force:
+                    protected = self.protected_sync_destinations(
+                        destinations, protected_roots, push_remote, known_default=known_default
+                    )
+            integration_leases = self.integration_leases(selection, push_remote, force, protected_roots) if push else {}
+            # A group's stacks can be on different roots.
+            self.preflight_integration_worktrees(selection, expected, roots_to_update)
+            self.fast_forward_trunks(sorted(roots_to_update), plan=network_plan)
+
+            state = SyncState(
+                original,
+                stacks,
+                push_remote,
+                delete,
+                latest,
+                push,
+                frozenset(ignore_reverts),
+                pull_tracked_upstream,
+                rewritten_upstream,
+                frozenset(stack),
+                frozenset(protected),
+                command,
+                no_verify,
+            )
+            state.prs = push and prs
+            state.protected_deletes = self.integration_deletion_refs(delete, roots, push_remote)
+            state.check_delete = lambda deletion: self.protect_deletion(deletion, adapter, protection, push_remote)
+            self.refresh_and_push(
+                selection, expected, adapter, state, integration_leases, rebuild_stack, protection, network_plan
+            )
+            if push and state.blocked:
+                raise StackError(
+                    f"didn't push {', '.join(state.blocked)}: checked out in another worktree, or stacked on a branch "
+                    f"that is"
+                )
+            shown = self.branch_infos(
+                stacks.restricted(stack), adapter, selection.integrations, show_prs=prs, plan=plan
+            )
+            return SyncResult(state.unpushed, shown)
+
+        return self.git.run_command(sync_on)
 
     def integration_deletion_refs(
         self, delete: Delete | None, roots: Iterable[str], fallback_remote: str
@@ -3308,8 +3320,13 @@ class StackClient(StackCore):
         says, without restacking anything. ignore_reverts is as for sync; no_verify
         skips the pre-push hook when deleting remote branches.
         Returns every stack, as info() lists them."""
-        with self.git.snapshot(), self.exclusive(), self.writing_checks(), self.git.use_command_plan() as plan:
-            return self.clean_on_plan(plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs)
+        with self.git.snapshot(), self.exclusive(), self.writing_checks():
+            # With its plan executed once (see git_stack.handoff).
+            return self.git.run_command(
+                lambda plan: self.clean_on_plan(
+                    plan, remote, delete, ignore_reverts, allow_shared, no_verify, protection, prs
+                )
+            )
 
     def clean_on_plan(
         self,
@@ -3553,41 +3570,46 @@ class StackClient(StackCore):
     ) -> CleanPreview:
         """Preview trunk moves and removals from refs already in the repository."""
         git = self.git
-        with git.snapshot(), git.use_command_plan() as plan, self.read_only_checks():
-            self.ensure_no_operation_in_progress()
-            stacks = self.stacks()
-            remote = remote or self.default_remote(stacks, stacks)
-            if delete is not None:
-                self.ensure_owned(stacks, stacks, allow_shared, "clean")
-            self.ensure_clean_worktree_for_clean(stacks, delete)
-            self.ensure_ignorable_reverts(ignore_reverts, list(stacks), "any stack")
-            roots = stacks.roots()
-            trunks = {
-                root: upstream
-                for root in roots
-                if (upstream := self.trunk_upstream(root)) is not None and self.fast_forward_target(root, upstream)
-            }
-            summary = "\n".join(
-                [
-                    "Preview uses current local and remote-tracking refs. A fetch can change the result.",
-                    *(f"Would fast-forward {root} to {upstream.name}" for root, upstream in trunks.items()),
-                ]
-            )
-            reason = self.clean_preview_stop_reason(roots)
-            actions: list[CleanAction] = []
-            if reason is None and stacks:
-                self.emit(events.CheckingCleanPreview())
-                adapter = make_adapter(self, remote, fetch=False)
-                if isinstance(adapter, GitHubAdapter):
-                    adapter.command_plan = plan
-                self.ensure_adapter_available(adapter)
-                with git.preview_branch_tips({root: upstream.new for root, upstream in trunks.items()}):
-                    actions, reason = self.preview_clean_removals(
-                        plan, stacks, adapter, remote, delete, ignore_reverts, protection
-                    )
-            if reason is not None:
-                return CleanPreview(summary, [], f"Clean cannot preview removals because {reason}.")
-            return CleanPreview(summary, actions)
+        with git.snapshot(), self.read_only_checks():
+            # With its plan executed once (see git_stack.handoff).
+            def preview_on(plan: Plan) -> CleanPreview:
+                nonlocal remote
+                self.ensure_no_operation_in_progress()
+                stacks = self.stacks()
+                remote = remote or self.default_remote(stacks, stacks)
+                if delete is not None:
+                    self.ensure_owned(stacks, stacks, allow_shared, "clean")
+                self.ensure_clean_worktree_for_clean(stacks, delete)
+                self.ensure_ignorable_reverts(ignore_reverts, list(stacks), "any stack")
+                roots = stacks.roots()
+                trunks = {
+                    root: upstream
+                    for root in roots
+                    if (upstream := self.trunk_upstream(root)) is not None and self.fast_forward_target(root, upstream)
+                }
+                summary = "\n".join(
+                    [
+                        "Preview uses current local and remote-tracking refs. A fetch can change the result.",
+                        *(f"Would fast-forward {root} to {upstream.name}" for root, upstream in trunks.items()),
+                    ]
+                )
+                reason = self.clean_preview_stop_reason(roots)
+                actions: list[CleanAction] = []
+                if reason is None and stacks:
+                    self.emit(events.CheckingCleanPreview())
+                    adapter = make_adapter(self, remote, fetch=False)
+                    if isinstance(adapter, GitHubAdapter):
+                        adapter.command_plan = plan
+                    self.ensure_adapter_available(adapter)
+                    with git.preview_branch_tips({root: upstream.new for root, upstream in trunks.items()}):
+                        actions, reason = self.preview_clean_removals(
+                            plan, stacks, adapter, remote, delete, ignore_reverts, protection
+                        )
+                if reason is not None:
+                    return CleanPreview(summary, [], f"Clean cannot preview removals because {reason}.")
+                return CleanPreview(summary, actions)
+
+            return git.run_command(preview_on)
 
     def clean_preview_stop_reason(self, roots: Sequence[str]) -> str | None:
         if self.settle_waiting():

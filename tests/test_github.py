@@ -6,7 +6,7 @@ import subprocess
 from typing import Any
 
 import pytest
-from git_client.plan import ErrorBoundary, Fetch, Plan
+from git_client.plan import ErrorBoundary, Fetch
 
 from git_stack import events
 from git_stack.adapters import github
@@ -18,7 +18,7 @@ from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
 from tests import fake_gh
 from tests.git_support import GitCall, real_git
-from tests.helpers import FakeGitHub, Repo, install_command
+from tests.helpers import FakeGitHub, Repo, count_executions, install_command, plan_ran
 
 
 def test_github_repo_needs_no_git_process_for_a_configured_url(
@@ -648,21 +648,17 @@ def test_sync_fetches_head_of_merged_pr_whose_branch_was_deleted(
 ) -> None:
     repo.make_stack()
     merge_pr1_after_update_branch(repo, gh)
-    execute = Plan.execute
-    plans: set[Plan] = set()
-
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) and not node.refspecs for node in plan.state().ran):
-            plans.add(plan)
-
-    monkeypatch.setattr(Plan, "execute", record)
+    executed = count_executions(monkeypatch)
     client.sync()
 
-    [plan] = plans
+    [plan] = [
+        plan
+        for plan in dict.fromkeys(executed)
+        if any(isinstance(node, Fetch) and not node.refspecs for node in plan_ran(plan))
+    ]
     assert any(
         isinstance(query, Fetch) and query.refspecs
-        for node in plan.state().ran
+        for node in plan_ran(plan)
         if isinstance(node, ErrorBoundary)
         for query in node.get().ran
     )
