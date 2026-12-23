@@ -9,7 +9,9 @@ from git_client.plan import RevCount, RevParse
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
-from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask
+from git_stack.errors import StackError
+from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, stage
+from git_stack.git import DeferredWrites
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
 from tests.helpers import Repo
@@ -205,3 +207,86 @@ def test_skipping_merged_branches_leaves_what_it_does_one_branch_at_a_time(
     client.git.forget_snapshot()
 
     assert skipped(together=True) == alone == (["pr2", "pr3"], {"pr2": "main", "pr3": "pr2"})
+
+
+def test_a_stage_answers_its_reads_in_one_execution(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.make_stack()
+    git = client.git
+
+    def decide() -> tuple[str, str, bool]:
+        # Each read waits for the one before (config, then refs), so the stage runs in several rounds.
+        return git.tip("pr2"), git.config_get("pr3", "stackParent") or "", git.is_ancestor("pr1", "pr3")
+
+    with git.snapshot(), git.use_command_plan() as plan:
+        executions = 0
+        execute = plan.execute
+
+        def count(*, dry_run: bool = False) -> None:
+            nonlocal executions
+            executions += 1
+            execute(dry_run=dry_run)
+
+        monkeypatch.setattr(plan, "execute", count)
+        result = git.run_step(stage(git, decide))
+
+    assert result == (repo.git("rev-parse", "pr2"), "pr2", True)
+    assert executions == 1
+
+
+def test_a_stage_that_raises_fails_with_its_error(repo: Repo, client: StackClient) -> None:
+    git = client.git
+
+    def decide() -> None:
+        git.tip("main")
+        raise StackError("decided against it")
+
+    with git.snapshot(), git.use_command_plan(), pytest.raises(StackError, match="decided against it"):
+        git.run_step(stage(git, decide))
+
+
+def test_a_read_in_a_stage_that_executes_a_plan_is_refused(repo: Repo, client: StackClient) -> None:
+    git = client.git
+
+    def decide() -> None:
+        git.execute_plan(git.plan())
+
+    with git.use_command_plan(), pytest.raises(AssertionError, match="through its Evidence"):
+        git.run_step(stage(git, decide))
+
+
+def test_deferred_writes_are_read_as_written_and_written_once_given_to_the_plan(
+    repo: Repo, client: StackClient
+) -> None:
+    repo.make_stack()
+    git = client.git
+
+    def decide() -> DeferredWrites:
+        with git.deferring_writes() as writes:
+            git.config_set("pr2", "stackNote", "new")
+            git.config_unset("pr3", "stackParent")
+            seen = (git.config_get("pr2", "stackNote"), git.config_get("pr3", "stackParent"))
+        assert seen == ("new", None)
+        assert git.config_get("pr2", "stackNote") is None
+        return writes
+
+    with git.snapshot(), git.use_command_plan():
+        writes = git.run_step(stage(git, decide))
+        assert repo.git("config", "branch.pr3.stackParent") == "pr2"
+        git.run_step(git.config_writes(writes.required))
+        assert git.config_get("pr2", "stackNote") == "new"
+
+    assert repo.git("config", "branch.pr2.stackNote") == "new"
+    assert repo.git("config", "--default", "", "branch.pr3.stackParent") == ""
+
+
+def test_a_read_that_fails_in_a_stage_raises_where_it_is_read(repo: Repo, client: StackClient) -> None:
+    git = client.git
+
+    def decide() -> tuple[str | None, str]:
+        # merge_base gives None where git fails, as it does outside a plan.
+        return git.merge_base("main", "refs/heads/nonexistent"), git.tip("main")
+
+    with git.snapshot(), git.use_command_plan():
+        assert git.run_step(stage(git, decide)) == (None, repo.git("rev-parse", "main"))

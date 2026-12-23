@@ -36,6 +36,8 @@ PRs, and unavailable checks.
 Sync's paginated GitHub landing and ref-protection queries use the command Plan. Each batch has an error boundary so a failed repository
 check does not poison later checks. Expanding Maps follow the adapter's pagination rules in the
 same query checkpoint. The adapter checks the results before syncing writes or publishing.
+Use bounded `GitHubQueries.select` batches for numbered PR fields and orphan checks.
+Read the draft repository ID and default branch together with their typed query nodes.
 A pull request's retarget or description change is py-git-client's `UpdatePullRequest`
 (`GitHubAdapter.update_pull_requests`), given the pull request as read with `LIVE_PR_FIELDS`
 beside the live protection check, in an error boundary as the push is; a batch's changes GitHub
@@ -94,7 +96,7 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   reached over direct HTTPS. Other remotes, ssh ones included, use
   live HEAD probes for the fetch remote and any separate push destinations.
   Concurrent destination probes isolate Git launches and join before
-  publication. Push batches commit history reads and patch reads for replay
+  publication; push's are nodes of its plan, asked in one round (`destination_check`). Push batches commit history reads and patch reads for replay
   comparisons before adopting upstream rebases. Adoption proceeds parent
   first, choosing the fork from the current refs and reusing the results for
   the exact commit ranges it verifies. A checkout update invalidates batched
@@ -106,7 +108,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   operations. Each branch config write runs in a Plan execution of its own through `WriteConfig`,
   so callers control when each save or recovery record takes effect; `config_set_all` writes several
   in one, in order, stopping at the first that fails, for records that take effect together (push's
-  pulled tips). Info batches
+  pulled tips). A step that decides what to write (`evidence.stage`) writes nothing: inside
+  `deferring_writes` the writes are kept, and read back as if made, for the `Map` acting on the
+  decision to add as `config_writes` nodes. Info batches
   fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
   `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
   for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
@@ -114,7 +118,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   pull run Git operations through Plan nodes, including reads outside the batched
   merge checks. The snapshot owns the library's cache for Git metadata queries. Per-command
   reference caches live in `GitClient`. git-stack starts no threads of its own for
-  overlapping work: that's for nodes of the command's plan (docs/plan-port.md).
+  overlapping work: that's for nodes of the command's plan (docs/plan-port.md). Push's code runs
+  on a thread of its own (`GitClient.run_command`, `git_stack/handoff.py`), which never runs beside
+  the plan's: it hands its nodes to the one execution of its plan and waits for them.
   GitClient uses py-git-client's descriptor isolation for every launch, including
   branch-status workers, integration pushes, snapshots and temporary patch readers.
 - Sync fast-forwards an upstream with unseen merges before restacking when
@@ -210,6 +216,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   fails fails only the checks waiting for it (a plan runs the rest), which run once more without the
   Evidence, so the error is the one they raise alone. A check is the
   same function of the same reads, so what it decides doesn't change, only the processes it starts.
+  `stage` runs a step of a command the same way, a function that only reads, as a node of the
+  command's plan, its result read by a `Map` that acts on it once; `GitClient.run_step` executes one
+  (docs/plan-port.md, phase D), and `execute_plan` refuses to run the command's plan from inside one.
   `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
   the first is synced, using an error boundary on the Plan that holds fetch and publication.
   The boundary keeps batched read failures local so the existing fallback still runs; a branch is judged against the commits it has then: one whose parent took

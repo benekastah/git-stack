@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from functools import partial
 
 import pytest
+from git_client import ConfigSet
 from git_client.client import write_config_changes
 from git_client.plan import config as plan_config
 
@@ -337,6 +338,27 @@ def test_config_write_gives_up_once_config_stays_locked(
 
     with pytest.raises(StackError, match="could not lock config file"):
         client.branch("pr1")
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_a_step_gives_up_on_an_optional_write_once_config_stays_locked(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, optional: bool
+) -> None:
+    """A cache's write (the remote's default branches) doesn't fail the command."""
+    monkeypatch.setattr(plan_config, "write_config_changes", partial(write_config_changes, wait=0))
+    repo.git("config", "core.configLockTimeout", "0")
+    (repo.path / ".git" / "config.lock").touch()
+    git = client.git
+
+    with git.use_command_plan():
+        node = git.config_writes([ConfigSet("remote.origin.stackDefaultBranchCache", "{}")], optional=optional)
+        if optional:
+            git.run_step(node)
+        else:
+            with pytest.raises(StackError, match="could not lock config file"):
+                git.run_step(node)
+
+    assert repo.git("config", "--default", "", "remote.origin.stackDefaultBranchCache") == ""
 
 
 def test_info_writes_nothing_to_git_config(repo: Repo, client: StackClient) -> None:

@@ -420,6 +420,14 @@ class FakeGitHub:
         """The gh commands run so far that start with prefix."""
         return [call for call in self.load()["calls"] if call[: len(prefix)] == list(prefix)]
 
+    def mutations(self) -> list[list[str]]:
+        """The recorded GraphQL mutation calls, with queries recorded separately from them."""
+        return [
+            call
+            for call in self.calls("api", "graphql")
+            if "--input" in call and not any(arg.startswith("query=") for arg in call)
+        ]
+
     def edited(self) -> list[int]:
         """The pull requests changed so far (their base or description), in order."""
         return list(self.load().get("edited", []))

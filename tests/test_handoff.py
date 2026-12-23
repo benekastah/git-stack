@@ -1,0 +1,310 @@
+"""git_stack.handoff: a command's code, its plan executed once."""
+
+import _thread
+import signal
+import threading
+import time
+from collections.abc import Callable, Iterator
+
+import pytest
+from git_client import Git, Revisions
+from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse
+
+from git_stack.handoff import ROUND_REFUSAL, HandOff
+from tests.helpers import Repo
+
+
+@pytest.fixture
+def sigint_raises() -> Iterator[Callable[[type[BaseException]], None]]:
+    """Make a SIGINT (which _thread.interrupt_main sends) raise what the test says, so the interrupt tests
+    test something where they run with SIGINT ignored (under nohup, in a background job)."""
+    previous = signal.getsignal(signal.SIGINT)
+
+    def raising(stop: type[BaseException]) -> None:
+        def handler(signum: int, frame: object) -> None:
+            del signum, frame
+            raise stop
+
+        signal.signal(signal.SIGINT, handler)
+
+    yield raising
+    signal.signal(signal.SIGINT, previous)
+
+
+def counting_executions(monkeypatch: pytest.MonkeyPatch) -> list[Plan]:
+    """The plans executed for real outside another's execution (a boundary's body runs inside one)."""
+    executed: list[Plan] = []
+    depth = threading.local()
+    execute = Plan.execute
+
+    def count(plan: Plan, *, dry_run: bool = False) -> None:
+        if not dry_run and not getattr(depth, "value", 0):
+            executed.append(plan)
+        depth.value = getattr(depth, "value", 0) + 1
+        try:
+            execute(plan, dry_run=dry_run)
+        finally:
+            depth.value -= 1
+
+    monkeypatch.setattr(Plan, "execute", count)
+    return executed
+
+
+def test_a_command_executing_its_plan_in_checkpoints_executes_one_plan_once(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = Git(repo.path)
+    hand_off = HandOff(git)
+    executed = counting_executions(monkeypatch)
+
+    def command(plan: Plan) -> tuple[str | None, str | None]:
+        first = plan.add(RevParse("main"))
+        plan.execute()
+        # The second read is asked once the first has answered, as a checkpoint would.
+        second = plan.add(RevParse(first.get() or ""))
+        plan.execute()
+        return first.get(), second.get()
+
+    tip = repo.git("rev-parse", "main")
+    assert hand_off.run(command) == (tip, tip)
+    assert executed == [hand_off.plan]
+
+
+def test_a_failed_read_raises_where_the_command_executes_as_a_plan_would(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+    handled: list[bool] = []
+
+    def command(plan: Plan) -> None:
+        # A failure a handler takes isn't raised, as Plan.execute doesn't raise it either.
+        tolerated = plan.add(RevCount(Revisions("refs/heads/nonexistent")).on_failure(lambda _: True))
+        plan.execute()
+        handled.append(tolerated.error is not None)
+        plan.add(RevCount(Revisions("refs/heads/nonexistent")))
+        plan.execute()
+
+    with pytest.raises(ExecutionException):
+        hand_off.run(command)
+    assert handled == [True]
+
+
+def test_what_the_command_raises_is_raised_by_run(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> None:
+        plan.add(RevParse("main"))
+        plan.execute()
+        raise ValueError("decided against it")
+
+    with pytest.raises(ValueError, match="decided against it"):
+        hand_off.run(command)
+
+
+def test_an_interrupted_execution_lets_the_command_unwind_first(repo: Repo) -> None:
+    """A Ctrl-C reaches the plan's thread: the command raises it where it waits, and what it runs as it
+    unwinds runs in a plan of its own."""
+    hand_off = HandOff(Git(repo.path))
+    unwound: list[tuple[str | None, bool]] = []
+    plan_thread = threading.current_thread()
+
+    def interrupt() -> None:
+        assert threading.current_thread() is plan_thread
+        raise KeyboardInterrupt
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(interrupt))
+            plan.execute()
+        finally:
+            recovery = plan.add(RevParse("main"))
+            plan.execute()
+            unwound.append((recovery.get(), threading.current_thread() is plan_thread))
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert unwound == [(repo.git("rev-parse", "main"), False)]
+
+
+def test_reads_after_a_dry_run_all_run(repo: Repo) -> None:
+    """A dry run's nodes are freed once it's done; a node made after them is still a new one."""
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> list[str | None]:
+        found: list[str | None] = []
+        for _ in range(50):
+            plan.add(RevParse("main"))
+            plan.execute(dry_run=True)
+            read = plan.add(RevParse("main"))
+            plan.execute()
+            found.append(read.get())
+        return found
+
+    assert hand_off.run(command) == [repo.git("rev-parse", "main")] * 50
+
+
+def test_a_node_reading_an_earlier_rounds_node_is_refused_where_it_is_added(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> None:
+        first = plan.add(RevParse("main"))
+        plan.execute()
+        plan.add(Map(lambda tip: tip, first))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="only nodes of its own round"):
+        hand_off.run(command)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_the_command_finishes_unwinding_before_run_raises_even_if_interrupted_again(
+    repo: Repo, stop: type[BaseException], sigint_raises: Callable[[type[BaseException]], None]
+) -> None:
+    """A second Ctrl-C (or exit) while the command unwinds, still holding the lock, doesn't leave it running."""
+    sigint_raises(stop)
+    hand_off = HandOff(Git(repo.path))
+    unwound = threading.Event()
+
+    def stopping() -> None:
+        raise stop
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        finally:
+            _thread.interrupt_main()
+            time.sleep(0.2)
+            unwound.set()
+
+    with pytest.raises(stop):
+        hand_off.run(command)
+    assert unwound.is_set()
+
+
+def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(
+    repo: Repo, sigint_raises: Callable[[type[BaseException]], None]
+) -> None:
+    sigint_raises(KeyboardInterrupt)
+    hand_off = HandOff(Git(repo.path))
+    reached: list[str] = []
+
+    def command(plan: Plan) -> None:
+        # The plan's thread waits for the command's first nodes when the Ctrl-C reaches it.
+        _thread.interrupt_main()
+        time.sleep(0.2)
+        try:
+            plan.add(RevParse("main"))
+            plan.execute()
+        except KeyboardInterrupt:
+            reached.append("interrupted")
+            raise
+        reached.append("went on")
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert reached == ["interrupted"]
+
+
+@pytest.mark.parametrize("through", ["map", "input", "expansion"])
+def test_a_node_reading_an_earlier_rounds_node_at_any_depth_is_refused(repo: Repo, through: str) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> None:
+        first = RevParse("main")
+        if through == "input":
+            # The earlier round ran it as a Map's input, never added itself.
+            plan.add(Map(lambda tip: tip, first))
+        elif through == "expansion":
+            # The earlier round's Map added it.
+            plan.add(Map(lambda: first, adds_writes=True))
+        else:
+            plan.add(first)
+        plan.execute()
+        # Read through a Map of this round.
+        plan.add(Map(lambda tip: tip, Map(lambda tip: tip, first)))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="only nodes of its own round") as refused:
+        hand_off.run(command)
+    # From py-git-client's refusal, which says where it was.
+    assert isinstance(refused.value.__cause__, PlanError)
+    assert ROUND_REFUSAL in str(refused.value.__cause__)
+
+
+def test_a_node_an_earlier_round_ran_is_not_added_again(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> str | None:
+        first = RevParse("main")
+        plan.add(Map(lambda tip: tip, first))
+        plan.execute()
+        # As a plan takes a node it has, whether it was added or read.
+        plan.add(first)
+        plan.execute()
+        return first.get()
+
+    assert hand_off.run(command) == repo.git("rev-parse", "main")
+
+
+def test_a_second_interrupt_while_the_command_is_told_to_stop_still_waits_for_it(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hand_off = HandOff(Git(repo.path))
+    unwound = threading.Event()
+    put = hand_off._to_command.put  # pyright: ignore[reportPrivateUsage] -- where the second interrupt lands
+    interrupted = False
+
+    def interrupted_once(item: object) -> None:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise KeyboardInterrupt
+        put(item)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(hand_off._to_command, "put", interrupted_once)  # pyright: ignore[reportPrivateUsage]
+
+    def stopping() -> None:
+        raise KeyboardInterrupt
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        finally:
+            time.sleep(0.2)
+            unwound.set()
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert interrupted and unwound.is_set()
+
+
+def test_another_plan_error_is_raised_as_it_is(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def misused() -> None:
+        raise PlanError("misused otherwise")
+
+    def command(plan: Plan) -> None:
+        plan.add(Map(misused))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="misused otherwise") as raised:
+        hand_off.run(command)
+    assert "own round" not in str(raised.value)
+
+
+def test_what_stopped_the_execution_is_raised_whatever_the_command_raises_as_it_unwinds(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def stopping() -> None:
+        raise KeyboardInterrupt
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        except KeyboardInterrupt:
+            raise PlanError("unrelated, while unwinding") from None
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)

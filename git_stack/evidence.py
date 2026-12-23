@@ -26,7 +26,7 @@ import functools
 from collections.abc import Callable, Hashable, Sequence
 from typing import Any, Protocol, cast
 
-from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan
+from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanState, WithGit
 
 from git_stack.performance import record_phase
 
@@ -54,22 +54,28 @@ class Client(Protocol):
 
 
 class Evidence:
-    def __init__(self, new_plan: Callable[[], Plan]) -> None:
+    def __init__(self, new_plan: Callable[[], Plan] | None = None, *, in_boundary: bool = False) -> None:
+        # Where ask executes the checks, when it isn't given a plan.
         self.new_plan = new_plan
+        # Whether its reads are asked in an ErrorBoundary (a stage's), which takes another client's
+        # reads too (WithGit), where a check's are a Map's inputs, which are nodes.
+        self.in_boundary = in_boundary
         self.answers: dict[Hashable, Any] = {}
         # The reads the check that is running wants, in order, each a node of its own and how its
         # result becomes the answer. Two checks wanting one read make equal nodes, which the plan
         # answers with one git, so no node is shared between checks, or carried into another plan.
-        self._wanted: dict[Hashable, tuple[Node[Any], Callable[[Any], Any]]] = {}
+        self._wanted: dict[Hashable, tuple[Node[Any] | WithGit, Callable[[Any], Any]]] = {}
         # Set once a Plan failed: every read is then asked as it always was, one at a time, which
         # raises the same errors as without an Evidence.
         self.disabled = False
 
-    def read[T](self, key: Hashable, node: Callable[[], Node[Any]], convert: Callable[[Any], T]) -> T:
+    def read[T](self, key: Hashable, node: Callable[[], Node[Any] | WithGit], convert: Callable[[Any], T]) -> T:
         """The answer to a read, if it's been asked; else note it, and stop the check."""
         if key in self.answers:
-            answer: T = self.answers[key]
-            return answer
+            answer = self.answers[key]
+            if isinstance(answer, Raised):
+                raise answer.error
+            return cast("T", answer)
         self._want(key, node, convert)
         raise NeedsEvidence
 
@@ -83,13 +89,16 @@ class Evidence:
                 missing = True
         if missing:
             raise NeedsEvidence
-        return [self.answers[key] for key, _, _ in reads]
+        answers = [self.answers[key] for key, _, _ in reads]
+        if raised := next((answer for answer in answers if isinstance(answer, Raised)), None):
+            raise raised.error
+        return answers
 
-    def _want(self, key: Hashable, node: Callable[[], Node[Any]], convert: Callable[[Any], Any]) -> None:
+    def _want(self, key: Hashable, node: Callable[[], Node[Any] | WithGit], convert: Callable[[Any], Any]) -> None:
         if key not in self._wanted:
             self._wanted[key] = (node(), convert)
 
-    def take(self) -> list[tuple[Hashable, Node[Any], Callable[[Any], Any]]]:
+    def take(self) -> list[tuple[Hashable, Node[Any] | WithGit, Callable[[Any], Any]]]:
         """The reads the check that just stopped wanted, to be added to the plan."""
         wanted, self._wanted = self._wanted, {}
         return [(key, *read) for key, read in wanted.items()]
@@ -121,7 +130,7 @@ def _check_nodes[K, T](
             wanted = evidence.take()
             return Map(
                 functools.partial(resume, check, [(key, convert) for key, _, convert in wanted]),
-                *(node for _, node, _ in wanted),
+                *(cast("Node[Any]", node) for _, node, _ in wanted),
             )
         except Exception as error:  # noqa: BLE001 -- raised again, where it did before, by the caller's own run
             return Failed(error)
@@ -151,6 +160,7 @@ def ask[K, T](
     error then."""
     with record_phase("plan", "evidence.execute"):
         if plan is None:
+            assert evidence.new_plan is not None, "ask without a plan needs an Evidence that makes one"
             plan = evidence.new_plan()
             nodes = add_checks(plan, evidence, client, checks)
             try:
@@ -178,3 +188,50 @@ def ask[K, T](
             except Exception:  # noqa: BLE001, S112 -- as above
                 continue
     return results
+
+
+class Raised:
+    """A stage's answer to a read that failed: reading it raises the error, as the read alone would."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+
+def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> Node[T]:
+    """A step of a command as a node of its plan (docs/plan-port.md, phase D): `decide`, a function
+    that only reads (through `GitClient`, so through the Evidence), run as a check is, again after
+    each round of the reads it wants, till it returns. Its result is the node's, and an error it
+    raises fails the node. It runs once `inputs` are done (the writes before it).
+
+    A round's reads are in an ErrorBoundary of their own, where they're batched together: one that
+    fails is an answer that raises its error where `decide` reads it, which `decide` may handle as
+    it would outside a plan. Being run again, `decide` must change nothing: what it decides is acted
+    on by a `Map` reading its result, which runs once (events, the command's state, the writes it
+    adds)."""
+    evidence = Evidence(in_boundary=True)
+
+    def run() -> T | Node[T]:
+        client.evidence = evidence
+        try:
+            with record_phase("callback", "stage.decide"):
+                return decide()
+        except NeedsEvidence:
+            wanted = evidence.take()
+            boundary = ErrorBoundary(node for _, node, _ in wanted)
+            return cast("Node[T]", Map(functools.partial(resume, wanted), boundary, adds_writes=True))
+        finally:
+            client.evidence = None
+
+    def resume(
+        wanted: list[tuple[Hashable, Node[Any] | WithGit, Callable[[Any], Any]]], state: PlanState
+    ) -> T | Node[T]:
+        for key, node, convert in wanted:
+            read = node if isinstance(node, Node) else cast("Node[Any]", node.nodes[0])
+            if (error := state.failed.get(read)) is not None:
+                evidence.answers[key] = Raised(error)
+            elif read.done:
+                evidence.answers[key] = convert(read.get())
+            # A read the boundary didn't reach, after one that failed, is wanted again.
+        return run()
+
+    return cast("Node[T]", Map(lambda *_: run(), *inputs, adds_writes=True))

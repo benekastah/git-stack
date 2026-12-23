@@ -2,8 +2,10 @@
 
 import json
 import pathlib
+import re
 import shlex
 import sys
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
@@ -11,8 +13,10 @@ from typing import Any
 import pytest
 from git_client import ConfigSet, ConfigUnset, PushDestination, PushRef, PushStatus, Revisions
 from git_client import PushResult as GitPushResult
+from git_client.plan import Plan
 
 from git_stack import events
+from git_stack.adapters.git import GitAdapter
 from git_stack.errors import StackError
 from git_stack.git import GIT_VARIABLE, GitClient, split_command
 from git_stack.git_command import ProcessEnv
@@ -886,6 +890,33 @@ def test_push_takes_a_rebase_from_the_remote(repo: Repo, client: StackClient) ->
     assert repo.config("pr1", "stackBase") == repo.git("rev-parse", "origin/main")
 
 
+def test_push_classifies_and_reads_its_upstream_rebases_in_one_execution(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edit_near_on_main_then_rebase_on_forge(repo, client)
+    repo.git("fetch", "--quiet")
+    git = client.git
+    with git.snapshot(), git.use_command_plan() as plan:
+        stacks = client.stacks()
+        executions = 0
+        execute = plan.execute
+
+        def count(*, dry_run: bool = False) -> None:
+            nonlocal executions
+            executions += 1
+            execute(dry_run=dry_run)
+
+        monkeypatch.setattr(plan, "execute", count)
+        remaining, checks = git.run_step(
+            client.push_classification(["pr1"], stacks, GitAdapter(client), "origin", force=False)
+        )
+
+    assert remaining == ["pr1"]
+    # The merge state, the histories, and the replay they lead to.
+    assert checks is not None and list(checks.replays.values()) == [True]
+    assert executions == 1
+
+
 def test_push_prefetch_uses_the_newer_local_parent_when_the_remote_parent_is_behind(
     repo: Repo, client: StackClient
 ) -> None:
@@ -1285,7 +1316,7 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
 
     def publish(*args: Any, **kwargs: Any) -> bool:
         assert not gh.edited()
-        assert not any("--input" in call for call in gh.calls("api", "graphql"))
+        assert not gh.mutations()
         succeeded = push(*args, **kwargs)
         if succeeded and queued:
             state = gh.load()
@@ -1301,7 +1332,7 @@ def test_push_batches_retargets_after_publishing_their_new_bases(
         client.push(work_branches, prs=True)
 
     assert [repo.remote_subject(f"base-{i}") for i in (1, 2)] == ["base 1", "base 2"]
-    batches = [call for call in gh.calls("api", "graphql") if "--input" in call]
+    batches = gh.mutations()
     retargeted = [event for event in emitted if isinstance(event, events.PullRequestRetargeted)]
     bases = [pr["baseRefName"] for pr in gh.load()["prs"]]
     if queued:
@@ -1536,9 +1567,11 @@ def test_nine_changed_refs_fit_one_protection_query(repo: Repo, gh: FakeGitHub) 
 
     repo.stack("push")
 
-    checks = [call for call in gh.calls("api", "graphql") if any("ref0:" in arg for arg in call)]
+    checks = [call for call in gh.calls("api", "graphql") if any("associatedPullRequests" in arg for arg in call)]
     assert len(checks) == 1
-    assert sum(arg.startswith("ref") and "=" in arg for arg in checks[0]) == 18
+    # Each branch's head ref and its name as a base.
+    refs = [arg.partition("=")[2] for arg in checks[0] if re.fullmatch(r"q\d+=.*", arg)]
+    assert sorted(refs) == sorted([*branches, *(f"refs/heads/{branch}" for branch in branches)])
     assert all(repo.remote_subject(branch) == "update branch" for branch in branches)
 
 
@@ -1620,3 +1653,54 @@ def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_th
     assert result.stdout.count("HOOK-STDOUT") == 1
     assert "refs/heads" not in result.stdout
     assert "pr3 -> pr3 (stale info)" in result.stderr
+
+
+def test_push_executes_its_plan_once(
+    repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Phase D (docs/plan-port.md): push executes its plan once.
+    repo.make_stack()
+    client.push(prs=True)
+    repo.git("switch", "--quiet", "pr2")
+    repo.git("commit", "--quiet", "--amend", "-m", "pr2 amended")
+    client.restack()
+    executions = 0
+    # An error boundary's body is a plan of its own, run within the execution around it, in its thread.
+    depth = threading.local()
+    execute = Plan.execute
+
+    def count(plan: Plan, *, dry_run: bool = False) -> None:
+        nonlocal executions
+        executions += not dry_run and not getattr(depth, "value", 0)
+        depth.value = getattr(depth, "value", 0) + 1
+        try:
+            execute(plan, dry_run=dry_run)
+        finally:
+            depth.value -= 1
+
+    monkeypatch.setattr(Plan, "execute", count)
+
+    client.push(prs=True)
+
+    assert repo.remote_subject("pr2") == "pr2 amended"
+    assert executions == 1
+
+
+def test_push_records_a_restack_finished_by_hand_before_pushing(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("switch", "--quiet", "pr1")
+    repo.commit("b", "pr1 change\n", "pr1 touches b")
+    with pytest.raises(StackError, match="restacking pr2 stopped on a conflict"):
+        client.restack()
+    repo.write("b", "resolved\n")
+    repo.git("add", "b")
+    repo.git("rebase", "--continue")
+    # Recorded by the next command, push here (see settle).
+    assert repo.git("config", "branch.pr2.stackBase") != repo.git("rev-parse", "pr1")
+
+    pushed = client.push()
+
+    assert pushed.pushed == ["pr1", "pr2", "pr3"]
+    assert repo.git("config", "branch.pr2.stackBase") == repo.git("rev-parse", "pr1")
+    assert repo.git("rev-parse", "origin/pr2") == repo.git("rev-parse", "pr2")
