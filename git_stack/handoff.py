@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, cast, override
 
 from git_client import Git
-from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanState, WithGit
+from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanError, PlanState, WithGit
 
 # How often a waiting thread wakes to let a Ctrl-C through: on Windows, a lock's wait isn't
 # interrupted by one.
@@ -52,6 +52,11 @@ class _Stopped:
     error: BaseException
 
 
+def _nodes_of(node: Node[object] | WithGit) -> list[Node[object]]:
+    """node, or the nodes of a WithGit."""
+    return [node] if isinstance(node, Node) else [each for held in node.nodes for each in _nodes_of(held)]
+
+
 def _wait[T](channel: queue.Queue[T]) -> T:
     while True:
         try:
@@ -62,21 +67,35 @@ def _wait[T](channel: queue.Queue[T]) -> T:
 
 class HandedOffPlan(Plan):
     """The plan a command handed off is given: `add` keeps a node for the execution, and `execute`
-    hands what it kept to the execution and waits for it to have run, raising as `Plan.execute`
-    would; a dry run is a plan of its own. It's never executed itself; its nodes belong to the
-    execution's plan."""
+    hands what it kept to the execution and waits for it to have run, raising ExecutionException
+    where one failed, as `Plan.execute` does; a dry run is a plan of its own. It's never executed
+    itself; its nodes belong to the execution's plan.
+
+    Each execution is a round of its own, in an ErrorBoundary: a node reads only nodes of its own
+    round (a node belongs to one plan, here the round's body), and `add` refuses one that reads a
+    node an earlier round, or a dry run, ran (carry its answer as `Value(node.get())`, as from one plan to the
+    next). A round stops at its first failure, as a boundary's body does, so a read after it in
+    the same round doesn't run, where Plan.execute would run it."""
 
     def __init__(self, git: Git, hand_off: HandOff) -> None:
         super().__init__(git)
         self._hand_off = hand_off
         self._pending: list[Node[object] | WithGit] = []
-        self._added: set[int] = set()
+        # Every node added, kept (not only its id, which a freed node's successor may be given), and
+        # those an earlier round ran.
+        self._added: dict[int, Node[object] | WithGit] = {}
+        self._earlier: dict[int, Node[object]] = {}
 
     @override
     def add[N: Node[object] | WithGit](self, node: N) -> N:  # pyright: ignore[reportIncompatibleMethodOverride]
         # As a plan does, a node already in it isn't added again.
         if id(node) not in self._added:
-            self._added.add(id(node))
+            for each in _nodes_of(node):
+                if any(id(read) in self._earlier for read in each.inputs()):
+                    raise PlanError(
+                        f"{each!r} reads a node an earlier checkpoint ran: give it Value(node.get()) instead"
+                    )
+            self._added[id(node)] = node
             self._pending.append(node)
         return node
 
@@ -85,6 +104,8 @@ class HandedOffPlan(Plan):
         nodes, self._pending = tuple(self._pending), []
         if not nodes:
             return
+        # A dry run's nodes belong to a plan of their own, so they're earlier too.
+        self._earlier.update((id(each), each) for node in nodes for each in _nodes_of(node))
         if dry_run:
             # Dry runs come before a plan's real one, and a boundary (an Effect) doesn't run in one: the
             # nodes to dry-run (a preview's) are a plan of their own, dry-run once, in this thread.
@@ -134,9 +155,10 @@ class HandOff:
         try:
             self.plan.execute()
         except BaseException as error:
+            # Once the command has finished, what stopped the execution (a late Ctrl-C) is raised too.
             if finished is None:
                 self._stop(error)
-                raise
+            raise
         assert finished is not None
         if finished.error is not None:
             raise finished.error
@@ -173,10 +195,16 @@ class HandOff:
             raise ExecutionException(first, [first], state)
 
     def _stop(self, error: BaseException) -> None:
-        """The execution stopped: let the command unwind, as it would have, and wait for it."""
+        """The execution stopped: let the command unwind, as it would have, and wait for it, through
+        another Ctrl-C too: the command holds the repository's lock and snapshot (StackCore.exclusive)
+        till it's done, so they're released only after it. Its git, run as it unwinds, gets a Ctrl-C
+        as a terminal's process group does."""
         self._stopped = error
         self._to_command.put(_Stopped(error))
         thread = self._command_thread
         assert thread is not None
         while thread.is_alive():
-            thread.join(WAKE_SECONDS)
+            try:
+                thread.join(WAKE_SECONDS)
+            except KeyboardInterrupt, SystemExit:
+                continue

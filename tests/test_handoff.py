@@ -1,10 +1,12 @@
 """git_stack.handoff: a command's code, its plan executed once."""
 
+import _thread
 import threading
+import time
 
 import pytest
 from git_client import Git, Revisions
-from git_client.plan import ExecutionException, Map, Plan, RevCount, RevParse
+from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse
 
 from git_stack.handoff import HandOff
 from tests.helpers import Repo
@@ -101,3 +103,58 @@ def test_an_interrupted_execution_lets_the_command_unwind_first(repo: Repo) -> N
     with pytest.raises(KeyboardInterrupt):
         hand_off.run(command)
     assert unwound == [(repo.git("rev-parse", "main"), False)]
+
+
+def test_reads_after_a_dry_run_all_run(repo: Repo) -> None:
+    """A dry run's nodes are freed once it's done; a node made after them is still a new one."""
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> list[str | None]:
+        found: list[str | None] = []
+        for _ in range(50):
+            plan.add(RevParse("main"))
+            plan.execute(dry_run=True)
+            read = plan.add(RevParse("main"))
+            plan.execute()
+            found.append(read.get())
+        return found
+
+    assert hand_off.run(command) == [repo.git("rev-parse", "main")] * 50
+
+
+def test_a_node_reading_an_earlier_rounds_node_is_refused_where_it_is_added(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def command(plan: Plan) -> None:
+        first = plan.add(RevParse("main"))
+        plan.execute()
+        plan.add(Map(lambda tip: tip, first))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="an earlier checkpoint"):
+        hand_off.run(command)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_the_command_finishes_unwinding_before_run_raises_even_if_interrupted_again(
+    repo: Repo, stop: type[BaseException]
+) -> None:
+    """A second Ctrl-C while the command unwinds (still holding the lock) doesn't leave it running."""
+    hand_off = HandOff(Git(repo.path))
+    unwound = threading.Event()
+
+    def stopping() -> None:
+        raise stop
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        finally:
+            _thread.interrupt_main()
+            time.sleep(0.2)
+            unwound.set()
+
+    with pytest.raises(stop):
+        hand_off.run(command)
+    assert unwound.is_set()

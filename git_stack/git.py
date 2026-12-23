@@ -441,8 +441,8 @@ class GitClient:
 
     def run_step[T](self, node: Node[T]) -> T:
         """A step of the command (see evidence.stage), added to its plan and executed: its result, or
-        its error raised. Each is an execution of the plan of its own, until phase D's last step puts
-        a command's steps in one (docs/plan-port.md)."""
+        its error raised. Under run_command (push's), that's a round of the plan's one execution;
+        elsewhere, an execution of the command's plan (docs/plan-port.md, phase D)."""
         plan = self.plan()
         plan.add(node)
         self.execute_plan(plan)
