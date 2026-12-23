@@ -158,3 +158,24 @@ def test_the_command_finishes_unwinding_before_run_raises_even_if_interrupted_ag
     with pytest.raises(stop):
         hand_off.run(command)
     assert unwound.is_set()
+
+
+def test_an_interrupt_while_the_command_runs_is_raised_where_it_next_executes(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+    reached: list[str] = []
+
+    def command(plan: Plan) -> None:
+        # The plan's thread waits for the command's first nodes when the Ctrl-C reaches it.
+        _thread.interrupt_main()
+        time.sleep(0.2)
+        try:
+            plan.add(RevParse("main"))
+            plan.execute()
+        except KeyboardInterrupt:
+            reached.append("interrupted")
+            raise
+        reached.append("went on")
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert reached == ["interrupted"]

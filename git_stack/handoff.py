@@ -151,12 +151,13 @@ class HandOff:
         thread = self._command_thread = threading.Thread(
             target=contextvars.copy_context().run, args=(self._command, command), name="git-stack command", daemon=True
         )
-        thread.start()
         try:
+            # In the try, so a Ctrl-C as soon as the command starts stops it too.
+            thread.start()
             self.plan.execute()
         except BaseException as error:
             # Once the command has finished, what stopped the execution (a late Ctrl-C) is raised too.
-            if finished is None:
+            if finished is None and thread.is_alive():
                 self._stop(error)
             raise
         assert finished is not None
