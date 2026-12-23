@@ -108,7 +108,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   operations. Each branch config write runs in a Plan execution of its own through `WriteConfig`,
   so callers control when each save or recovery record takes effect; `config_set_all` writes several
   in one, in order, stopping at the first that fails, for records that take effect together (push's
-  pulled tips). Info batches
+  pulled tips). A step that decides what to write (`evidence.stage`) writes nothing: inside
+  `deferring_writes` the writes are kept, and read back as if made, for the `Map` acting on the
+  decision to add as `config_writes` nodes. Info batches
   fallback line counts for all selected branches in one `git diff-tree --stdin` invocation.
   `git_stack/git_command.py` selects `$GIT_STACK_GIT` or Git on PATH
   for each invocation. Git-stack never uses libgit2 (pygit2) itself: every read and
@@ -212,6 +214,9 @@ which maintainers can modify, and closing orphaned drafts is `ClosePullRequest` 
   fails fails only the checks waiting for it (a plan runs the rest), which run once more without the
   Evidence, so the error is the one they raise alone. A check is the
   same function of the same reads, so what it decides doesn't change, only the processes it starts.
+  `stage` runs a step of a command the same way, a function that only reads, as a node of the
+  command's plan, its result read by a `Map` that acts on it once; `GitClient.run_step` executes one
+  (docs/plan-port.md, phase D), and `execute_plan` refuses to run the command's plan from inside one.
   `sync` (`StackClient.classify`) asks the adapter whether every branch has landed in its parent before
   the first is synced, using an error boundary on the Plan that holds fetch and publication.
   The boundary keeps batched read failures local so the existing fallback still runs; a branch is judged against the commits it has then: one whose parent took

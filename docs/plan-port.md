@@ -372,8 +372,10 @@ and about a dozen GitHub reads still run `gh` directly, outside any plan (`repos
 `pull_request_fields`, the paginated lookups). Each step is a commit of its own, its tests unchanged
 but for process-count pins, which go down; a new test counts push's executions (patching
 `Plan.execute`), its number lowered with each step, ending at one
-(`test_push_executes_its_plan_a_bounded_number_of_times`). It counts 30 after step 1: the GitHub
-reads that joined the plan there are checkpoints of their own until the later steps fold them in.
+(`test_push_executes_its_plan_a_bounded_number_of_times`). It counts the executions a plan of
+push's own starts, not the plans of the error boundaries' bodies, each of which runs once within
+the execution around it (which py-git-client allows): 19 after step 1, whose GitHub reads are
+checkpoints of their own until the later steps fold them in, and 18 after step 2.
 
 1. **GitHub reads as nodes.** The numbered PR field reads, draft-creation repository metadata,
    and orphan rebuild checks now use typed nodes. The viewer and dependent-PR selections share a
@@ -385,9 +387,13 @@ reads that joined the plan there are checkpoints of their own until the later st
    following `protect_ref_pages`. A refused selection fails the request, so the current
    `update_stack_sections` retry without `STACK_FIELDS` runs in a separate error boundary. It becomes
    an expanding `Map` when that checkpoint is folded into the single execution.
-2. **The command's first reads in one round.** `operation_in_progress`, the ref snapshot and branch
-   config as nodes added up front; the selection, ownership and `settle_all` decisions in a `Map`.
-   Settling a finished restack writes config, so that `Map` adds the writes (`adds_writes`).
+2. **The command's first reads in one round.** Done for push (`StackClient.push_start`): a
+   *stage* (`evidence.stage`) is a function that only reads, run through an `Evidence` as a check
+   is, again after each round of the reads it wants, as a node of the command's plan. The
+   operation check, the snapshot and the branch config, and the selection, ownership and
+   settlement decisions, are one; settling writes config, which it defers (`deferring_writes`), so
+   a `Map` (`adds_writes`) adds the writes as nodes (`config_writes`), and a second stage after them
+   reads the selection again. Each later step is stages and the `Map`s acting on them, the same way.
 3. **Destination checks.** The default-branch probe as an `LsRemote` node and its cache write as a
    `WriteConfig` node, the decision a `Map` (`ensure_sync_destination`, `protected_push_defaults`).
    The probes' thread goes with it.

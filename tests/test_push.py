@@ -1636,16 +1636,42 @@ def test_push_executes_its_plan_a_bounded_number_of_times(
     repo.git("commit", "--quiet", "--amend", "-m", "pr2 amended")
     client.restack()
     executions = 0
+    depth = 0
     execute = Plan.execute
 
     def count(plan: Plan, *, dry_run: bool = False) -> None:
-        nonlocal executions
-        executions += not dry_run
-        execute(plan, dry_run=dry_run)
+        # An error boundary's body is a plan of its own, run within the execution around it.
+        nonlocal executions, depth
+        executions += not dry_run and not depth
+        depth += 1
+        try:
+            execute(plan, dry_run=dry_run)
+        finally:
+            depth -= 1
 
     monkeypatch.setattr(Plan, "execute", count)
 
     client.push(prs=True)
 
     assert repo.remote_subject("pr2") == "pr2 amended"
-    assert executions == 30
+    assert executions == 18
+
+
+def test_push_records_a_restack_finished_by_hand_before_pushing(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    client.push()
+    repo.git("switch", "--quiet", "pr1")
+    repo.commit("b", "pr1 change\n", "pr1 touches b")
+    with pytest.raises(StackError, match="restacking pr2 stopped on a conflict"):
+        client.restack()
+    repo.write("b", "resolved\n")
+    repo.git("add", "b")
+    repo.git("rebase", "--continue")
+    # Recorded by the next command, push here (see settle).
+    assert repo.git("config", "branch.pr2.stackBase") != repo.git("rev-parse", "pr1")
+
+    pushed = client.push()
+
+    assert pushed.pushed == ["pr1", "pr2", "pr3"]
+    assert repo.git("config", "branch.pr2.stackBase") == repo.git("rev-parse", "pr1")
+    assert repo.git("rev-parse", "origin/pr2") == repo.git("rev-parse", "pr2")

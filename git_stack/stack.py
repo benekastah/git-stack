@@ -10,9 +10,9 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Concatenate
 
+from git_client import ConfigSet, ConfigUnset, PushStatus
 from git_client import PushResult as GitPushResult
-from git_client import PushStatus
-from git_client.plan import Plan
+from git_client.plan import Map, Node, Plan
 from git_client.plan.github import GitHubQueryError
 
 from git_stack import events
@@ -48,7 +48,7 @@ from git_stack.core import (
     is_glob,
 )
 from git_stack.errors import BrokenStackError, StackError, UnseenUpstreamMerges
-from git_stack.evidence import Evidence, ask
+from git_stack.evidence import Evidence, ask, stage
 from git_stack.git import DEFAULT_REMOTE, LineCountTrees
 from git_stack.integrations import Integration, Integrations, RetiredSource, Source
 from git_stack.json_fields import json_name
@@ -170,6 +170,19 @@ class RefreshSelection:
         for branch in self.branches:
             (sources if stacks.bottom(branch) in source_bottoms else remaining).append(branch)
         return sources, remaining
+
+
+@dataclass(frozen=True)
+class PushStart:
+    """What push's first step found (see StackClient.push_start)."""
+
+    stacks: Stacks
+    stack: list[str]
+    remote: str
+    selection: RefreshSelection
+    # The branches whose pull requests push looks up: its own, and with prs, their groups'.
+    lookup_branches: list[str]
+    pr_scope: frozenset[str] | None
 
 
 @dataclass(frozen=True)
@@ -3693,40 +3706,12 @@ class StackClient(StackCore):
         """
         # The command's plan, which its classification joins (see merge_states).
         with self.git.use_command_plan() as plan:
-            self.ensure_no_operation_in_progress()
-            stacks = self.stacks()
-            selected = self.selected_stacks(branches, groups, stacks, "push")
-            self.ensure_owned(selected, stacks, allow_shared, "push")
-            stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
-            if only_remote:
-                for branch in stack:
-                    self.settle(branch)
-            else:
-                self.settle_all()
-            stacks = self.stacks()
-            selected = self.selected_stacks(branches, groups, stacks, "push")
-            self.ensure_owned(selected, stacks, allow_shared, "push")
-            # Every branch is pushed; with prs, pull requests open as `prs` does (see pull_request_scope).
-            self.new_pr_scope = (
-                self.pull_request_scope(selected, branches, groups, stacks, everything=all_prs) if prs else None
+            start = self.git.run_step(
+                self.push_start(branches, groups, remote, only_remote, allow_shared, prs, all_prs)
             )
-            stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
-            remotes = self.upstream_remotes(stack)
-            if not stack or len(remotes) > 1 or (remotes and push_remote not in remotes):
-                raise StackError("the selected upstreams changed while settling; retry the push")
-            lookup_branches = dict.fromkeys(stack)
-            if prs:
-                # PR descriptions show the full group, even if push selected one stack.
-                branches_for_sections: dict[str, None] = {}
-                for branch in stack:
-                    if branch not in branches_for_sections:
-                        branches_for_sections.update(dict.fromkeys(stacks.stack_of(branch)))
-                lookup_branches.update(branches_for_sections)
-            roots = {stacks.root(branch) for branch in stack}
-            integrations = Integrations(self)
-            selection = RefreshSelection(
-                stack, {root: config for root in sorted(roots) if (config := integrations.read(root)) is not None}
-            )
+            stacks, stack, push_remote, selection = start.stacks, start.stack, start.remote, start.selection
+            lookup_branches, roots = start.lookup_branches, {stacks.root(branch) for branch in stack}
+            self.new_pr_scope = start.pr_scope
             adapter = self.checked_push_adapter(push_remote, lookup_branches, selection, roots, force, plan=plan)
             self.configure_orphan_closures(adapter, close_orphaned_prs, rebuild_stack)
             protection = replace(protection, override_flag="--override", merge_ready_only=True)
@@ -3762,6 +3747,70 @@ class StackClient(StackCore):
                 else self.stack_infos(stack, adapter, show_prs=prs, plan=plan)
             )
             return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
+
+    def push_start(
+        self,
+        branches: Sequence[str],
+        groups: Sequence[str],
+        remote: str,
+        only_remote: bool,
+        allow_shared: bool,
+        prs: bool,
+        all_prs: bool,
+    ) -> Node[PushStart]:
+        """Push's first step: the checks and reads before anything else, in one round, and a restack
+        or pull finished by hand recorded (see settle) before the selection is read again."""
+
+        def settled() -> tuple[str, list[ConfigSet | ConfigUnset]]:
+            self.ensure_no_operation_in_progress()
+            stacks = self.stacks()
+            selected = self.selected_stacks(branches, groups, stacks, "push")
+            self.ensure_owned(selected, stacks, allow_shared, "push")
+            stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
+            with self.git.deferring_writes() as writes:
+                if only_remote:
+                    for branch in stack:
+                        self.settle(branch)
+                else:
+                    self.settle_all()
+            return push_remote, writes
+
+        def write(decision: tuple[str, list[ConfigSet | ConfigUnset]]) -> list[Node[None]]:
+            return [self.git.config_writes(decision[1])] if decision[1] else []
+
+        def start() -> PushStart:
+            push_remote, _ = decided.get()
+            stacks = self.stacks()
+            selected = self.selected_stacks(branches, groups, stacks, "push")
+            self.ensure_owned(selected, stacks, allow_shared, "push")
+            stack = [b for b in selected if not only_remote or self.git.config_get(b, "remote") in (None, remote)]
+            remotes = self.upstream_remotes(stack)
+            if not stack or len(remotes) > 1 or (remotes and push_remote not in remotes):
+                raise StackError("the selected upstreams changed while settling; retry the push")
+            lookup_branches = dict.fromkeys(stack)
+            if prs:
+                # PR descriptions show the full group, even if push selected one stack.
+                branches_for_sections: dict[str, None] = {}
+                for branch in stack:
+                    if branch not in branches_for_sections:
+                        branches_for_sections.update(dict.fromkeys(stacks.stack_of(branch)))
+                lookup_branches.update(branches_for_sections)
+            roots = {stacks.root(branch) for branch in stack}
+            integrations = Integrations(self)
+            return PushStart(
+                stacks,
+                stack,
+                push_remote,
+                RefreshSelection(
+                    stack, {root: config for root in sorted(roots) if (config := integrations.read(root)) is not None}
+                ),
+                list(lookup_branches),
+                # Every branch is pushed; with prs, pull requests open as `prs` does (see pull_request_scope).
+                self.pull_request_scope(selected, branches, groups, stacks, everything=all_prs) if prs else None,
+            )
+
+        decided = stage(self.git, settled)
+        return stage(self.git, start, Map(write, decided, adds_writes=True))
 
     def checked_push_adapter(
         self,
