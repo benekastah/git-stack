@@ -10,7 +10,7 @@ import pytest
 from git_client import Git, Revisions
 from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse
 
-from git_stack.handoff import HandOff
+from git_stack.handoff import ROUND_REFUSAL, HandOff
 from tests.helpers import Repo
 
 
@@ -223,8 +223,11 @@ def test_a_node_reading_an_earlier_rounds_node_at_any_depth_is_refused(repo: Rep
         plan.add(Map(lambda tip: tip, Map(lambda tip: tip, first)))
         plan.execute()
 
-    with pytest.raises(PlanError, match="only nodes of its own round"):
+    with pytest.raises(PlanError, match="only nodes of its own round") as refused:
         hand_off.run(command)
+    # From py-git-client's refusal, which says where it was.
+    assert isinstance(refused.value.__cause__, PlanError)
+    assert ROUND_REFUSAL in str(refused.value.__cause__)
 
 
 def test_a_node_an_earlier_round_ran_is_not_added_again(repo: Repo) -> None:

@@ -26,7 +26,9 @@ from typing import Any, cast, override
 from git_client import Git
 from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanError, PlanState, WithGit
 
-# What a PlanError the execution raised says, where a node of the command's read another round's.
+# What py-git-client says refusing a node of the command's that read another round's, and what the
+# command adds to it.
+ROUND_REFUSAL = "A body's nodes must be exclusive to it"
 ROUND_ERROR = (
     "a command handed off checkpoints its plan in rounds, each a plan of its own (an ErrorBoundary's body), so a "
     "node may read only nodes of its own round: carry an earlier answer as Value(node.get())"
@@ -156,8 +158,12 @@ class HandOff:
                 # The command's account of a misused plan says what it did (see ROUND_ERROR).
                 with suppress(queue.Empty):
                     message = self._to_plan.get_nowait()
-                    if isinstance(message, _Finished) and isinstance(message.error, PlanError):
-                        raise message.error from None
+                    if (
+                        isinstance(message, _Finished)
+                        and message.error is not None
+                        and message.error.__cause__ is error
+                    ):
+                        raise message.error from error
             raise
         assert finished is not None
         if finished.error is not None:
@@ -189,7 +195,7 @@ class HandOff:
         state = _wait(self._to_command)
         if isinstance(state, _Stopped):
             self._stop_raised = True
-            if isinstance(state.error, PlanError):
+            if isinstance(state.error, PlanError) and ROUND_REFUSAL in str(state.error):
                 raise PlanError(f"{state.error}: {ROUND_ERROR}") from state.error
             raise state.error
         if state.failed:
