@@ -216,14 +216,18 @@ def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> 
     evidence = Evidence(in_boundary=True)
 
     def run() -> T | Node[T]:
+        # Once the command is stopping (a Ctrl-C), its reads may have been refused or stopped, which are no
+        # answers to decide on: before deciding, and after, the stage fails rather than give a decision
+        # for what acts on it. What acts on one given just before still runs, its git refused.
         if client.stopping():
-            # Its reads may have been refused or stopped, which are no answers to decide on, and what acts
-            # on the decision mustn't run once the command is stopping.
             raise StackError("the command is stopping")
         client.evidence = evidence
         try:
             with record_phase("callback", "stage.decide"):
-                return decide()
+                decided = decide()
+            if client.stopping():
+                raise StackError("the command is stopping")
+            return decided
         except NeedsEvidence:
             wanted = evidence.take()
             boundary = ErrorBoundary(node for _, node, _ in wanted)

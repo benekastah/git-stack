@@ -1356,3 +1356,18 @@ REPORT = "To /u\n*\trefs/heads/a:refs/heads/a\t[new branch]\nbranch 'a' set up t
 )
 def test_without_report_keeps_what_the_hook_and_git_say_besides_the_report(stdout: str, shown: str) -> None:
     assert without_report(stdout) == shown
+
+
+def test_a_client_copied_from_a_stopping_one_starts_no_git(repo: Repo) -> None:
+    """The copies (literal history, a probe's settings) ask the client they're made from, as it is then."""
+    git = GitClient(repo.path, process_env=ProcessEnv())
+    stop = [False]
+    git._git.stopping = lambda: stop[0]  # pyright: ignore[reportPrivateUsage] -- what the hand-off sets
+    assert git.check_ancestry("main", "main", literal_history=True)
+    assert not git.stopping()
+
+    stop[0] = True
+
+    assert git.stopping()
+    with pytest.raises(StackError, match="stopping"):
+        git.check_ancestry("main", "main", literal_history=True)

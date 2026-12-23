@@ -349,3 +349,33 @@ def test_a_stage_whose_client_is_stopping_decides_nothing(repo: Repo) -> None:
     assert decided == acted == []
     assert isinstance(decision.error, StackError)
     assert "stopping" in str(decision.error)
+
+
+@pytest.mark.parametrize("when", ["before", "while deciding"])
+def test_a_stage_on_a_stopping_git_client_decides_nothing_or_gives_nothing(
+    repo: Repo, client: StackClient, when: str
+) -> None:
+    """GitClient.stopping is its git's (git_stack.handoff gives one while a command runs)."""
+    git = client.git
+    stop = [False]
+    git._git.stopping = lambda: stop[0]  # pyright: ignore[reportPrivateUsage] -- what the hand-off sets
+    decided: list[str] = []
+    acted: list[str] = []
+
+    def decide() -> str:
+        decided.append("decided")
+        if when == "while deciding":
+            stop[0] = True
+        return "decision"
+
+    def flip() -> None:
+        stop[0] = when == "before"
+
+    def act(_: str) -> None:
+        acted.append("acted")
+
+    with pytest.raises(StackError, match="stopping"):
+        git.run_command(lambda _: git.run_step(Map(act, stage(git, decide, Map(flip)))))
+
+    assert decided == ([] if when == "before" else ["decided"])
+    assert acted == []
