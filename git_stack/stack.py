@@ -3668,48 +3668,59 @@ class StackClient(StackCore):
         allow_shared: bool = False,
     ) -> PushPreview:
         """Preview the remote branch changes of a push without applying them."""
-        self.ensure_no_operation_in_progress()
-        stacks = self.stacks()
-        selected = self.selected_stacks(branches, groups, stacks, "push")
-        self.ensure_owned(selected, stacks, allow_shared, "push")
-        stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
-        roots = {stacks.root(branch) for branch in stack}
-        if any(Integrations(self).read(root) is not None for root in roots):
-            raise StackError("can't preview this push: publishing an integration requires rebuilding and restacking it")
-        plan = self.git.plan()
-        adapter = self.checked_push_adapter(
-            push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan, preview=True
-        )
-        candidates = self.skip_merged(stack, stacks, adapter, self.moved_merge_states(stack, stacks, adapter))
-        if not candidates:
-            return PushPreview(push_remote, [], 0)
-        self.ensure_remote_branches_ours(candidates, push_remote)
-        tips = {branch: self.git.tip(branch) for branch in candidates}
-        if not force:
-            for branch in candidates:
-                target = self.upstream_rebase_target(branch, stacks.parent(branch), push_remote)
-                if target is not None and self.git.other_worktree_of(branch) is None:
-                    tips[branch] = target[1]
-        leases, refspecs = self.push_refspecs(candidates, stacks, push_remote, force, True, tips)
-        report = self.git.preview_push(plan, push_remote, leases, refspecs)
-        if report.returncode:
-            rejected = [
-                f"{ref.target.removeprefix('refs/heads/')}: {ref.summary}"
-                for destination in report.destinations
+
+        # The command's reads, with its plan executed once, and its dry runs plans of their own (see
+        # git_stack.handoff).
+        def preview_on(plan: Plan) -> PushPreview:
+            self.ensure_no_operation_in_progress()
+            stacks = self.stacks()
+            selected = self.selected_stacks(branches, groups, stacks, "push")
+            self.ensure_owned(selected, stacks, allow_shared, "push")
+            stack, push_remote = self.select_push_remote(selected, stacks, remote, only_remote)
+            roots = {stacks.root(branch) for branch in stack}
+            if any(Integrations(self).read(root) is not None for root in roots):
+                raise StackError(
+                    "can't preview this push: publishing an integration requires rebuilding and restacking it"
+                )
+            adapter = self.checked_push_adapter(
+                push_remote, stack, RefreshSelection(stack, {}), roots, force, plan=plan, preview=True
+            )
+            candidates = self.skip_merged(stack, stacks, adapter, self.moved_merge_states(stack, stacks, adapter))
+            if not candidates:
+                return PushPreview(push_remote, [], 0)
+            self.ensure_remote_branches_ours(candidates, push_remote)
+            tips = {branch: self.git.tip(branch) for branch in candidates}
+            if not force:
+                for branch in candidates:
+                    target = self.upstream_rebase_target(branch, stacks.parent(branch), push_remote)
+                    if target is not None and self.git.other_worktree_of(branch) is None:
+                        tips[branch] = target[1]
+            leases, refspecs = self.push_refspecs(candidates, stacks, push_remote, force, True, tips)
+            report = self.git.preview_push(plan, push_remote, leases, refspecs)
+            if report.returncode:
+                rejected = [
+                    f"{ref.target.removeprefix('refs/heads/')}: {ref.summary}"
+                    for destination in report.destinations
+                    for ref in destination.refs
+                    if ref.status is PushStatus.REJECTED
+                ]
+                detail = "\n".join(rejected) or (report.stderr or "").strip() or "Git did not report the ref outcomes"
+                raise StackError(f"push preview failed: {detail}")
+            actions = {
+                PushStatus.CREATED: "create",
+                PushStatus.FAST_FORWARD: "update",
+                PushStatus.FORCED: "force-update",
+            }
+            targets = {spec.partition(":")[2] for spec in refspecs}
+            updates = [
+                PushPreviewRef(ref.target.removeprefix("refs/heads/"), actions[ref.status], index)
+                for index, destination in enumerate(report.destinations, start=1)
                 for ref in destination.refs
-                if ref.status is PushStatus.REJECTED
+                if ref.target in targets and ref.status in actions
             ]
-            detail = "\n".join(rejected) or (report.stderr or "").strip() or "Git did not report the ref outcomes"
-            raise StackError(f"push preview failed: {detail}")
-        actions = {PushStatus.CREATED: "create", PushStatus.FAST_FORWARD: "update", PushStatus.FORCED: "force-update"}
-        targets = {spec.partition(":")[2] for spec in refspecs}
-        updates = [
-            PushPreviewRef(ref.target.removeprefix("refs/heads/"), actions[ref.status], index)
-            for index, destination in enumerate(report.destinations, start=1)
-            for ref in destination.refs
-            if ref.target in targets and ref.status in actions
-        ]
-        return PushPreview(push_remote, updates, len(report.destinations))
+            return PushPreview(push_remote, updates, len(report.destinations))
+
+        return self.git.run_command(preview_on)
 
     @exclusive
     def push(
@@ -3744,8 +3755,10 @@ class StackClient(StackCore):
         since it was last fetched. Override gives consent for protected pull
         request updates while retaining the remote history and destination checks.
         """
-        # The command's plan, which its classification joins (see merge_states).
-        with self.git.use_command_plan() as plan:
+
+        # The command's work, with its plan executed once (see git_stack.handoff).
+        def push_on(plan: Plan) -> PushResult:
+            nonlocal branches, protection
             start = self.git.run_step(
                 self.push_start(branches, groups, remote, only_remote, allow_shared, prs, all_prs)
             )
@@ -3787,6 +3800,8 @@ class StackClient(StackCore):
                 else self.stack_infos(stack, adapter, show_prs=prs, plan=plan)
             )
             return PushResult([*(push.name for push in integration_pushes), *pushed], shown, steps, error)
+
+        return self.git.run_command(push_on)
 
     def push_start(
         self,

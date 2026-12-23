@@ -10,6 +10,7 @@ from typing import Any
 import git_client.client
 import pytest
 from git_client import ConfigSet, ConfigUnset, Git, config_get
+from git_client.plan import Plan
 
 from git_stack import events
 from git_stack.adapters import github
@@ -211,6 +212,38 @@ def separate_processes(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(Repo, "stack", refuse)
+
+
+@pytest.fixture(autouse=True)
+def push_runs_each_plan_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail a push that executes a plan for real a second time, which py-git-client refuses after
+    4489abd (docs/plan-port.md, phase D), and a dry run after a real one."""
+    pushing = 0
+    # The plans themselves, so no other plan is made with one's id.
+    ran: dict[int, Plan] = {}
+    execute = Plan.execute
+
+    def once(plan: Plan, *, dry_run: bool = False) -> None:
+        if pushing:
+            assert id(plan) not in ran, f"push executed a plan again: {plan!r}"
+            if not dry_run:
+                ran[id(plan)] = plan
+        execute(plan, dry_run=dry_run)
+
+    def while_pushing(method: Any) -> Any:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            nonlocal pushing
+            pushing += 1
+            try:
+                return method(*args, **kwargs)
+            finally:
+                pushing -= 1
+
+        return run
+
+    monkeypatch.setattr(Plan, "execute", once)
+    monkeypatch.setattr(StackClient, "push", while_pushing(StackClient.push))
+    monkeypatch.setattr(StackClient, "preview_push", while_pushing(StackClient.preview_push))
 
 
 @pytest.fixture(autouse=True)

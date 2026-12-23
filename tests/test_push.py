@@ -5,6 +5,7 @@ import pathlib
 import re
 import shlex
 import sys
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
@@ -1654,35 +1655,35 @@ def test_push_rejected_by_a_stale_lease_shows_the_hooks_output_once_and_names_th
     assert "pr3 -> pr3 (stale info)" in result.stderr
 
 
-def test_push_executes_its_plan_a_bounded_number_of_times(
+def test_push_executes_its_plan_once(
     repo: Repo, gh: FakeGitHub, client: StackClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Phase D (docs/plan-port.md) takes push to one execution of its plan; each step lowers this.
+    # Phase D (docs/plan-port.md): push executes its plan once.
     repo.make_stack()
     client.push(prs=True)
     repo.git("switch", "--quiet", "pr2")
     repo.git("commit", "--quiet", "--amend", "-m", "pr2 amended")
     client.restack()
     executions = 0
-    depth = 0
+    # An error boundary's body is a plan of its own, run within the execution around it, in its thread.
+    depth = threading.local()
     execute = Plan.execute
 
     def count(plan: Plan, *, dry_run: bool = False) -> None:
-        # An error boundary's body is a plan of its own, run within the execution around it.
-        nonlocal executions, depth
-        executions += not dry_run and not depth
-        depth += 1
+        nonlocal executions
+        executions += not dry_run and not getattr(depth, "value", 0)
+        depth.value = getattr(depth, "value", 0) + 1
         try:
             execute(plan, dry_run=dry_run)
         finally:
-            depth -= 1
+            depth.value -= 1
 
     monkeypatch.setattr(Plan, "execute", count)
 
     client.push(prs=True)
 
     assert repo.remote_subject("pr2") == "pr2 amended"
-    assert executions == 16
+    assert executions == 1
 
 
 def test_push_records_a_restack_finished_by_hand_before_pushing(repo: Repo, client: StackClient) -> None:

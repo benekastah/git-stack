@@ -111,6 +111,7 @@ from git_client.plan import Status as StatusNode
 from git_stack.errors import StackError
 from git_stack.evidence import Evidence, NeedsEvidence
 from git_stack.git_command import ProcessEnv, find_git
+from git_stack.handoff import HandOff
 from git_stack.performance import active_timeline, record_phase
 
 DEFAULT_REMOTE = "origin"
@@ -449,6 +450,17 @@ class GitClient:
             with git_errors():
                 raise node.error
         return node.get()
+
+    def run_command[T](self, command: Callable[[Plan], T]) -> T:
+        """command, a command's work, run with its plan executed once (see git_stack.handoff): command is
+        given the plan, which is its command plan (see use_command_plan) while it runs."""
+        previous = self._command_plan
+        hand_off = HandOff(self._git)
+        self._command_plan = hand_off.handed
+        try:
+            return hand_off.run(command)
+        finally:
+            self._command_plan = previous
 
     def _read[T](self, node: Node[T], *, git: Git | None = None, evidence_key: Hashable | None = None) -> T:
         if self._command_plan is not None:
