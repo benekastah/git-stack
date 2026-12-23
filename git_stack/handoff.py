@@ -123,6 +123,8 @@ class HandOff:
         # Once the execution has ended (the command stopped waiting, or a misused plan stopped it), the
         # command's nodes run in plans of their own.
         self._ended = False
+        # While a Ctrl-C stops a round: git, asked before each git process starts, starts none (see _end).
+        self._stopping = False
 
     def run[T](self, command: Callable[[Plan], T]) -> T:
         """command's result, its plan (`handed`) executed as one execution of `plan`; or what it raised."""
@@ -150,11 +152,15 @@ class HandOff:
         self._plan_thread = threading.Thread(
             target=contextvars.copy_context().run, args=(execute,), name="git-stack plan", daemon=True
         )
-        self._plan_thread.start()
+        previous = self.git.stopping
+        self.git.stopping = lambda: self._stopping or (previous is not None and previous())
         try:
+            # In the try, so the execution ends whatever stops the command, from its first moment.
+            self._plan_thread.start()
             return command(self.handed)
         finally:
             self._end()
+            self.git.stopping = previous
 
     def run_nodes(self, nodes: Sequence[Node[object] | WithGit]) -> None:
         """In the command's thread: run nodes as a round of the execution (or, once it ended, in a plan of
@@ -163,12 +169,12 @@ class HandOff:
         if self._ended:
             self.run_alone(nodes)
             return
-        self._to_plan.put(_Nodes(tuple(nodes)))
         try:
+            self._to_plan.put(_Nodes(tuple(nodes)))
             state = _wait(self._to_command)
         except BaseException:
-            # A Ctrl-C as the round runs, which reaches its git too: the command unwinds once it's over.
-            self._end()
+            # A Ctrl-C as the round runs: it starts no more git, and the command unwinds once it's over.
+            self._end(interrupted=True)
             raise
         if isinstance(state, _Stopped):
             if isinstance(state.error, PlanError) and ROUND_REFUSAL in str(state.error):
@@ -185,10 +191,13 @@ class HandOff:
             plan.add(node)
         plan.execute(dry_run=dry_run)
 
-    def _end(self) -> None:
+    def _end(self, *, interrupted: bool = False) -> None:
         """End the execution and wait for it, through another Ctrl-C too: the command holds the repository's
         lock and snapshot (StackCore.exclusive) till it has unwound, and nothing of the execution may run
-        beside what it does as it unwinds."""
+        beside what it does as it unwinds. Interrupted (a Ctrl-C as a round runs, which Python raises in the
+        command's thread alone), the round starts no more git, and what it has running is stopped, as
+        Plan.execute does for a Ctrl-C, and again for each Ctrl-C after (a git that ignores one is killed
+        once it has had its time); then the command's git may start again, for what it runs as it unwinds."""
         thread = self._plan_thread
         assert thread is not None
         told = False
@@ -197,10 +206,16 @@ class HandOff:
             try:
                 if not told:
                     self._ended = True
+                    if interrupted:
+                        self._stopping = True
+                        self.git.stop_running()
                     self._to_plan.put(_Finished())
                     told = True
                 while thread.is_alive():
                     thread.join(WAKE_SECONDS)
             except KeyboardInterrupt, SystemExit:
+                if interrupted:
+                    self.git.stop_running()
                 continue
+            self._stopping = False
             return

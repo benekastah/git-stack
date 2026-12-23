@@ -7,8 +7,8 @@ import time
 from collections.abc import Callable, Iterator
 
 import pytest
-from git_client import Git, Revisions
-from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse
+from git_client import Git, RefUpdate, Revisions
+from git_client.plan import ExecutionException, Map, Plan, PlanError, RevCount, RevParse, UpdateRef
 
 from git_stack.handoff import ROUND_REFUSAL, HandOff
 from tests.helpers import Repo
@@ -305,3 +305,34 @@ def test_what_the_command_raises_as_it_unwinds_from_a_stop_is_raised(repo: Repo)
 
     with pytest.raises(PlanError, match="unrelated, while unwinding"):
         hand_off.run(command)
+
+
+def test_a_ctrl_c_as_a_round_runs_starts_no_more_of_its_git_and_runs_the_unwinding_alone(
+    repo: Repo, sigint_raises: Callable[[type[BaseException]], None]
+) -> None:
+    """As Plan.execute stops at a Ctrl-C: the round's later writes aren't made, and what the command runs
+    as it unwinds runs, in a plan of its own, with what it asked for."""
+    sigint_raises(KeyboardInterrupt)
+    hand_off = HandOff(Git(repo.path))
+    main = repo.git("rev-parse", "main")
+    unwound: list[str | None] = []
+
+    def interrupted() -> None:
+        _thread.interrupt_main()
+        # Time for the command to see it, before the round's next node would start.
+        time.sleep(0.3)
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(interrupted))
+            plan.add(UpdateRef(RefUpdate("refs/heads/after-the-interrupt", main)))
+            plan.execute()
+        finally:
+            recovery = plan.add(RevParse("main"))
+            plan.execute()
+            unwound.append(recovery.get())
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
+    assert unwound == [main]
+    assert repo.git("branch", "--list", "after-the-interrupt") == ""

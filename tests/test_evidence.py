@@ -10,7 +10,7 @@ from git_client.plan import Plan, RevCount, RevParse
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
 from git_stack.errors import StackError
-from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, stage
+from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, asked_together, stage
 from git_stack.git import DeferredWrites
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
@@ -298,3 +298,24 @@ def test_a_read_that_fails_in_a_stage_raises_where_it_is_read(repo: Repo, client
 
     with git.snapshot():
         assert git.run_command(lambda _: git.run_step(stage(git, decide))) == (None, repo.git("rev-parse", "main"))
+
+
+def test_checks_asked_together_leave_out_one_that_raises(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    git = client.git
+
+    def refused() -> str:
+        git.tip("pr1")
+        raise StackError("refused")
+
+    checks: dict[str, Callable[[], object]] = {
+        "tip": lambda: git.tip("pr2"),
+        "refused": refused,
+        "ancestry": lambda: git.is_ancestor("pr1", "pr3"),
+    }
+    with git.snapshot():
+        found = git.run_command(
+            lambda _: git.run_step(stage(git, lambda: asked_together(checks, errors=(StackError,))))
+        )
+
+    assert found == {"tip": repo.git("rev-parse", "pr2"), "ancestry": True}

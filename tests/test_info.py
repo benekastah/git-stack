@@ -3,11 +3,14 @@
 import json
 import re
 from threading import Event, get_ident
+from typing import Any
 
 import pytest
 from git_client.plan import PatchId, Plan
 
 from git_stack import events
+from git_stack import stack as stack_module
+from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.github import GitHubAdapter
 from git_stack.core import CURRENT_GROUP
 from git_stack.errors import StackError
@@ -445,3 +448,29 @@ def test_info_batches_patch_checks_from_multiple_branches(
     client.info()
 
     assert len(patch_plans) == 1
+
+
+@pytest.mark.parametrize("left_out", [None, "pr2"])
+def test_branch_statuses_asked_together_on_a_plan_are_what_they_are_alone(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch, left_out: str | None
+) -> None:
+    """A command with a plan asks its branches' statuses together, and one whose check fails there alone."""
+    repo.make_stack()
+    repo.git("switch", "--quiet", "pr1")
+    repo.commit("a", "pr1 moves\n", "pr1 moves")
+    adapter = GitAdapter(client)
+    with client.git.snapshot():
+        alone = client.branch_infos(client.stacks(), adapter)
+    if left_out is not None:
+        together = stack_module.asked_together
+
+        def leaving_out(checks: dict[str, Any], *, errors: tuple[type[Exception], ...]) -> dict[str, Any]:
+            return {key: value for key, value in together(checks, errors=errors).items() if key != left_out}
+
+        monkeypatch.setattr(stack_module, "asked_together", leaving_out)
+
+    with client.git.snapshot():
+        on_plan = client.git.run_command(lambda plan: client.branch_infos(client.stacks(), adapter, plan=plan))
+
+    assert on_plan == alone
+    assert {info.status for info in on_plan} != {BranchStatus.UP_TO_DATE}
