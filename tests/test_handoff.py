@@ -276,3 +276,35 @@ def test_a_second_interrupt_while_the_command_is_told_to_stop_still_waits_for_it
     with pytest.raises(KeyboardInterrupt):
         hand_off.run(command)
     assert interrupted and unwound.is_set()
+
+
+def test_another_plan_error_is_raised_as_it_is(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def misused() -> None:
+        raise PlanError("misused otherwise")
+
+    def command(plan: Plan) -> None:
+        plan.add(Map(misused))
+        plan.execute()
+
+    with pytest.raises(PlanError, match="misused otherwise") as raised:
+        hand_off.run(command)
+    assert "own round" not in str(raised.value)
+
+
+def test_what_stopped_the_execution_is_raised_whatever_the_command_raises_as_it_unwinds(repo: Repo) -> None:
+    hand_off = HandOff(Git(repo.path))
+
+    def stopping() -> None:
+        raise KeyboardInterrupt
+
+    def command(plan: Plan) -> None:
+        try:
+            plan.add(Map(stopping))
+            plan.execute()
+        except KeyboardInterrupt:
+            raise PlanError("unrelated, while unwinding") from None
+
+    with pytest.raises(KeyboardInterrupt):
+        hand_off.run(command)
