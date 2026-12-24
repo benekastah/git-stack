@@ -1,11 +1,11 @@
 """git stack sync."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import pytest
-from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, Merge, Plan, Push, Rebase, UpdateRef
+from git_client.plan import ConfigList, ErrorBoundary, Fetch, ForEachRef, LsRemote, Merge, Node, Push, Rebase, UpdateRef
 
 from git_stack import events
 from git_stack.core import Delete
@@ -15,7 +15,7 @@ from git_stack.git_command import ProcessEnv
 from git_stack.stack import BranchStatus, StackClient
 from git_stack.stacks import Ownership
 from tests.git_support import GitCall
-from tests.helpers import FakeGitHub, Repo, install_command
+from tests.helpers import FakeGitHub, Repo, count_executions, install_command, plan_ran, plan_rounds
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -96,22 +96,16 @@ def test_sync_keeps_fetches_trunk_updates_classification_replay_and_publication_
     repo.git("push", "--quiet", "--set-upstream", "mirror", "pr1", "pr2", "pr3")
     repo.commit("a", "local work\n", "local work")
     repo.commit_on_forge("main", "trunk-only", "upstream\n", "advance trunk")
-    execute = Plan.execute
-    network_plans: list[Plan] = []
-
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) for node in plan.state().ran) and plan not in network_plans:
-            network_plans.append(plan)
-
-    monkeypatch.setattr(Plan, "execute", record)
+    executed = count_executions(monkeypatch)
 
     client.sync(latest=True)
 
-    [plan] = network_plans
-    assert [node.remote.get() for node in plan.state().ran if isinstance(node, Fetch)] == ["origin", "mirror"]
+    [plan] = [plan for plan in dict.fromkeys(executed) if any(isinstance(node, Fetch) for node in plan_ran(plan))]
+    assert [node.remote.get() for node in plan_ran(plan) if isinstance(node, Fetch)] == ["origin", "mirror"]
 
-    ran = list(plan.state().ran)
+    ran = plan_ran(plan)
+    # From the fetches on: the command's whole plan begins with its checks.
+    ran = ran[next(i for i, node in enumerate(ran) if isinstance(node, Fetch)) :]
     [trunk_update] = [node for node in ran if isinstance(node, UpdateRef)]
     classification, *later = [node for node in ran if isinstance(node, ErrorBoundary)]
     assert ran.index(trunk_update) < ran.index(classification)
@@ -418,22 +412,14 @@ def test_sync_keeps_github_landing_and_protection_on_the_command_plan(
             number=number, state="CLOSED", headRefName="pr3", baseRefName="pr2", headRefOid=head, mergeCommit=None
         )
     repo.commit("c", "updated\n", "update pr3")
-    execute = Plan.execute
-    plans: set[Plan] = set()
-
-    def record(plan: Plan, *, dry_run: bool = False) -> None:
-        execute(plan, dry_run=dry_run)
-        if any(isinstance(node, Fetch) for node in plan.state().ran):
-            plans.add(plan)
-
-    monkeypatch.setattr(Plan, "execute", record)
+    executed = count_executions(monkeypatch)
 
     client.sync()
 
-    [plan] = plans
+    [plan] = [plan for plan in dict.fromkeys(executed) if any(isinstance(node, Fetch) for node in plan_ran(plan))]
     batches = [
         [query.describe() for query in node.get().ran if query.describe().startswith("GitHub ")]
-        for node in plan.state().ran
+        for node in plan_ran(plan)
         if isinstance(node, ErrorBoundary)
     ]
     assert any(sum("headRefName=pr3" in query for query in batch) == 2 for batch in batches)
@@ -1634,3 +1620,31 @@ def test_sync_leaves_a_branch_blocked_by_another_worktree_and_what_is_on_it(repo
     repo.assert_stacked("pr1", "main", ["pr1 c2", "pr1 c1"])
     assert repo.config("pr2", "stackParent") == "pr1"
     assert repo.config("pr2", "stackBase") != repo.git("rev-parse", "pr1")
+
+
+def test_sync_probes_every_push_destination_in_one_round(
+    repo: Repo, client: StackClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.branch("feature")
+    repo.commit("a", "feature\n", "feature")
+    client.push()
+    for name in ("mirror-one.git", "mirror-two.git"):
+        mirror = repo.origin.with_name(name)
+        repo.git("clone", "--bare", "--quiet", str(repo.origin), str(mirror))
+        repo.git("config", "--add", "remote.origin.pushurl", str(mirror))
+    repo.commit("a", "local advance\n", "advance")
+    executed = count_executions(monkeypatch)
+
+    client.sync()
+
+    def within(nodes: Iterable[Node[object]]) -> Iterator[Node[object]]:
+        # A stage asks its reads in boundaries of its own, inside the round's.
+        for node in nodes:
+            yield node
+            if isinstance(node, ErrorBoundary):
+                yield from within(node.get().ran)
+
+    [plan] = dict.fromkeys(executed)
+    probes = [[node for node in within(round_) if isinstance(node, LsRemote)] for round_ in plan_rounds(plan)]
+    # The fetch remote's default branch and each push destination's, asked together.
+    assert [len(round_) for round_ in probes if round_] == [3]

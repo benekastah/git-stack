@@ -17,6 +17,7 @@ from git_client.plan import Plan
 
 from git_stack import events
 from git_stack.adapters.git import GitAdapter
+from git_stack.core import UpstreamRebaseChecks
 from git_stack.errors import StackError
 from git_stack.git import GIT_VARIABLE, GitClient, split_command
 from git_stack.git_command import ProcessEnv
@@ -896,9 +897,11 @@ def test_push_classifies_and_reads_its_upstream_rebases_in_one_execution(
     edit_near_on_main_then_rebase_on_forge(repo, client)
     repo.git("fetch", "--quiet")
     git = client.git
-    with git.snapshot(), git.use_command_plan() as plan:
+    executions = 0
+
+    def command(plan: Plan) -> tuple[list[str], UpstreamRebaseChecks | None]:
         stacks = client.stacks()
-        executions = 0
+        # From here, each time the command's code would execute its plan: a round of the one execution.
         execute = plan.execute
 
         def count(*, dry_run: bool = False) -> None:
@@ -907,9 +910,10 @@ def test_push_classifies_and_reads_its_upstream_rebases_in_one_execution(
             execute(dry_run=dry_run)
 
         monkeypatch.setattr(plan, "execute", count)
-        remaining, checks = git.run_step(
-            client.push_classification(["pr1"], stacks, GitAdapter(client), "origin", force=False)
-        )
+        return git.run_step(client.push_classification(["pr1"], stacks, GitAdapter(client), "origin", force=False))
+
+    with git.snapshot():
+        remaining, checks = git.run_command(command)
 
     assert remaining == ["pr1"]
     # The merge state, the histories, and the replay they lead to.

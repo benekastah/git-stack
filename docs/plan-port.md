@@ -281,7 +281,8 @@ failed, and a node a dry run left pending would be made). git-stack starts no th
 either: work that should overlap (a branch's status checks, remote probes, the colour query, GitHub
 reads beside git's) is nodes in the plan, whose rounds run them in parallel. Today 86 of `GitClient`'s
 methods make or join a plan and execute it, reached from 218 call sites; `GitClient.plan()`, `_read`,
-`_write_configs`, `use_command_plan`, `use_sync_plan` and `Evidence` bridge the two ways, each with an
+`_write_configs`, `use_sync_plan` and `Evidence` bridge the two ways (with `run_command`, for the
+commands handed off), each with an
 `if a command plan … else Plan(...)` fork.
 
 **How: one command at a time, straight to one execution.** (Not one shared plan executed in
@@ -326,7 +327,7 @@ the count and is a commit of its own:
   their own step after it. The steps are below ("Phase D, step by step").
 
 **Where push stands.** Push, and its preview (`push --dry-run`), execute their plan once (phase D,
-below): the command's code runs handed off (`git_stack/handoff.py`), its checkpoints the rounds of
+below), and so do sync, pull and clean: the command's code runs handed off (`git_stack/handoff.py`), its checkpoints the rounds of
 that one execution, and its first steps are stages whose reads are asked a round at a time. Before
 that, what it executed no longer grew with the stack: a first push of 10 branches executed 17 plans,
 from 91, and one after a local rewrite 18, from 33. What that took:
@@ -348,8 +349,8 @@ and a selection read (phase C); a plan that executes once. Still to come: `Push`
 per-destination results.
 
 The pin stops at py-git-client's `4489abd` (with `7c86c90`, `rebase_merges`, on top): the next commit
-there (`ec98edc`) refuses a plan's second real execution, and sync and clean still execute their
-command plan in checkpoints (push executes its plan once). It moves on once each executes once.
+there (`ec98edc`) refuses a plan's second real execution. Push, sync and clean now execute theirs once,
+so it can move on, once the other commands are found to as well.
 
 **Phase D, step by step.** (The maintainer chose this over running the whole command in one replayed
 `Map`, as `Evidence` runs a check: replaying writes and Python side effects such as events and
@@ -406,27 +407,37 @@ step 2, 16 after step 3, and one after step 5.
    rebase (`take_upstream_rebase`) writes, so it waits for the push's step. `ask(plan=...)` stays
    for sync's classification.
 5. **One execution: the push and what follows it** (`git_stack/handoff.py`, replacing what were
-   steps 5 to 7, the rest of push's code as stages and `Map`s; the maintainer chose this). Push's
-   code runs on a thread of its own, in strict hand-off with the one execution of its plan: where
-   it executed its plan, the plan it's given (`HandedOffPlan`) hands the nodes added since to the
+   steps 5 to 7, the rest of push's code as stages and `Map`s; the maintainer chose this). The one
+   execution of push's plan runs on a thread of its own, in strict hand-off with push's code, which
+   stays in the thread it's called in: where it executed its plan, the plan it's given (`HandedOffPlan`) hands the nodes added since to the
    execution, which runs them, in an `ErrorBoundary`, as the result of a `Map`, and the code goes
    on once a `Map` after them gives it what they did (raising as `Plan.execute` would). Only one of
    the two threads runs at a time, so push's code is what it was, and the checkpoints are rounds of
-   one execution. A Ctrl-C in the plan's thread is raised where the command waits next, so it
-   unwinds as it would have, and what it runs while unwinding runs in plans of its own. A dry run (a
+   one execution. The code keeps the main thread, where Python delivers a Ctrl-C, so one reaches it
+   where it is, as before: in a plan of another client's it runs itself (an integration build in its
+   worktree), or as it waits for a round, where it waits for the round to end (its git gets the
+   Ctrl-C too) through another, so nothing of the execution runs beside it as it unwinds, and what
+   it runs then runs in plans of its own. A dry run (a
    preview's fetch of missing heads, the push preview) is a plan of its own, dry-run once before the
    execution's real run, since a boundary, an `Effect`, doesn't run in a dry run. Stages (steps 2 to
    4) still batch what's asked together; what follows the push could too (record_pulled_tips' reads,
    `retarget_edits`, `open_pull_requests`' checks), as rounds of fewer processes, not executions.
-   `tests/conftest.py`'s `push_runs_each_plan_once` fails any test in which a push or its preview
+   `tests/conftest.py`'s `commands_run_each_plan_once` fails any test in which a push or its preview
    executes a plan a second time, or dry-runs it after a real run, as py-git-client does after
    `ec98edc`.
 
-Then `sync` and `clean` the same way (`GitClient.run_command`), and once all three execute once, the
-pin moves past py-git-client's `ec98edc` (to `main`, where `rebase_merges`, which the pin's branch
-commit `7c86c90` added, has landed as #133). The `ErrorBoundary`s that only keep a failed node from
-running again (`_read_all`, `_write_configs`', `execute_github`'s) go then, with the checkpoints of
-the other commands.
+6. **Sync (and pull) and clean** the same way: their code runs handed off too (`GitClient.run_command`),
+   `clean` and `clean --dry-run` with the plan they're given, sync's network plan the handed one,
+   and its final branch statuses read on it rather than in worker threads. `sync --dry-run` was
+   already one execution: it dry-runs one plan of fetches and trunk updates, its reads plans of
+   their own. `commands_run_each_plan_once` covers them all. Sync after a bottom PR merged starts
+   fewer git processes (22 for one branch, from 25; 30 for ten, from 32), its reads in the rounds of
+   one execution.
+
+Next, the pin moves past py-git-client's `ec98edc` (to `main`, where `rebase_merges`, which the pin's
+branch commit `7c86c90` added, has landed as #133), finding what other commands still execute a plan
+twice. The `ErrorBoundary`s that only keep a failed node from running again (`_read_all`,
+`_write_configs`', `execute_github`'s) go then, with the checkpoints of the other commands.
 
 **Checks, and `Evidence`.** A check that decides which read comes next from the last one (the
 landed check: trees, ancestry, a merge tree, the base, changed files, patch IDs, merges) joins a

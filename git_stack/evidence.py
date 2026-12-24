@@ -28,6 +28,7 @@ from typing import Any, Protocol, cast
 
 from git_client.plan import ErrorBoundary, ExecutionException, Map, Node, Plan, PlanState, WithGit
 
+from git_stack.errors import StackError
 from git_stack.performance import record_phase
 
 
@@ -51,6 +52,10 @@ class Client(Protocol):
 
     @evidence.setter
     def evidence(self, current: Evidence | None) -> None: ...
+
+    def stopping(self) -> bool:
+        """Whether the command is stopping (a Ctrl-C as its plan runs: see git_stack.handoff)."""
+        ...
 
 
 class Evidence:
@@ -211,10 +216,18 @@ def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> 
     evidence = Evidence(in_boundary=True)
 
     def run() -> T | Node[T]:
+        # Once the command is stopping (a Ctrl-C), its reads may have been refused or stopped, which are no
+        # answers to decide on: before deciding, and after, the stage fails rather than give a decision
+        # for what acts on it. What acts on one given just before still runs, its git refused.
+        if client.stopping():
+            raise StackError("the command is stopping")
         client.evidence = evidence
         try:
             with record_phase("callback", "stage.decide"):
-                return decide()
+                decided = decide()
+            if client.stopping():
+                raise StackError("the command is stopping")
+            return decided
         except NeedsEvidence:
             wanted = evidence.take()
             boundary = ErrorBoundary(node for _, node, _ in wanted)
@@ -235,3 +248,21 @@ def stage[T](client: Client, decide: Callable[[], T], *inputs: Node[object]) -> 
         return run()
 
     return cast("Node[T]", Map(lambda *_: run(), *inputs, adds_writes=True))
+
+
+def asked_together[K, T](checks: dict[K, Callable[[], T]], *, errors: tuple[type[Exception], ...]) -> dict[K, T]:
+    """In a step (see stage), each check's result, every check's reads asked in each round, as ask does in
+    a plan of its own: one that raises one of errors is left out, for its caller to run alone when it's
+    its turn, which raises what it raises then."""
+    found: dict[K, T] = {}
+    missing = False
+    for key, check in checks.items():
+        try:
+            found[key] = check()
+        except NeedsEvidence:
+            missing = True
+        except errors:
+            continue
+    if missing:
+        raise NeedsEvidence
+    return found

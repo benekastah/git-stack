@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from git_client.plan import ErrorBoundary, Map, Node, Plan
 
 from git_stack import cli, events
 from git_stack.git import GitClient
@@ -493,3 +494,49 @@ def assert_chain_stacked(repo: Repo, chain: list[str]) -> None:
         # Fails the test if it isn't: `merge-base --is-ancestor` exits with 1.
         repo.git("merge-base", "--is-ancestor", parent, branch)
         assert repo.config(branch, "stackParent") == parent
+
+
+def plan_rounds(plan: Plan) -> list[list[Node[object]]]:
+    """What plan ran, as its rounds: for a command handed off (git_stack.handoff), what each of its
+    checkpoints ran; for any other plan, one round of all it ran."""
+    ran = plan.state().ran
+    rounds = {
+        id(round_)
+        for node in ran
+        if isinstance(node, Map) and getattr(node.fn, "__qualname__", "").endswith("HandOff.run.<locals>.resume")
+        for round_ in node.inputs()
+    }
+    if not rounds:
+        return [list(ran)]
+    found: list[list[Node[object]]] = []
+    for node in ran:
+        if id(node) in rounds:
+            assert isinstance(node, ErrorBoundary)
+            found.append(list(node.get().ran))
+    return found
+
+
+def plan_ran(plan: Plan) -> list[Node[object]]:
+    """What plan ran, in order, with what a command handed off ran in each of its rounds in place of the
+    round (git_stack.handoff): its checkpoints' nodes, as a plan executed in checkpoints ran them."""
+    return [node for round_ in plan_rounds(plan) for node in round_]
+
+
+def count_executions(monkeypatch: pytest.MonkeyPatch) -> list[Plan]:
+    """The plans executed for real from here on, each time one is, but not an error boundary's body, which
+    runs within the execution around it, in its thread."""
+    executed: list[Plan] = []
+    depth = threading.local()
+    execute = Plan.execute
+
+    def count(plan: Plan, *, dry_run: bool = False) -> None:
+        if not dry_run and not getattr(depth, "value", 0):
+            executed.append(plan)
+        depth.value = getattr(depth, "value", 0) + 1
+        try:
+            execute(plan, dry_run=dry_run)
+        finally:
+            depth.value -= 1
+
+    monkeypatch.setattr(Plan, "execute", count)
+    return executed

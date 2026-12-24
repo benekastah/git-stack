@@ -4,13 +4,13 @@ import functools
 from collections.abc import Callable
 
 import pytest
-from git_client import Revisions
-from git_client.plan import RevCount, RevParse
+from git_client import Git, Revisions
+from git_client.plan import ExecutionException, Map, Plan, RevCount, RevParse
 
 from git_stack.adapters.git import GitAdapter
 from git_stack.adapters.merge_state import MergeState
 from git_stack.errors import StackError
-from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, stage
+from git_stack.evidence import Evidence, NeedsEvidence, add_checks, ask, asked_together, stage
 from git_stack.git import DeferredWrites
 from git_stack.stack import StackClient
 from tests.git_support import GitCall
@@ -219,8 +219,10 @@ def test_a_stage_answers_its_reads_in_one_execution(
         # Each read waits for the one before (config, then refs), so the stage runs in several rounds.
         return git.tip("pr2"), git.config_get("pr3", "stackParent") or "", git.is_ancestor("pr1", "pr3")
 
-    with git.snapshot(), git.use_command_plan() as plan:
-        executions = 0
+    executions = 0
+
+    def command(plan: Plan) -> tuple[str, str, bool]:
+        # Each time the command's code would execute its plan: a round of the one execution.
         execute = plan.execute
 
         def count(*, dry_run: bool = False) -> None:
@@ -229,7 +231,10 @@ def test_a_stage_answers_its_reads_in_one_execution(
             execute(dry_run=dry_run)
 
         monkeypatch.setattr(plan, "execute", count)
-        result = git.run_step(stage(git, decide))
+        return git.run_step(stage(git, decide))
+
+    with git.snapshot():
+        result = git.run_command(command)
 
     assert result == (repo.git("rev-parse", "pr2"), "pr2", True)
     assert executions == 1
@@ -242,8 +247,8 @@ def test_a_stage_that_raises_fails_with_its_error(repo: Repo, client: StackClien
         git.tip("main")
         raise StackError("decided against it")
 
-    with git.snapshot(), git.use_command_plan(), pytest.raises(StackError, match="decided against it"):
-        git.run_step(stage(git, decide))
+    with git.snapshot(), pytest.raises(StackError, match="decided against it"):
+        git.run_command(lambda _: git.run_step(stage(git, decide)))
 
 
 def test_a_read_in_a_stage_that_executes_a_plan_is_refused(repo: Repo, client: StackClient) -> None:
@@ -252,8 +257,8 @@ def test_a_read_in_a_stage_that_executes_a_plan_is_refused(repo: Repo, client: S
     def decide() -> None:
         git.execute_plan(git.plan())
 
-    with git.use_command_plan(), pytest.raises(AssertionError, match="through its Evidence"):
-        git.run_step(stage(git, decide))
+    with pytest.raises(AssertionError, match="through its Evidence"):
+        git.run_command(lambda _: git.run_step(stage(git, decide)))
 
 
 def test_deferred_writes_are_read_as_written_and_written_once_given_to_the_plan(
@@ -271,11 +276,14 @@ def test_deferred_writes_are_read_as_written_and_written_once_given_to_the_plan(
         assert git.config_get("pr2", "stackNote") is None
         return writes
 
-    with git.snapshot(), git.use_command_plan():
+    def command(_: Plan) -> None:
         writes = git.run_step(stage(git, decide))
         assert repo.git("config", "branch.pr3.stackParent") == "pr2"
         git.run_step(git.config_writes(writes.required))
         assert git.config_get("pr2", "stackNote") == "new"
+
+    with git.snapshot():
+        git.run_command(command)
 
     assert repo.git("config", "branch.pr2.stackNote") == "new"
     assert repo.git("config", "--default", "", "branch.pr3.stackParent") == ""
@@ -288,5 +296,86 @@ def test_a_read_that_fails_in_a_stage_raises_where_it_is_read(repo: Repo, client
         # merge_base gives None where git fails, as it does outside a plan.
         return git.merge_base("main", "refs/heads/nonexistent"), git.tip("main")
 
-    with git.snapshot(), git.use_command_plan():
-        assert git.run_step(stage(git, decide)) == (None, repo.git("rev-parse", "main"))
+    with git.snapshot():
+        assert git.run_command(lambda _: git.run_step(stage(git, decide))) == (None, repo.git("rev-parse", "main"))
+
+
+def test_checks_asked_together_leave_out_one_that_raises(repo: Repo, client: StackClient) -> None:
+    repo.make_stack()
+    git = client.git
+
+    def refused() -> str:
+        git.tip("pr1")
+        raise StackError("refused")
+
+    checks: dict[str, Callable[[], object]] = {
+        "tip": lambda: git.tip("pr2"),
+        "refused": refused,
+        "ancestry": lambda: git.is_ancestor("pr1", "pr3"),
+    }
+    with git.snapshot():
+        found = git.run_command(
+            lambda _: git.run_step(stage(git, lambda: asked_together(checks, errors=(StackError,))))
+        )
+
+    assert found == {"tip": repo.git("rev-parse", "pr2"), "ancestry": True}
+
+
+def test_a_stage_whose_client_is_stopping_decides_nothing(repo: Repo) -> None:
+    """After a Ctrl-C, its reads were refused or stopped, which are no answers to decide on."""
+
+    class Stopping:
+        evidence: Evidence | None = None
+
+        def __init__(self) -> None:
+            self.stop = False
+
+        def stopping(self) -> bool:
+            return self.stop
+
+    client = Stopping()
+    decided: list[str] = []
+    acted: list[str] = []
+
+    def stop() -> None:
+        client.stop = True
+
+    plan = Plan(Git(repo.path))
+    decision = stage(client, lambda: decided.append("decided"), Map(stop))
+    plan.add(Map(lambda _: acted.append("acted"), decision))
+    with pytest.raises(ExecutionException):
+        plan.execute()
+
+    assert decided == acted == []
+    assert isinstance(decision.error, StackError)
+    assert "stopping" in str(decision.error)
+
+
+@pytest.mark.parametrize("when", ["before", "while deciding"])
+def test_a_stage_on_a_stopping_git_client_decides_nothing_or_gives_nothing(
+    repo: Repo, client: StackClient, when: str
+) -> None:
+    """GitClient.stopping is its git's (git_stack.handoff gives one while a command runs)."""
+    git = client.git
+    stop = [False]
+    git._git.stopping = lambda: stop[0]  # pyright: ignore[reportPrivateUsage] -- what the hand-off sets
+    decided: list[str] = []
+    acted: list[str] = []
+
+    def decide() -> str:
+        decided.append("decided")
+        if when == "while deciding":
+            stop[0] = True
+        return "decision"
+
+    def flip() -> None:
+        stop[0] = when == "before"
+
+    def act(_: str) -> None:
+        acted.append("acted")
+
+    with pytest.raises(StackError, match="stopping"):
+        git.run_command(lambda _: git.run_step(Map(act, stage(git, decide, Map(flip)))))
+
+    assert decided == ([] if when == "before" else ["decided"])
+    assert acted == []

@@ -391,16 +391,6 @@ class GitClient:
         """A Plan that runs git as this client does."""
         return self._command_plan if self._command_plan is not None else Plan(self._git)
 
-    @contextmanager
-    def use_command_plan(self) -> Generator[Plan]:
-        """Run this command's Git operations as successive checkpoints of one Plan."""
-        previous = self._command_plan
-        self._command_plan = plan = self.plan()
-        try:
-            yield plan
-        finally:
-            self._command_plan = previous
-
     @staticmethod
     def read_together[T](reads: Sequence[Callable[[], T]]) -> list[T]:
         """Each read's answer, where a step (see evidence.stage) asks what they all want in one round
@@ -453,7 +443,8 @@ class GitClient:
 
     def run_command[T](self, command: Callable[[Plan], T]) -> T:
         """command, a command's work, run with its plan executed once (see git_stack.handoff): command is
-        given the plan, which is its command plan (see use_command_plan) while it runs."""
+        given the plan, which is its command plan while it runs: a read or a write adds its nodes to it and
+        executes it, a round of the one execution."""
         previous = self._command_plan
         hand_off = HandOff(self._git)
         self._command_plan = hand_off.handed
@@ -523,6 +514,13 @@ class GitClient:
         config: Mapping[str, str] | None = None,
         backend: Backend = Backend.SMART,
     ) -> Git:
+        base = self._git
+
+        def stopping() -> bool:
+            # The client it's made from's, whatever that is when asked (git_stack.handoff gives one while a
+            # command runs).
+            return base.stopping is not None and base.stopping()
+
         return Git(
             self.directory,
             program=self._git.program,
@@ -531,7 +529,14 @@ class GitClient:
             literal_history=literal_history,
             config=config,
             backend=backend,
+            stopping=stopping,
         )
+
+    def stopping(self) -> bool:
+        """Whether this client's git starts nothing more: a command handed off, after a Ctrl-C as its plan
+        runs (see git_stack.handoff)."""
+        stopping = self._git.stopping
+        return stopping is not None and stopping()
 
     def _ran(self, args: tuple[str, ...]) -> None:
         """Forget the ref snapshot if `git <args>`, which just ran, may have
